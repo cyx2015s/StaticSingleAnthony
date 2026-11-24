@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/StaticSingleAnthony.IR/StaticSingleAnthony.IR.csproj" />
+    <Project Path="src/StaticSingleAnthony.Core/StaticSingleAnthony.Core.csproj" />
+    <Project Path="src/StaticSingleAnthony.Runtime/StaticSingleAnthony.Runtime.csproj" />
+    <Project Path="src/StaticSingleAnthony.Mod/StaticSingleAnthony.Mod.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/StaticSingleAnthony.Tests/StaticSingleAnthony.Tests.csproj" />
+  </Folder>
+</Solution>

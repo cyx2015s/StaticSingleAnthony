@@ -1,0 +1,696 @@
+namespace StaticSingleAnthony.IR;
+
+/// <summary>
+/// A lexically scoped sequence of SSA operations with explicit entry parameters (for events/loops).
+/// </summary>
+public sealed record SsaRegion(
+    IReadOnlyList<SsaValue> Parameters,
+    IReadOnlyList<SsaOp> Operations)
+{
+    public static SsaRegion FromOps(params SsaOp[] operations) => new([], operations);
+    public static SsaRegion WithParams(IReadOnlyList<SsaValue> parameters, params SsaOp[] operations) =>
+        new(parameters, operations);
+}
+
+public abstract record SsaOp
+{
+    public virtual SsaValue? Output => null;
+    public virtual IEnumerable<SsaValue> ReferencedValues() { yield break; }
+    public virtual IEnumerable<(string Name, SsaRegion Region)> ChildRegions() { yield break; }
+    public virtual bool IsPure => false;
+
+    protected static IEnumerable<SsaValue> Ref(IntExpr expr)
+    {
+        if (expr is IntExpr.Var v) yield return v.Value;
+    }
+
+    protected static IEnumerable<SsaValue> Ref(TargetExpr target)
+    {
+        switch (target)
+        {
+            case TargetExpr.SelectedEnemy se: yield return se.EnemyVar; break;
+            case TargetExpr.AllEnemies ae: yield return ae.GroupVar; break;
+            case TargetExpr.BoundActor ba: yield return ba.ActorVar; break;
+            case TargetExpr.BoundCard bc: yield return bc.CardVar; break;
+        }
+    }
+}
+
+// =========================================================================
+// 1. Pure Value Producers (inlineable expressions, no side effects)
+// =========================================================================
+
+public sealed record QueryStatOp(TargetExpr Target, string StatId, SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Target);
+}
+
+public sealed record QueryResourceOp(TargetExpr Player, string ResourceId, SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Player);
+}
+
+/// <summary>
+/// Integer scaling/ratio operator: floor(Input * Multiplier / Divisor) + Bonus.
+/// Models "for every 10 Gold, deal 1 damage" cleanly and allows upgrades to either raise Multiplier or lower Divisor.
+/// </summary>
+public sealed record RatioScaleOp(
+    SsaValue Input,
+    int Multiplier,
+    int Divisor,
+    SsaValue Result,
+    bool UpgradableMultiplier = true,
+    bool UpgradableDivisor = true) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues() { yield return Input; }
+}
+
+public sealed record HasOrbOp(TargetExpr Player, string OrbId, SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Player);
+}
+
+public sealed record CompareIntOp(IntExpr Left, CompareOp Op, IntExpr Right, SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Left).Concat(Ref(Right));
+}
+
+public sealed record FilterZoneOp(ZoneId Zone, string PredicateId, SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+}
+
+public sealed record SelectCardsOp(
+    ZoneId Zone,
+    SelectionMode Mode,
+    IntExpr Count,
+    string PredicateId,
+    SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Count);
+}
+
+public sealed record SamplePoolOp(
+    string PoolId,
+    IntExpr Count,
+    string PredicateId,
+    SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Count);
+}
+
+public sealed record InstantiateTokenOp(
+    string TokenId,
+    string? EnchantId,
+    bool Upgraded,
+    IntExpr Count,
+    SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Count);
+}
+
+public sealed record CloneCardOp(SsaValue SourceCardOrBag, IntExpr Copies, SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues()
+    {
+        yield return SourceCardOrBag;
+        foreach (var v in Ref(Copies)) yield return v;
+    }
+}
+
+public sealed record QueryPowerOp(TargetExpr Target, string PowerId, SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Target);
+}
+
+public sealed record QueryCounterOp(string CounterId, SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+}
+
+public sealed record AddIntOp(IntExpr Left, IntExpr Right, SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Left).Concat(Ref(Right));
+}
+
+public sealed record RequireResourceOp(string ResourceId, IntExpr Amount, SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Amount);
+}
+
+public sealed record SampleZoneOp(
+    ZoneId Zone,
+    IntExpr Count,
+    string PredicateId,
+    SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Count);
+}
+
+public sealed record PeekZoneOp(
+    ZoneId Zone,
+    ZoneEdge Edge,
+    IntExpr Count,
+    SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Count);
+}
+
+public sealed record CountBagOp(SsaValue Bag, SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues() { yield return Bag; }
+}
+
+// =========================================================================
+// 2. Effect Ops (side-effecting instructions returning live results)
+// =========================================================================
+
+public sealed record DealDamageOp(
+    TargetExpr Target,
+    IntExpr Amount,
+    IntExpr Hits,
+    DamageProps Props,
+    SsaValue? DealtResult = null,
+    SsaValue? FatalCountResult = null) : SsaOp
+{
+    public override SsaValue? Output => DealtResult ?? FatalCountResult;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Target).Concat(Ref(Amount)).Concat(Ref(Hits));
+}
+
+public sealed record GainBlockOp(
+    TargetExpr Target,
+    IntExpr Amount,
+    DamageProps Props,
+    SsaValue? GainedResult = null) : SsaOp
+{
+    public override SsaValue? Output => GainedResult;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Target).Concat(Ref(Amount));
+}
+
+public sealed record DrawCardsOp(IntExpr Count, SsaValue? DrawnResult = null) : SsaOp
+{
+    public override SsaValue? Output => DrawnResult;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Count);
+}
+
+public sealed record DiscardCardsOp(SsaValue Cards, SsaValue? DiscardedResult = null) : SsaOp
+{
+    public override SsaValue? Output => DiscardedResult;
+    public override IEnumerable<SsaValue> ReferencedValues() { yield return Cards; }
+}
+
+public sealed record ExhaustCardsOp(SsaValue Cards, SsaValue? ExhaustedResult = null) : SsaOp
+{
+    public override SsaValue? Output => ExhaustedResult;
+    public override IEnumerable<SsaValue> ReferencedValues() { yield return Cards; }
+}
+
+public sealed record MoveCardsOp(
+    SsaValue Cards,
+    ZoneId Destination,
+    ZoneId? ExplicitSource = null) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() { yield return Cards; }
+}
+
+public sealed record UpgradeCardsOp(SsaValue Cards) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() { yield return Cards; }
+}
+
+public sealed record ModifyPowerOp(
+    TargetExpr Target,
+    string PowerId,
+    IntExpr Amount) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Target).Concat(Ref(Amount));
+}
+
+public sealed record GainResourceOp(string ResourceId, IntExpr Amount) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Amount);
+}
+
+public sealed record SpendResourceOp(
+    string ResourceId,
+    IntExpr Amount,
+    bool OptionalGate = false,
+    SsaValue? PaidResult = null) : SsaOp
+{
+    public override SsaValue? Output => PaidResult;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Amount);
+}
+
+/// <summary>
+/// Conditional resource payment: checks if player has at least Amount (or 0 => always true),
+/// spends it only when affordable, and returns Bool indicating whether activation succeeded.
+/// </summary>
+public sealed record TrySpendResourceOp(
+    string ResourceId,
+    IntExpr Amount,
+    SsaValue ActivatedResult) : SsaOp
+{
+    public override SsaValue? Output => ActivatedResult;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Amount);
+}
+
+public sealed record QueryPlayFlagOp(PlayFlag Flag, SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+}
+
+public sealed record BoolConstOp(bool Value, SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+}
+
+public sealed record BoolCombineOp(
+    BoolOpKind Kind,
+    SsaValue Left,
+    SsaValue? Right,
+    SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues()
+    {
+        yield return Left;
+        if (Right is not null) yield return Right;
+    }
+}
+
+public sealed record YieldOp(SsaValue Value) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() { yield return Value; }
+}
+
+public sealed record ChannelOrbOp(string OrbId, IntExpr Count) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Count);
+}
+
+public sealed record AutoPlayOp(SsaValue CardOrBag) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() { yield return CardOrBag; }
+}
+
+public sealed record ApplyRuleOp(string RuleId, IntExpr? Amount = null) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() =>
+        Amount is null ? [] : Ref(Amount);
+}
+
+public sealed record ModifyCardOp(
+    SsaValue CardOrBag,
+    CardModKind Kind,
+    IntExpr Amount,
+    CardModLifetime Lifetime) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues()
+    {
+        yield return CardOrBag;
+        foreach (var v in Ref(Amount)) yield return v;
+    }
+}
+
+public sealed record ReplayCardOp(SsaValue CardOrBag, IntExpr ExtraTimes) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues()
+    {
+        yield return CardOrBag;
+        foreach (var v in Ref(ExtraTimes)) yield return v;
+    }
+}
+
+public sealed record DrawUntilOp(
+    string PredicateId,
+    int MaxSafetyLimit = 10,
+    SsaValue? DrawnResult = null) : SsaOp
+{
+    public override SsaValue? Output => DrawnResult;
+}
+
+public sealed record TransformCardsOp(SsaValue Cards, string TokenId, SsaValue? TransformedResult = null) : SsaOp
+{
+    public override SsaValue? Output => TransformedResult;
+    public override IEnumerable<SsaValue> ReferencedValues() { yield return Cards; }
+}
+
+/// <summary>
+/// Prelude/Calling-convention op: checks a Boolean precondition and aborts/marks card unplayable when false.
+/// </summary>
+public sealed record RequireGateOp(SsaValue Condition) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() { yield return Condition; }
+}
+
+/// <summary>
+/// Spends all available amount of ResourceId (for X-cost cards) and binds the spent integer to Result.
+/// </summary>
+public sealed record SpendAllResourceOp(string ResourceId, SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+}
+
+// =========================================================================
+// 3. Structured Control-Flow & Event Regions
+// =========================================================================
+
+public sealed record IfOp(
+    SsaValue Condition,
+    SsaRegion Then,
+    SsaRegion? Else = null,
+    SsaValue? Result = null) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override IEnumerable<SsaValue> ReferencedValues() { yield return Condition; }
+
+    public override IEnumerable<(string Name, SsaRegion Region)> ChildRegions()
+    {
+        yield return ("then", Then);
+        if (Else is not null) yield return ("else", Else);
+    }
+}
+
+public sealed record RepeatOp(
+    IntExpr Times,
+    SsaRegion Body) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Times);
+    public override IEnumerable<(string Name, SsaRegion Region)> ChildRegions()
+    {
+        yield return ("body", Body);
+    }
+}
+
+public sealed record ForEachOp(
+    SsaValue Items,
+    SsaRegion Body) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() { yield return Items; }
+    public override IEnumerable<(string Name, SsaRegion Region)> ChildRegions()
+    {
+        yield return ("body", Body);
+    }
+}
+
+public sealed record OnEventOp(
+    string EventId,
+    EventLifetime Lifetime,
+    SsaRegion Body,
+    IntExpr? Every = null,
+    IntExpr? NthPerTurn = null,
+    ZoneId? RequiredSelfZone = null,
+    bool ExcludeArmingPlay = true,
+    int? MaxTriggers = null,
+    string? CardPredicateId = null) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() =>
+        (Every is null ? [] : Ref(Every)).Concat(NthPerTurn is null ? [] : Ref(NthPerTurn));
+
+    public override IEnumerable<(string Name, SsaRegion Region)> ChildRegions()
+    {
+        yield return ("body", Body);
+    }
+}
+
+/// <summary>
+/// Reusable parameterized code snippet / macro instruction registered by built-in or third-party mods.
+/// Can hold typed arguments and nested child SSA regions, lower cleanly into primitive SSA,
+/// and attach custom valuation/upgrade/rendering rules.
+/// </summary>
+public sealed record CallSnippetOp(
+    string Namespace,
+    string Opcode,
+    IReadOnlyDictionary<string, IntExpr> IntArgs,
+    IReadOnlyDictionary<string, SsaValue> ValueArgs,
+    IReadOnlyDictionary<string, string> SymbolArgs,
+    IReadOnlyDictionary<string, SsaRegion>? Regions = null,
+    SsaValue? Result = null) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override IEnumerable<SsaValue> ReferencedValues() =>
+        IntArgs.Values.SelectMany(Ref).Concat(ValueArgs.Values);
+
+    public override IEnumerable<(string Name, SsaRegion Region)> ChildRegions() =>
+        Regions is null ? [] : Regions.Select(kv => (kv.Key, kv.Value));
+}
+
+/// <summary>
+/// First-class extension point for third-party mods whose custom operation cannot be lowered into built-in primitives.
+/// </summary>
+public sealed record CustomOp(
+    string Namespace,
+    string Opcode,
+    IReadOnlyDictionary<string, IntExpr> IntArgs,
+    IReadOnlyDictionary<string, SsaValue> ValueArgs,
+    IReadOnlyDictionary<string, string> SymbolArgs,
+    SsaValue? Result = null,
+    IReadOnlyDictionary<string, SsaRegion>? Regions = null) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override IEnumerable<SsaValue> ReferencedValues() =>
+        IntArgs.Values.SelectMany(Ref).Concat(ValueArgs.Values);
+
+    public override IEnumerable<(string Name, SsaRegion Region)> ChildRegions() =>
+        Regions is null ? [] : Regions.Select(kv => (kv.Key, kv.Value));
+}
+
+public sealed record SsaCard(
+    CardShell Shell,
+    IReadOnlyList<SsaValue> EnvParameters,
+    SsaRegion Prelude,
+    SsaRegion Passives,
+    SsaRegion Body)
+{
+    public SsaCard(CardShell Shell, IReadOnlyList<SsaValue> EnvParameters, SsaRegion Prelude, SsaRegion Body)
+        : this(Shell, EnvParameters, Prelude, SsaRegion.FromOps(), Body) { }
+
+    public SsaCard(CardShell Shell, IReadOnlyList<SsaValue> EnvParameters, SsaRegion Body)
+        : this(Shell, EnvParameters, SsaPrelude.FromShell(Shell), SsaRegion.FromOps(), Body) { }
+
+    public static IReadOnlyList<SsaValue> DefaultEnvironment(
+        TargetMode target,
+        bool hasEnergyX = false,
+        bool hasStarX = false,
+        IReadOnlyList<PrePlayCostSpec>? prePlayCosts = null)
+    {
+        var list = new List<SsaValue>
+        {
+            new("%player", SsaType.Actor),
+            new("%all_enemies", SsaType.EnemyGroup),
+            new("%self", SsaType.CardRef)
+        };
+        if (target == TargetMode.SingleEnemy) list.Add(new("%target", SsaType.Actor));
+        // NOTE: When Prelude binds %x_energy via SpendAllResourceOp/IfOp, omit %x_energy from EnvParameters
+        // unless explicit legacy callers still ask for pre-bound X parameters; Prelude avoids duplicate defs.
+        if (hasStarX) list.Add(new("%x_star", SsaType.Int));
+        if (prePlayCosts is not null)
+        {
+            foreach (var p in prePlayCosts)
+            {
+                if (!string.IsNullOrEmpty(p.BoundActivatedVar))
+                    list.Add(new(p.BoundActivatedVar, SsaType.Bool));
+                if (!string.IsNullOrEmpty(p.BoundAmountVar))
+                    list.Add(new(p.BoundAmountVar, SsaType.Int));
+            }
+        }
+        return list;
+    }
+}
+
+/// <summary>
+/// Builds and pattern-matches explicit Prelude calling-convention SSA regions for Energy cost A / X
+/// and Unplayable preconditions, enabling uniform cost mutation without special-case X-cost flags.
+/// </summary>
+public static class SsaPrelude
+{
+    public static SsaValue EnergyXValue { get; } = new("%x_energy", SsaType.Int);
+
+    public static SsaRegion WithExtraGuard(CardShell shell, params SsaOp[] prefixGuardOps)
+    {
+        var basePre = FromShell(shell);
+        return new SsaRegion([], [.. prefixGuardOps, .. basePre.Operations]);
+    }
+
+    public static SsaRegion FromShell(CardShell shell)
+    {
+        var ops = new List<SsaOp>();
+        var isAuto = new SsaValue("%pre_auto", SsaType.Bool);
+        var isRep = new SsaValue("%pre_replay", SsaType.Bool);
+        var bypass = new SsaValue("%pre_bypass", SsaType.Bool);
+        var manual = new SsaValue("%pre_manual", SsaType.Bool);
+
+        ops.Add(new QueryPlayFlagOp(PlayFlag.IsAutoPlay, isAuto));
+        ops.Add(new QueryPlayFlagOp(PlayFlag.IsReplay, isRep));
+        ops.Add(new BoolCombineOp(BoolOpKind.Or, isAuto, isRep, bypass));
+        ops.Add(new BoolCombineOp(BoolOpKind.Not, bypass, null, manual));
+
+        if (shell.Keywords.Contains(CardKeyword.Unplayable))
+        {
+            var blocked = new SsaValue("%pre_unplayable", SsaType.Bool);
+            ops.Add(new IfOp(manual, SsaRegion.FromOps(
+                new BoolConstOp(false, blocked),
+                new RequireGateOp(blocked))));
+            return new SsaRegion([], ops);
+        }
+
+        if (shell.HasEnergyCostX)
+        {
+            var autoVal = new SsaValue("%pre_x_auto", SsaType.Int);
+            var paidVal = new SsaValue("%pre_x_paid", SsaType.Int);
+            ops.Add(new IfOp(
+                bypass,
+                Then: SsaRegion.FromOps(
+                    new QueryResourceOp(new TargetExpr.PlayerSelf(), "energy", autoVal),
+                    new YieldOp(autoVal)),
+                Else: SsaRegion.FromOps(
+                    new SpendAllResourceOp("energy", paidVal),
+                    new YieldOp(paidVal)),
+                Result: EnergyXValue));
+            return new SsaRegion([], ops);
+        }
+
+        var cost = Math.Max(0, shell.Cost);
+        var canPay = new SsaValue("%pre_can_energy", SsaType.Bool);
+        ops.Add(new IfOp(manual, SsaRegion.FromOps(
+            new RequireResourceOp("energy", new IntExpr.Const(cost, Upgradable: false), canPay),
+            new RequireGateOp(canPay),
+            new SpendResourceOp("energy", new IntExpr.Const(cost)))));
+
+        if (shell.StarCost > 0)
+        {
+            var canStar = new SsaValue("%pre_can_star", SsaType.Bool);
+            ops.Add(new IfOp(manual, SsaRegion.FromOps(
+                new RequireResourceOp("star", new IntExpr.Const(shell.StarCost, Upgradable: false), canStar),
+                new RequireGateOp(canStar),
+                new SpendResourceOp("star", new IntExpr.Const(shell.StarCost)))));
+        }
+
+        return new SsaRegion([], ops);
+    }
+
+    public static bool HasEnergyCostX(SsaRegion prelude) =>
+        prelude.Operations.Any(op => op.Output?.Name == EnergyXValue.Name
+            || (op is IfOp i && (ContainsSpendAll(i.Then, "energy") || (i.Else is not null && ContainsSpendAll(i.Else, "energy")))));
+
+    /// <summary>
+    /// Pattern-matches the standard manual energy payment gate `If(%manual) { RequireResource('energy', Const(A)); ... SpendResource('energy', Const(A)) }`.
+    /// Returns false for X-cost cards (which bind SpendAllResource instead of Const(A)).
+    /// </summary>
+    public static bool TryMatchFixedEnergyCost(SsaRegion prelude, out int cost)
+    {
+        if (HasEnergyCostX(prelude))
+        {
+            cost = -1;
+            return false;
+        }
+        foreach (var op in prelude.Operations)
+        {
+            if (op is IfOp ifOp && TryMatchEnergyConstInRegion(ifOp.Then, out cost))
+                return true;
+        }
+        cost = 0;
+        return false;
+    }
+
+    /// <summary>
+    /// Rewrites fixed energy cost A inside Prelude SSA via pattern-matching. Leaves X-cost cards untouched.
+    /// Also synchronizes Shell.Cost for display convenience.
+    /// </summary>
+    public static bool TryRewriteFixedEnergyCost(SsaCard card, Func<int, int> transform, out SsaCard rewritten)
+    {
+        if (!TryMatchFixedEnergyCost(card.Prelude, out var current))
+        {
+            rewritten = card;
+            return false;
+        }
+        var nextCost = Math.Max(0, transform(current));
+        if (nextCost == current)
+        {
+            rewritten = card;
+            return false;
+        }
+
+        var nextOps = card.Prelude.Operations.ToArray();
+        for (var i = 0; i < nextOps.Length; i++)
+        {
+            if (nextOps[i] is IfOp ifOp && TryMatchEnergyConstInRegion(ifOp.Then, out _))
+            {
+                var thenOps = ifOp.Then.Operations.Select(inner => inner switch
+                {
+                    RequireResourceOp { ResourceId: "energy", Amount: IntExpr.Const c } rr =>
+                        rr with { Amount = c with { Value = nextCost } },
+                    SpendResourceOp { ResourceId: "energy", Amount: IntExpr.Const c } sr =>
+                        sr with { Amount = c with { Value = nextCost } },
+                    _ => inner
+                }).ToArray();
+                nextOps[i] = ifOp with { Then = ifOp.Then with { Operations = thenOps } };
+                break;
+            }
+        }
+
+        rewritten = card with
+        {
+            Shell = card.Shell with { Cost = nextCost },
+            Prelude = card.Prelude with { Operations = nextOps }
+        };
+        return true;
+    }
+
+    public static int GetDisplayEnergyCost(SsaCard card) =>
+        HasEnergyCostX(card.Prelude) ? -1
+        : TryMatchFixedEnergyCost(card.Prelude, out var c) ? c
+        : card.Shell.Cost;
+
+    private static bool TryMatchEnergyConstInRegion(SsaRegion region, out int cost)
+    {
+        foreach (var op in region.Operations)
+        {
+            if (op is SpendResourceOp { ResourceId: "energy", Amount: IntExpr.Const c })
+            {
+                cost = c.Value;
+                return true;
+            }
+        }
+        cost = 0;
+        return false;
+    }
+
+    private static bool ContainsSpendAll(SsaRegion region, string resourceId) =>
+        region.Operations.Any(op => op is SpendAllResourceOp sa && sa.ResourceId == resourceId);
+}

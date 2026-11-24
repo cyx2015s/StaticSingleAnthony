@@ -1,0 +1,313 @@
+using StaticSingleAnthony.IR;
+
+namespace StaticSingleAnthony.Core;
+
+public sealed record UpgradeCandidate(
+    string RewriteKind,
+    string Description,
+    SsaCard UpgradedCard,
+    double EfficiencyGain);
+
+/// <summary>
+/// Models card upgrades as local SSA/Shell rewrites validated by SsaValidator and ranked by SsaCostModel.
+/// No hardcoded per-template upgrade branches: any rewrite that passes static invariants and strictly raises
+/// card EfficiencyScore is a valid upgrade candidate.
+/// </summary>
+public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostModel costModel)
+{
+    public IReadOnlyList<UpgradeCandidate> GenerateCandidates(SsaCard baseCard)
+    {
+        var baseEval = costModel.Evaluate(baseCard);
+        var candidates = new List<UpgradeCandidate>();
+
+        // 1. Local SSA operation rewrites inside Body & Passives
+        CollectRegionRewrites(baseCard, baseCard.Body, rewrittenBody => baseCard with { Body = rewrittenBody },
+            baseEval.EfficiencyScore, candidates);
+        if (baseCard.Passives.Operations.Count > 0)
+        {
+            CollectRegionRewrites(baseCard, baseCard.Passives, rewrittenPassives => baseCard with { Passives = rewrittenPassives },
+                baseEval.EfficiencyScore, candidates);
+        }
+
+        // 2. Pattern-matched Prelude cost reduction (naturally skips X-cost cards whose Prelude has SpendAllResourceOp)
+        if (!baseCard.Shell.Keywords.Contains(CardKeyword.Sly)
+            && SsaPrelude.TryMatchFixedEnergyCost(baseCard.Prelude, out var currentCost)
+            && currentCost > 0
+            && SsaPrelude.TryRewriteFixedEnergyCost(baseCard, c => c - 1, out var reduced))
+        {
+            TryAdd("ReduceCost", $"Cost {currentCost} -> {currentCost - 1}", reduced, baseEval.EfficiencyScore, candidates);
+        }
+
+        // 3. Keyword additions/removals (Innate, Retain, Ethereal, Exhaust)
+        var kws = baseCard.Shell.Keywords;
+        if (!kws.Contains(CardKeyword.Innate))
+            TryAdd("AddKeyword", "+Innate", baseCard with { Shell = baseCard.Shell with { Keywords = [.. kws, CardKeyword.Innate] } }, baseEval.EfficiencyScore, candidates);
+        if (!kws.Contains(CardKeyword.Retain) && !kws.Contains(CardKeyword.Ethereal))
+            TryAdd("AddKeyword", "+Retain", baseCard with { Shell = baseCard.Shell with { Keywords = [.. kws, CardKeyword.Retain] } }, baseEval.EfficiencyScore, candidates);
+        if (kws.Contains(CardKeyword.Exhaust))
+            TryAdd("RemoveKeyword", "-Exhaust", baseCard with { Shell = baseCard.Shell with { Keywords = kws.Where(k => k != CardKeyword.Exhaust).ToArray() } }, baseEval.EfficiencyScore, candidates);
+        if (kws.Contains(CardKeyword.Ethereal))
+            TryAdd("RemoveKeyword", "-Ethereal", baseCard with { Shell = baseCard.Shell with { Keywords = kws.Where(k => k != CardKeyword.Ethereal).ToArray() } }, baseEval.EfficiencyScore, candidates);
+
+        return candidates.OrderByDescending(c => c.EfficiencyGain).ToArray();
+    }
+
+    private void CollectRegionRewrites(
+        SsaCard root,
+        SsaRegion region,
+        Func<SsaRegion, SsaCard> rebuildCard,
+        double baseScore,
+        List<UpgradeCandidate> candidates)
+    {
+        for (var i = 0; i < region.Operations.Count; i++)
+        {
+            var op = region.Operations[i];
+            void EmitOpRewrite(string kind, string desc, SsaOp replacement)
+            {
+                var nextOps = region.Operations.ToArray();
+                nextOps[i] = replacement;
+                var rebuilt = rebuildCard(region with { Operations = nextOps });
+                TryAdd(kind, desc, rebuilt, baseScore, candidates);
+            }
+
+            switch (op)
+            {
+                case RatioScaleOp ratio:
+                    if (ratio.UpgradableDivisor && ratio.Divisor > 2)
+                    {
+                        var nextDiv = Math.Max(1, (int)Math.Floor(ratio.Divisor * 0.7));
+                        if (nextDiv == ratio.Divisor) nextDiv = ratio.Divisor - 1;
+                        EmitOpRewrite("TightenRatioDivisor", $"Divisor {ratio.Divisor} -> {nextDiv}",
+                            ratio with { Divisor = nextDiv });
+                    }
+                    if (ratio.UpgradableMultiplier)
+                    {
+                        EmitOpRewrite("RaiseRatioMultiplier", $"Multiplier {ratio.Multiplier} -> {ratio.Multiplier + 1}",
+                            ratio with { Multiplier = ratio.Multiplier + 1 });
+                    }
+                    break;
+
+                case SelectCardsOp sel:
+                    if (sel.Mode == SelectionMode.Exact)
+                    {
+                        EmitOpRewrite("WidenSelectToAll", "Selection Exact -> All",
+                            sel with { Mode = SelectionMode.All });
+                        if (sel.Count is IntExpr.Const { Value: > 1 } c)
+                        {
+                            EmitOpRewrite("WidenSelectCount", $"Selection {c.Value} -> {c.Value + 1}",
+                                sel with { Count = c with { Value = c.Value + 1 } });
+                        }
+                    }
+                    else if (sel.Mode == SelectionMode.UpTo && sel.Count is IntExpr.Const { Upgradable: true } cu)
+                    {
+                        EmitOpRewrite("WidenSelectCount", $"UpTo {cu.Value} -> {cu.Value + 1}",
+                            sel with { Count = cu with { Value = cu.Value + 1 } });
+                    }
+                    break;
+
+                case DealDamageOp dmg:
+                    if (dmg.Amount is IntExpr.Const { Upgradable: true } da)
+                    {
+                        var delta = Math.Max(2, (int)Math.Ceiling(da.Value * 0.3));
+                        EmitOpRewrite("BoostDamage", $"Damage {da.Value} -> {da.Value + delta}",
+                            dmg with { Amount = da with { Value = da.Value + delta } });
+                    }
+                    if (dmg.Hits is IntExpr.Const { Upgradable: true, Value: >= 2 } dh)
+                    {
+                        EmitOpRewrite("BoostHits", $"Hits {dh.Value} -> {dh.Value + 1}",
+                            dmg with { Hits = dh with { Value = dh.Value + 1 } });
+                    }
+                    break;
+
+                case GainBlockOp blk when blk.Amount is IntExpr.Const { Upgradable: true } ba:
+                {
+                    var delta = Math.Max(2, (int)Math.Ceiling(ba.Value * 0.3));
+                    EmitOpRewrite("BoostBlock", $"Block {ba.Value} -> {ba.Value + delta}",
+                        blk with { Amount = ba with { Value = ba.Value + delta } });
+                    break;
+                }
+
+                case DrawCardsOp drw when drw.Count is IntExpr.Const { Upgradable: true } dc:
+                    EmitOpRewrite("BoostDraw", $"Draw {dc.Value} -> {dc.Value + 1}",
+                        drw with { Count = dc with { Value = dc.Value + 1 } });
+                    break;
+
+                case ModifyPowerOp pwr when pwr.Amount is IntExpr.Const { Upgradable: true } pa:
+                {
+                    var delta = pa.Value >= 4 ? 2 : 1;
+                    EmitOpRewrite("BoostPower", $"{pwr.PowerId} {pa.Value} -> {pa.Value + delta}",
+                        pwr with { Amount = pa with { Value = pa.Value + delta } });
+                    break;
+                }
+
+                case GainResourceOp res when res.Amount is IntExpr.Const { Upgradable: true } ra:
+                    EmitOpRewrite("BoostResource", $"{res.ResourceId} {ra.Value} -> {ra.Value + 1}",
+                        res with { Amount = ra with { Value = ra.Value + 1 } });
+                    break;
+
+                case SpendResourceOp sp when sp.Amount is IntExpr.Const { Upgradable: true, Value: > 1 } sa:
+                    EmitOpRewrite("ReduceSpendCost", $"Spend {sp.ResourceId} {sa.Value} -> {sa.Value - 1}",
+                        sp with { Amount = sa with { Value = sa.Value - 1 } });
+                    break;
+
+                case CompareIntOp cmp when cmp.Right is IntExpr.Const { Upgradable: true, Value: > 1 } thr
+                    && cmp.Op is CompareOp.GreaterThan or CompareOp.GreaterOrEqual:
+                    EmitOpRewrite("LowerGateThreshold", $"Threshold {thr.Value} -> {thr.Value - 1}",
+                        cmp with { Right = thr with { Value = thr.Value - 1 } });
+                    break;
+
+                case InstantiateTokenOp tk:
+                    if (!tk.Upgraded && registry.Tokens.TryGetValue(tk.TokenId, out var td) && td.UpgradedValue > td.BaseValue)
+                    {
+                        EmitOpRewrite("UpgradeToken", $"Token {tk.TokenId} -> {tk.TokenId}+",
+                            tk with { Upgraded = true });
+                    }
+                    if (tk.Count is IntExpr.Const { Upgradable: true } tc)
+                    {
+                        EmitOpRewrite("BoostTokenCount", $"Token {tk.TokenId} {tc.Value} -> {tc.Value + 1}",
+                            tk with { Count = tc with { Value = tc.Value + 1 } });
+                    }
+                    break;
+
+                case OnEventOp ev when ev.Every is IntExpr.Const { Upgradable: true, Value: > 2 } evEvery:
+                    EmitOpRewrite("ReduceEventEvery", $"Every {evEvery.Value} -> {evEvery.Value - 1}",
+                        ev with { Every = evEvery with { Value = evEvery.Value - 1 } });
+                    break;
+
+                case OnEventOp ev when ev.NthPerTurn is IntExpr.Const { Upgradable: true, Value: > 2 } evNth:
+                    EmitOpRewrite("ReduceEventNth", $"Nth {evNth.Value} -> {evNth.Value - 1}",
+                        ev with { NthPerTurn = evNth with { Value = evNth.Value - 1 } });
+                    break;
+
+                case ApplyRuleOp ar when ar.Amount is IntExpr.Const { Upgradable: true } ara:
+                {
+                    var delta = ara.Value >= 10 ? 10 : 1;
+                    EmitOpRewrite("BoostRuleAmount", $"{ar.RuleId} {ara.Value} -> {ara.Value + delta}",
+                        ar with { Amount = ara with { Value = ara.Value + delta } });
+                    break;
+                }
+
+                case AddIntOp ai:
+                {
+                    if (ai.Left is IntExpr.Const { Upgradable: true, Value: > 0 } lc)
+                    {
+                        var delta = Math.Max(2, (int)Math.Ceiling(lc.Value * 0.3));
+                        EmitOpRewrite("BoostAddBase", $"Base {lc.Value} -> {lc.Value + delta}",
+                            ai with { Left = lc with { Value = lc.Value + delta } });
+                    }
+                    else if (ai.Right is IntExpr.Const { Upgradable: true, Value: > 0 } rc)
+                    {
+                        var delta = Math.Max(2, (int)Math.Ceiling(rc.Value * 0.3));
+                        EmitOpRewrite("BoostAddBase", $"Base {rc.Value} -> {rc.Value + delta}",
+                            ai with { Right = rc with { Value = rc.Value + delta } });
+                    }
+                    break;
+                }
+
+                case ChannelOrbOp ch when ch.Count is IntExpr.Const { Upgradable: true } cc:
+                    EmitOpRewrite("BoostOrbs", $"Orbs {cc.Value} -> {cc.Value + 1}",
+                        ch with { Count = cc with { Value = cc.Value + 1 } });
+                    break;
+
+                case PeekZoneOp pz when pz.Count is IntExpr.Const { Upgradable: true, Value: >= 1 } pzc:
+                    EmitOpRewrite("BoostPeekCount", $"Peek {pzc.Value} -> {pzc.Value + 1}",
+                        pz with { Count = pzc with { Value = pzc.Value + 1 } });
+                    break;
+
+                case SampleZoneOp sz when sz.Count is IntExpr.Const { Upgradable: true, Value: >= 1 } szc:
+                    EmitOpRewrite("BoostSampleCount", $"Sample {szc.Value} -> {szc.Value + 1}",
+                        sz with { Count = szc with { Value = szc.Value + 1 } });
+                    break;
+
+                case ModifyCardOp mc when mc.Amount is IntExpr.Const { Upgradable: true, Value: > 0 } mca
+                    && mc.Kind is CardModKind.DamageDelta or CardModKind.BlockDelta:
+                {
+                    var delta = Math.Max(2, (int)Math.Ceiling(mca.Value * 0.4));
+                    EmitOpRewrite("BoostCardMod", $"{mc.Kind} +{mca.Value} -> +{mca.Value + delta}",
+                        mc with { Amount = mca with { Value = mca.Value + delta } });
+                    break;
+                }
+
+                case ReplayCardOp rep when rep.ExtraTimes is IntExpr.Const { Upgradable: true } re:
+                    EmitOpRewrite("BoostReplay", $"Replay {re.Value} -> {re.Value + 1}",
+                        rep with { ExtraTimes = re with { Value = re.Value + 1 } });
+                    break;
+
+                case CallSnippetOp cs when registry.Snippets.TryGetValue($"{cs.Namespace}:{cs.Opcode}", out var snHandler):
+                    foreach (var upg in snHandler.GenerateUpgrades(cs))
+                        EmitOpRewrite(upg.RewriteKind, upg.Description, upg.Rewritten);
+                    break;
+            }
+
+            // Recurse into child regions
+            switch (op)
+            {
+                case IfOp ifOp:
+                    CollectRegionRewrites(root, ifOp.Then, sub =>
+                    {
+                        var nextOps = region.Operations.ToArray();
+                        nextOps[i] = ifOp with { Then = sub };
+                        return rebuildCard(region with { Operations = nextOps });
+                    }, baseScore, candidates);
+                    if (ifOp.Else is not null)
+                    {
+                        CollectRegionRewrites(root, ifOp.Else, sub =>
+                        {
+                            var nextOps = region.Operations.ToArray();
+                            nextOps[i] = ifOp with { Else = sub };
+                            return rebuildCard(region with { Operations = nextOps });
+                        }, baseScore, candidates);
+                    }
+                    break;
+                case RepeatOp rep:
+                    CollectRegionRewrites(root, rep.Body, sub =>
+                    {
+                        var nextOps = region.Operations.ToArray();
+                        nextOps[i] = rep with { Body = sub };
+                        return rebuildCard(region with { Operations = nextOps });
+                    }, baseScore, candidates);
+                    break;
+                case ForEachOp fe:
+                    CollectRegionRewrites(root, fe.Body, sub =>
+                    {
+                        var nextOps = region.Operations.ToArray();
+                        nextOps[i] = fe with { Body = sub };
+                        return rebuildCard(region with { Operations = nextOps });
+                    }, baseScore, candidates);
+                    break;
+                case OnEventOp ev:
+                    CollectRegionRewrites(root, ev.Body, sub =>
+                    {
+                        var nextOps = region.Operations.ToArray();
+                        nextOps[i] = ev with { Body = sub };
+                        return rebuildCard(region with { Operations = nextOps });
+                    }, baseScore, candidates);
+                    break;
+                case CallSnippetOp cs when cs.Regions is { Count: > 0 }:
+                    foreach (var kv in cs.Regions)
+                    {
+                        var rKey = kv.Key;
+                        CollectRegionRewrites(root, kv.Value, sub =>
+                        {
+                            var nextOps = region.Operations.ToArray();
+                            var nextRegions = new Dictionary<string, SsaRegion>(cs.Regions, StringComparer.Ordinal)
+                            {
+                                [rKey] = sub
+                            };
+                            nextOps[i] = cs with { Regions = nextRegions };
+                            return rebuildCard(region with { Operations = nextOps });
+                        }, baseScore, candidates);
+                    }
+                    break;
+            }
+        }
+    }
+
+    private void TryAdd(string kind, string desc, SsaCard candidate, double baseScore, List<UpgradeCandidate> list)
+    {
+        if (!SsaValidator.Validate(candidate).IsValid) return;
+        var score = costModel.Evaluate(candidate).EfficiencyScore;
+        if (score > baseScore + 1e-6)
+            list.Add(new UpgradeCandidate(kind, desc, candidate, score - baseScore));
+    }
+}

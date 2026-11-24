@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>StaticSingleAnthony</AssemblyName>
+    <RootNamespace>StaticSingleAnthony.Mod</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Version>0.1.0</Version>
+    <Authors>AnthonyLexNinja</Authors>
+    <Product>StaticSingleAnthony</Product>
+    <EnableDefaultEmbeddedResourceItems>false</EnableDefaultEmbeddedResourceItems>
+    <Sts2GameDir Condition="'$(Sts2GameDir)' == '' and '$(STS2_GAME_DIR)' != ''">$(STS2_GAME_DIR)</Sts2GameDir>
+    <Sts2GameDir Condition="'$(Sts2GameDir)' == ''">D:\Steam\steamapps\common\Slay the Spire 2</Sts2GameDir>
+    <Sts2LibDir Condition="'$(Sts2LibDir)' == ''">$(Sts2GameDir)\data_sts2_windows_x86_64</Sts2LibDir>
+  </PropertyGroup>
+
+  <Target Name="VerifySts2Runtime" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(Sts2LibDir)\sts2.dll')"
+           Text="sts2.dll not found under '$(Sts2LibDir)'. Pass -p:Sts2GameDir=&quot;...&quot; or set STS2_GAME_DIR." />
+  </Target>
+
+  <ItemGroup>
+    <!-- Self-contained single-DLL compilation matching STS2 ModManager assembly resolution -->
+    <Compile Include="..\StaticSingleAnthony.IR\**\*.cs"
+             Exclude="..\StaticSingleAnthony.IR\obj\**;..\StaticSingleAnthony.IR\bin\**"
+             Link="IR\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\StaticSingleAnthony.Core\**\*.cs"
+             Exclude="..\StaticSingleAnthony.Core\obj\**;..\StaticSingleAnthony.Core\bin\**"
+             Link="Core\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="sts2">
+      <HintPath>$(Sts2LibDir)\sts2.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="GodotSharp">
+      <HintPath>$(Sts2LibDir)\GodotSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(Sts2LibDir)\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="CopyModManifest" AfterTargets="Build">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\StaticSingleAnthony.json"
+          DestinationFolder="$(OutputPath)" />
+  </Target>
+</Project>

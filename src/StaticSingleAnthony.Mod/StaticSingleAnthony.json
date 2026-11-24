@@ -1,0 +1,12 @@
+{
+  "id": "StaticSingleAnthony",
+  "name": "StaticSingleAnthony (SSA 卡牌合成原型)",
+  "author": "AnthonyLexNinja",
+  "description": "面向《杀戮尖塔2》的可组合 Region-SSA 卡牌合成原型：用正交 SSA IR 替换原版铁甲战士卡池，在实机战斗中验证可组合性、Prelude 费用门控与 Passives 被动触发。",
+  "version": "0.1.0",
+  "min_game_version": "0.113.0",
+  "has_pck": false,
+  "has_dll": true,
+  "dependencies": [],
+  "affects_gameplay": true
+}

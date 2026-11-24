@@ -1,0 +1,1051 @@
+using StaticSingleAnthony.Core;
+using StaticSingleAnthony.IR;
+
+namespace StaticSingleAnthony.Runtime;
+
+/// <summary>
+/// Pure-C# tree-SSA interpreter with lexical closure continuations, pre-play secondary cost lifecycle,
+/// Replay/AutoPlay semantics, and recursion guard.
+/// </summary>
+public sealed class SsaInterpreter(SsaExtensionRegistry registry)
+{
+    private const int MaximumTriggerDepth = 64;
+    private int _triggerDepth;
+    private int _dynVarCounter;
+
+    public void RegisterCard(MockCombatState state, MockCardInstance card)
+    {
+        if (!state.ArmedPassiveInstanceIds.Add(card.InstanceId)) return;
+        foreach (var op in card.CurrentCardDefinition.Passives.Operations)
+        {
+            if (op is OnEventOp ev)
+            {
+                var captured = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["%player"] = state.Player.Actor,
+                    ["%all_enemies"] = state.Enemies.Where(e => e.IsAlive).ToList(),
+                    ["%self"] = card
+                };
+                state.Listeners.Add(new ArmedEventListener(
+                    ev.EventId, ev.Lifetime, ev.Body, captured, card, armedByPlayId: -1,
+                    excludeArmingPlay: false, every: 1, nthPerTurn: null,
+                    requiredSelfZone: ev.RequiredSelfZone, maxTriggers: ev.MaxTriggers,
+                    cardPredicateId: ev.CardPredicateId));
+            }
+        }
+    }
+
+    public void AddCardToZone(MockCombatState state, MockCardInstance card, ZoneId zone)
+    {
+        RegisterCard(state, card);
+        card.CurrentZone = zone;
+        if (zone != ZoneId.Play)
+            state.Player.GetZone(zone).Add(card);
+    }
+
+    /// <summary>
+    /// Evaluates card playability strictly by dry-running Prelude guard checks (RequireResourceOp / RequireGateOp),
+    /// with zero state mutation. Supports full pure SSA queries in Prelude (e.g. Grand Finale empty draw pile).
+    /// </summary>
+    public bool CanPlay(MockCombatState state, MockCardInstance card, PlayMode mode = PlayMode.Normal)
+    {
+        RegisterCard(state, card);
+        var def = card.CurrentCardDefinition;
+        var frame = new SsaRuntimeFrame(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["%player"] = state.Player.Actor,
+            ["%all_enemies"] = state.Enemies.Where(e => e.IsAlive).ToList(),
+            ["%self"] = card
+        }, mode, -1);
+        return CheckPreludeGuards(state, def, def.Prelude, frame);
+    }
+
+    private static bool IsEnergyCostZeroByRule(MockCombatState state, CardShell shell) =>
+        (shell.Type == CardType.Skill && state.ActiveRules.Contains("skills_cost_zero"))
+        || (shell.Type == CardType.Attack && state.RuleAmounts.GetValueOrDefault("next_attack_free") > 0);
+
+    private bool CheckPreludeGuards(MockCombatState state, SsaCard def, SsaRegion region, SsaRuntimeFrame frame)
+    {
+        foreach (var op in region.Operations)
+        {
+            switch (op)
+            {
+                case QueryPlayFlagOp qpf:
+                    frame.Values[qpf.Result.Name] = qpf.Flag switch
+                    {
+                        PlayFlag.IsAutoPlay => frame.Mode == PlayMode.AutoPlay,
+                        PlayFlag.IsReplay => frame.Mode == PlayMode.Replay,
+                        PlayFlag.IsTriggered => frame.PlayId < 0 && frame.Mode == PlayMode.Normal,
+                        _ => false
+                    };
+                    break;
+                case BoolConstOp bc:
+                    frame.Values[bc.Result.Name] = bc.Value;
+                    break;
+                case BoolCombineOp bco:
+                {
+                    var l = (bool)frame.Values[bco.Left.Name]!;
+                    var r = bco.Right is not null && (bool)frame.Values[bco.Right.Name]!;
+                    frame.Values[bco.Result.Name] = bco.Kind switch
+                    {
+                        BoolOpKind.And => l && r,
+                        BoolOpKind.Or => l || r,
+                        BoolOpKind.Not => !l,
+                        _ => false
+                    };
+                    break;
+                }
+                case FilterZoneOp fz:
+                {
+                    var pred = state.PredicateEvaluators.GetValueOrDefault(fz.PredicateId, _ => true);
+                    frame.Values[fz.Result.Name] = state.Player.GetZone(fz.Zone).Where(pred).ToList();
+                    break;
+                }
+                case CountBagOp cb:
+                    frame.Values[cb.Result.Name] = AsCardList(frame.Values[cb.Bag.Name]).Count;
+                    break;
+                case QueryResourceOp qr:
+                    frame.Values[qr.Result.Name] = state.Player.GetResource(qr.ResourceId);
+                    break;
+                case QueryCounterOp qc:
+                    frame.Values[qc.Result.Name] = state.GetCounter(qc.CounterId);
+                    break;
+                case QueryPowerOp qp:
+                {
+                    var actor = ResolveActors(qp.Target, state, frame).FirstOrDefault();
+                    frame.Values[qp.Result.Name] = actor is null ? 0 : actor.Powers.GetValueOrDefault(qp.PowerId);
+                    break;
+                }
+                case HasOrbOp ho:
+                    frame.Values[ho.Result.Name] = state.Player.Orbs.Contains(ho.OrbId, StringComparer.Ordinal);
+                    break;
+                case AddIntOp ai:
+                    frame.Values[ai.Result.Name] = EvalInt(ai.Left, frame) + EvalInt(ai.Right, frame);
+                    break;
+                case CompareIntOp ci:
+                {
+                    var l = EvalInt(ci.Left, frame);
+                    var r = EvalInt(ci.Right, frame);
+                    frame.Values[ci.Result.Name] = ci.Op switch
+                    {
+                        CompareOp.GreaterThan => l > r,
+                        CompareOp.GreaterOrEqual => l >= r,
+                        CompareOp.Equal => l == r,
+                        CompareOp.LessOrEqual => l <= r,
+                        CompareOp.LessThan => l < r,
+                        _ => false
+                    };
+                    break;
+                }
+                case RequireResourceOp rr:
+                {
+                    var req = rr.ResourceId == "energy" && IsEnergyCostZeroByRule(state, def.Shell)
+                        ? 0
+                        : EvalInt(rr.Amount, frame);
+                    frame.Values[rr.Result.Name] = state.Player.GetResource(rr.ResourceId) >= req;
+                    break;
+                }
+                case RequireGateOp rg:
+                    if (!(bool)frame.Values[rg.Condition.Name]!)
+                        return false;
+                    break;
+                case IfOp ifOp:
+                    var cond = (bool)frame.Values[ifOp.Condition.Name]!;
+                    var sub = cond ? ifOp.Then : ifOp.Else;
+                    if (sub is not null && !CheckPreludeGuards(state, def, sub,
+                        new SsaRuntimeFrame(new Dictionary<string, object?>(frame.Values, StringComparer.Ordinal), frame.Mode, frame.PlayId)))
+                        return false;
+                    break;
+            }
+        }
+        return true;
+    }
+
+    public PrePlayCommitSnapshot PlayCard(
+        MockCombatState state,
+        MockCardInstance card,
+        MockActor? selectedEnemy = null,
+        PlayMode mode = PlayMode.Normal,
+        PrePlayCommitSnapshot? inheritedPrePlay = null,
+        int spentEnergyX = 0)
+    {
+        RegisterCard(state, card);
+        var def = card.CurrentCardDefinition;
+        if (!CanPlay(state, card, mode))
+            throw new InvalidOperationException($"Card '{def.Shell.ChineseTitle}' failed Prelude CanPlay precondition in mode {mode}.");
+
+        var playId = state.NextPlayId++;
+        state.EventLog.Add($"Play[{playId}]({mode}): {def.Shell.ChineseTitle}");
+
+        if (mode == PlayMode.Normal && card.CurrentZone != ZoneId.Play)
+            MoveOutForPlay(state, card);
+
+        // 1. Resolve general PrePlayCosts (e.g. Ninjutsu X SpendAllX) BEFORE Prelude/Body
+        var commit = ResolvePrePlayCosts(state, card, mode, inheritedPrePlay);
+
+        // 2. Build initial SSA frame
+        var frame = new SsaRuntimeFrame(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["%player"] = state.Player.Actor,
+            ["%all_enemies"] = state.Enemies.Where(e => e.IsAlive).ToList(),
+            ["%self"] = card,
+            ["%target"] = selectedEnemy
+        }, mode, playId);
+
+        foreach (var kv in commit.BoolBindings) frame.Values[kv.Key] = kv.Value;
+        foreach (var kv in commit.IntBindings) frame.Values[kv.Key] = kv.Value;
+
+        // 3. Execute SSA Prelude (handles Energy Cost A / X-cost energy spend / Unplayable gate via SSA!)
+        var freeByRule = mode == PlayMode.Normal && IsEnergyCostZeroByRule(state, def.Shell);
+        if (freeByRule && def.Shell.Type == CardType.Attack && state.RuleAmounts.GetValueOrDefault("next_attack_free") > 0)
+            state.RuleAmounts["next_attack_free"] = Math.Max(0, state.RuleAmounts["next_attack_free"] - 1);
+
+        _ = ExecuteRegion(state, card, def.Prelude, frame, suppressEnergyCost: freeByRule);
+        if (spentEnergyX > 0 && SsaPrelude.HasEnergyCostX(def.Prelude))
+            frame.Values[SsaPrelude.EnergyXValue.Name] = spentEnergyX;
+
+        // 4. Execute SSA Body
+        _ = ExecuteRegion(state, card, def.Body, frame);
+
+        // 5. Destination after play (Exhaust / Power / Discard)
+        if (def.Shell.Type == CardType.Power)
+        {
+            card.CurrentZone = ZoneId.Play;
+        }
+        else if (def.Shell.Keywords.Contains(CardKeyword.Exhaust))
+        {
+            state.MoveCard(card, ZoneId.Exhaust);
+            state.CardsExhaustedThisTurn++;
+            DispatchEvent(state, "self_exhausted", card, null, playId);
+            DispatchEvent(state, "card_exhausted", card, null, playId);
+        }
+        else if (card.CurrentZone == ZoneId.Play)
+        {
+            state.MoveCard(card, ZoneId.Discard);
+        }
+
+        // 6. Post-play lifecycle hooks (e.g. Science keyword deducts 1 LexKela AFTER effects)
+        foreach (var hook in state.PostPlayHooks)
+            hook.OnAfterCardPlayed(state, card, mode);
+
+        // 7. Fire play-related OnEvent listeners (built-in ExcludeArmingPlay prevents self-arming loops!)
+        DispatchPlayEvents(state, card, playId);
+
+        return commit;
+    }
+
+    public void FireTurnEnd(MockCombatState state)
+    {
+        state.EventLog.Add($"TurnEnd(T{state.TurnNumber})");
+        DispatchEvent(state, "turn_end", eventCard: null, eventActor: null, sourcePlayId: -1);
+        state.Listeners.RemoveAll(l => l.Lifetime == EventLifetime.ThisTurn);
+        foreach (var c in state.AllDeckZones().Concat(state.Player.Exhaust))
+            c.TurnOverrideDefinition = null;
+    }
+
+    public void FireTurnStart(MockCombatState state)
+    {
+        state.AdvanceTurnCounter();
+        state.CardsExhaustedThisTurn = 0;
+        state.HpLossEventsThisTurn = 0;
+        state.FirstCardBlockUsedThisTurn = false;
+        state.ActiveRules.Remove("prevent_draw_this_turn");
+        if (!state.ActiveRules.Contains("retain_block_between_turns"))
+            state.Player.Actor.Block = 0;
+        state.EventLog.Add($"TurnStart(T{state.TurnNumber})");
+        foreach (var l in state.Listeners) l.TurnCounter = 0;
+        DispatchEvent(state, "turn_start", eventCard: null, eventActor: null, sourcePlayId: -1);
+    }
+
+    private PrePlayCommitSnapshot ResolvePrePlayCosts(
+        MockCombatState state,
+        MockCardInstance card,
+        PlayMode mode,
+        PrePlayCommitSnapshot? inherited)
+    {
+        var bools = new Dictionary<string, bool>(StringComparer.Ordinal);
+        var ints = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (card.CurrentCardDefinition.Shell.PrePlayCosts is not { Count: > 0 } specs)
+            return new PrePlayCommitSnapshot(bools, ints);
+
+        if (mode == PlayMode.Replay && inherited is not null)
+        {
+            foreach (var spec in specs)
+            {
+                if (spec.InheritBoundValuesOnReplay)
+                {
+                    if (!string.IsNullOrEmpty(spec.BoundActivatedVar)
+                        && inherited.BoolBindings.TryGetValue(spec.BoundActivatedVar, out var bVal))
+                        bools[spec.BoundActivatedVar] = bVal;
+                    if (!string.IsNullOrEmpty(spec.BoundAmountVar)
+                        && inherited.IntBindings.TryGetValue(spec.BoundAmountVar, out var iVal))
+                        ints[spec.BoundAmountVar] = iVal;
+                    continue;
+                }
+                if (spec.BypassOnReplay && !string.IsNullOrEmpty(spec.BoundActivatedVar))
+                    bools[spec.BoundActivatedVar] = true;
+            }
+            return new PrePlayCommitSnapshot(bools, ints);
+        }
+
+        foreach (var spec in specs)
+        {
+            if (mode == PlayMode.AutoPlay && spec.BypassOnAutoPlay)
+            {
+                if (!string.IsNullOrEmpty(spec.BoundActivatedVar))
+                    bools[spec.BoundActivatedVar] = true;
+                if (spec.Kind == PrePlayCostKind.SpendAllX && !string.IsNullOrEmpty(spec.BoundAmountVar))
+                {
+                    var xVal = ApplyXModifiers(state, spec.ResourceId, state.Player.GetResource(spec.ResourceId), card);
+                    ints[spec.BoundAmountVar] = xVal;
+                }
+                continue;
+            }
+
+            if (mode == PlayMode.Replay && spec.BypassOnReplay)
+            {
+                if (!string.IsNullOrEmpty(spec.BoundActivatedVar))
+                    bools[spec.BoundActivatedVar] = true;
+                continue;
+            }
+
+            if (spec.Kind == PrePlayCostKind.FixedGate)
+            {
+                var avail = state.Player.GetResource(spec.ResourceId);
+                var ok = spec.FixedAmount <= 0 || avail >= spec.FixedAmount;
+                if (ok && spec.FixedAmount > 0)
+                    state.Player.AddResource(spec.ResourceId, -spec.FixedAmount);
+                if (!string.IsNullOrEmpty(spec.BoundActivatedVar))
+                    bools[spec.BoundActivatedVar] = ok;
+                if (!string.IsNullOrEmpty(spec.BoundAmountVar))
+                    ints[spec.BoundAmountVar] = ok ? spec.FixedAmount : 0;
+            }
+            else if (spec.Kind == PrePlayCostKind.SpendAllX)
+            {
+                var avail = state.Player.GetResource(spec.ResourceId);
+                state.Player.Resources[spec.ResourceId] = 0;
+                var finalX = ApplyXModifiers(state, spec.ResourceId, avail, card);
+                if (!string.IsNullOrEmpty(spec.BoundActivatedVar))
+                    bools[spec.BoundActivatedVar] = true;
+                if (!string.IsNullOrEmpty(spec.BoundAmountVar))
+                    ints[spec.BoundAmountVar] = finalX;
+            }
+        }
+
+        return new PrePlayCommitSnapshot(bools, ints);
+    }
+
+    private static int ApplyXModifiers(MockCombatState state, string resourceId, int baseVal, MockCardInstance card)
+    {
+        var value = baseVal;
+        foreach (var mod in state.ResourceXModifiers)
+            value = mod.ModifyX(resourceId, value, state.Player, card);
+        return Math.Max(0, value);
+    }
+
+    private object? ExecuteRegion(
+        MockCombatState state,
+        MockCardInstance hostCard,
+        SsaRegion region,
+        SsaRuntimeFrame frame,
+        bool suppressEnergyCost = false)
+    {
+        object? yielded = null;
+        foreach (var op in region.Operations)
+        {
+            switch (op)
+            {
+                case QueryStatOp q:
+                    frame.Values[q.Result.Name] = q.Target is TargetExpr.BoundCard cardTarget
+                        && frame.Values.GetValueOrDefault(cardTarget.CardVar.Name) is MockCardInstance inst
+                        && q.StatId == "base_damage"
+                        ? ExtractBaseDamage(inst.CurrentCardDefinition.Body)
+                        : (q.StatId == "block" ? state.Player.Actor.Block : 0);
+                    break;
+
+                case QueryResourceOp q:
+                    frame.Values[q.Result.Name] = state.Player.GetResource(q.ResourceId);
+                    break;
+
+                case QueryPowerOp qp:
+                {
+                    var actor = ResolveActors(qp.Target, state, frame).FirstOrDefault();
+                    frame.Values[qp.Result.Name] = actor is null ? 0 : actor.Powers.GetValueOrDefault(qp.PowerId);
+                    break;
+                }
+
+                case QueryCounterOp qc:
+                    frame.Values[qc.Result.Name] = state.GetCounter(qc.CounterId);
+                    break;
+
+                case AddIntOp ai:
+                    frame.Values[ai.Result.Name] = EvalInt(ai.Left, frame) + EvalInt(ai.Right, frame);
+                    break;
+
+                case RequireResourceOp rr:
+                {
+                    var req = suppressEnergyCost && rr.ResourceId == "energy" ? 0 : EvalInt(rr.Amount, frame);
+                    frame.Values[rr.Result.Name] = state.Player.GetResource(rr.ResourceId) >= req;
+                    break;
+                }
+
+                case RequireGateOp rg:
+                    if (!(bool)frame.Values[rg.Condition.Name]!)
+                        throw new InvalidOperationException($"Prelude gate '{rg.Condition.Name}' failed at runtime.");
+                    break;
+
+                case SpendAllResourceOp sa:
+                {
+                    var avail = state.Player.GetResource(sa.ResourceId);
+                    state.Player.Resources[sa.ResourceId] = 0;
+                    frame.Values[sa.Result.Name] = ApplyXModifiers(state, sa.ResourceId, avail, hostCard);
+                    break;
+                }
+
+                case RatioScaleOp r:
+                {
+                    var input = Convert.ToInt32(frame.Values[r.Input.Name]);
+                    frame.Values[r.Result.Name] = (input * r.Multiplier) / r.Divisor;
+                    break;
+                }
+
+                case HasOrbOp h:
+                    frame.Values[h.Result.Name] = state.Player.Orbs.Contains(h.OrbId, StringComparer.Ordinal);
+                    break;
+
+                case CompareIntOp c:
+                {
+                    var l = EvalInt(c.Left, frame);
+                    var r = EvalInt(c.Right, frame);
+                    frame.Values[c.Result.Name] = c.Op switch
+                    {
+                        CompareOp.GreaterThan => l > r,
+                        CompareOp.GreaterOrEqual => l >= r,
+                        CompareOp.Equal => l == r,
+                        CompareOp.LessOrEqual => l <= r,
+                        CompareOp.LessThan => l < r,
+                        _ => false
+                    };
+                    break;
+                }
+
+                case QueryPlayFlagOp qpf:
+                    frame.Values[qpf.Result.Name] = qpf.Flag switch
+                    {
+                        PlayFlag.IsAutoPlay => frame.Mode == PlayMode.AutoPlay,
+                        PlayFlag.IsReplay => frame.Mode == PlayMode.Replay,
+                        PlayFlag.IsTriggered => frame.PlayId < 0,
+                        _ => false
+                    };
+                    break;
+
+                case BoolConstOp bc:
+                    frame.Values[bc.Result.Name] = bc.Value;
+                    break;
+
+                case BoolCombineOp bco:
+                {
+                    var l = (bool)frame.Values[bco.Left.Name]!;
+                    var r = bco.Right is not null && (bool)frame.Values[bco.Right.Name]!;
+                    frame.Values[bco.Result.Name] = bco.Kind switch
+                    {
+                        BoolOpKind.And => l && r,
+                        BoolOpKind.Or => l || r,
+                        BoolOpKind.Not => !l,
+                        _ => false
+                    };
+                    break;
+                }
+
+                case TrySpendResourceOp tsr:
+                {
+                    var amt = EvalInt(tsr.Amount, frame);
+                    if (amt <= 0)
+                    {
+                        frame.Values[tsr.ActivatedResult.Name] = true;
+                    }
+                    else if (state.Player.GetResource(tsr.ResourceId) >= amt)
+                    {
+                        state.Player.AddResource(tsr.ResourceId, -amt);
+                        frame.Values[tsr.ActivatedResult.Name] = true;
+                    }
+                    else
+                    {
+                        frame.Values[tsr.ActivatedResult.Name] = false;
+                    }
+                    break;
+                }
+
+                case FilterZoneOp f:
+                {
+                    var pred = state.PredicateEvaluators.GetValueOrDefault(f.PredicateId, _ => true);
+                    frame.Values[f.Result.Name] = state.Player.GetZone(f.Zone).Where(pred).ToList();
+                    break;
+                }
+
+                case SelectCardsOp s:
+                {
+                    var pred = state.PredicateEvaluators.GetValueOrDefault(s.PredicateId, _ => true);
+                    var pool = state.Player.GetZone(s.Zone).Where(pred).ToList();
+                    if (s.Mode == SelectionMode.All)
+                    {
+                        frame.Values[s.Result.Name] = pool;
+                    }
+                    else
+                    {
+                        var cnt = Math.Min(pool.Count, EvalInt(s.Count, frame));
+                        frame.Values[s.Result.Name] = state.SelectionPolicy is not null
+                            ? state.SelectionPolicy(pool, cnt).ToList()
+                            : pool.Take(cnt).ToList();
+                    }
+                    break;
+                }
+
+                case SampleZoneOp sz:
+                {
+                    var pred = state.PredicateEvaluators.GetValueOrDefault(sz.PredicateId, _ => true);
+                    var pool = state.Player.GetZone(sz.Zone).Where(pred).ToList();
+                    var cnt = Math.Min(pool.Count, Math.Max(0, EvalInt(sz.Count, frame)));
+                    var picked = new List<MockCardInstance>(cnt);
+                    for (var k = 0; k < cnt && pool.Count > 0; k++)
+                    {
+                        var idx = state.CombatRng.Next(pool.Count);
+                        picked.Add(pool[idx]);
+                        pool.RemoveAt(idx);
+                    }
+                    frame.Values[sz.Result.Name] = picked;
+                    break;
+                }
+
+                case PeekZoneOp pz:
+                {
+                    var zoneList = state.Player.GetZone(pz.Zone);
+                    var cnt = Math.Min(zoneList.Count, Math.Max(0, EvalInt(pz.Count, frame)));
+                    var peeked = pz.Edge == ZoneEdge.Bottom
+                        ? zoneList.TakeLast(cnt).ToList()
+                        : zoneList.Take(cnt).ToList();
+                    frame.Values[pz.Result.Name] = peeked;
+                    break;
+                }
+
+                case SamplePoolOp sp:
+                {
+                    var cnt = EvalInt(sp.Count, frame);
+                    var created = new List<MockCardInstance>(cnt);
+                    for (var k = 0; k < cnt; k++)
+                    {
+                        var dummy = new SsaCard(new CardShell($"pool_{k}", "无色随机牌", "Random Colorless", 0, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+                            SsaCard.DefaultEnvironment(TargetMode.Other), SsaRegion.FromOps());
+                        created.Add(new MockCardInstance(dummy, ZoneId.Play));
+                    }
+                    frame.Values[sp.Result.Name] = created;
+                    break;
+                }
+
+                case InstantiateTokenOp tk:
+                {
+                    var cnt = EvalInt(tk.Count, frame);
+                    var td = registry.Tokens.GetValueOrDefault(tk.TokenId);
+                    var created = new List<MockCardInstance>(cnt);
+                    for (var k = 0; k < cnt; k++)
+                    {
+                        var dummy = new SsaCard(new CardShell($"tok_{tk.TokenId}", td?.ChineseName ?? tk.TokenId, td?.EnglishSingular ?? tk.TokenId, 0,
+                                td?.IsAttack == true ? CardType.Attack : CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+                            SsaCard.DefaultEnvironment(TargetMode.Other), SsaRegion.FromOps());
+                        created.Add(new MockCardInstance(dummy, ZoneId.Play) { Upgraded = tk.Upgraded });
+                    }
+                    frame.Values[tk.Result.Name] = created;
+                    break;
+                }
+
+                case CloneCardOp cl:
+                {
+                    var copies = EvalInt(cl.Copies, frame);
+                    var sources = AsCardList(frame.Values[cl.SourceCardOrBag.Name]);
+                    var clones = new List<MockCardInstance>();
+                    foreach (var src in sources)
+                    {
+                        for (var k = 0; k < copies; k++)
+                            clones.Add(new MockCardInstance(src.Definition, ZoneId.Play) { Upgraded = src.Upgraded });
+                    }
+                    frame.Values[cl.Result.Name] = clones;
+                    break;
+                }
+
+                case CountBagOp cb:
+                    frame.Values[cb.Result.Name] = AsCardList(frame.Values[cb.Bag.Name]).Count;
+                    break;
+
+                case DealDamageOp d:
+                {
+                    var amt = EvalInt(d.Amount, frame);
+                    var hits = EvalInt(d.Hits, frame);
+                    var totalDealt = 0;
+                    var fatalCount = 0;
+                    for (var h = 0; h < hits; h++)
+                    {
+                        var targets = ResolveActors(d.Target, state, frame);
+                        foreach (var enemy in targets)
+                        {
+                            if (!enemy.IsAlive) continue;
+                            var dmg = ComputeDamage(state, state.Player.Actor, enemy, amt, d.Props);
+                            var blocked = Math.Min(enemy.Block, dmg);
+                            enemy.Block -= blocked;
+                            var hpDmg = dmg - blocked;
+                            var actual = Math.Min(enemy.Hp, hpDmg);
+                            enemy.Hp -= actual;
+                            totalDealt += actual;
+                            if (!enemy.IsAlive)
+                            {
+                                fatalCount++;
+                                DispatchEvent(state, "fatal", null, enemy, frame.PlayId);
+                            }
+                        }
+                    }
+                    if (d.DealtResult is not null)
+                        frame.Values[d.DealtResult.Name] = totalDealt;
+                    if (d.FatalCountResult is not null)
+                        frame.Values[d.FatalCountResult.Name] = fatalCount;
+                    break;
+                }
+
+                case GainBlockOp b:
+                {
+                    var amt = EvalInt(b.Amount, frame);
+                    var gained = b.Props == DamageProps.Powered
+                        ? Math.Max(0, amt + state.Player.Actor.Powers.GetValueOrDefault("dexterity"))
+                        : Math.Max(0, amt);
+                    if (gained > 0 && state.ActiveRules.Contains("first_card_block_doubled_each_turn") && !state.FirstCardBlockUsedThisTurn)
+                    {
+                        gained *= 2;
+                        state.FirstCardBlockUsedThisTurn = true;
+                    }
+                    state.Player.Actor.Block += gained;
+                    if (b.GainedResult is not null)
+                        frame.Values[b.GainedResult.Name] = gained;
+                    if (gained > 0)
+                        DispatchEvent(state, "block_gained", null, state.Player.Actor, frame.PlayId);
+                    break;
+                }
+
+                case DrawCardsOp dr:
+                {
+                    var count = EvalInt(dr.Count, frame);
+                    var drawn = DrawCardsInternal(state, count, frame.PlayId);
+                    if (dr.DrawnResult is not null)
+                        frame.Values[dr.DrawnResult.Name] = drawn;
+                    break;
+                }
+
+                case DrawUntilOp du:
+                {
+                    var pred = state.PredicateEvaluators.GetValueOrDefault(du.PredicateId, _ => true);
+                    var drawn = new List<MockCardInstance>();
+                    for (var k = 0; k < du.MaxSafetyLimit; k++)
+                    {
+                        var next = DrawCardsInternal(state, 1, frame.PlayId);
+                        if (next.Count == 0) break;
+                        drawn.Add(next[0]);
+                        if (pred(next[0])) break;
+                    }
+                    if (du.DrawnResult is not null)
+                        frame.Values[du.DrawnResult.Name] = drawn;
+                    break;
+                }
+
+                case DiscardCardsOp di:
+                {
+                    var cards = AsCardList(frame.Values[di.Cards.Name]);
+                    foreach (var c in cards) state.MoveCard(c, ZoneId.Discard);
+                    if (di.DiscardedResult is not null) frame.Values[di.DiscardedResult.Name] = cards.ToList();
+                    break;
+                }
+
+                case ExhaustCardsOp ex:
+                {
+                    var cards = AsCardList(frame.Values[ex.Cards.Name]);
+                    foreach (var c in cards)
+                    {
+                        state.MoveCard(c, ZoneId.Exhaust);
+                        state.CardsExhaustedThisTurn++;
+                        DispatchEvent(state, "self_exhausted", c, null, frame.PlayId);
+                        DispatchEvent(state, "card_exhausted", c, null, frame.PlayId);
+                    }
+                    if (ex.ExhaustedResult is not null) frame.Values[ex.ExhaustedResult.Name] = cards.ToList();
+                    break;
+                }
+
+                case MoveCardsOp mv:
+                {
+                    var cards = AsCardList(frame.Values[mv.Cards.Name]);
+                    foreach (var c in cards) state.MoveCard(c, mv.Destination);
+                    break;
+                }
+
+                case UpgradeCardsOp up:
+                {
+                    var cards = AsCardList(frame.Values[up.Cards.Name]);
+                    foreach (var c in cards) c.Upgraded = true;
+                    break;
+                }
+
+                case TransformCardsOp tc:
+                {
+                    var cards = AsCardList(frame.Values[tc.Cards.Name]);
+                    var td = registry.Tokens.GetValueOrDefault(tc.TokenId);
+                    var resultCards = new List<MockCardInstance>(cards.Count);
+                    foreach (var c in cards)
+                    {
+                        var tokDef = new SsaCard(
+                            new CardShell($"tok_{tc.TokenId}", td?.ChineseName ?? tc.TokenId, td?.EnglishSingular ?? tc.TokenId, 0,
+                                td?.IsAttack == true ? CardType.Attack : CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+                            SsaCard.DefaultEnvironment(TargetMode.Other),
+                            SsaRegion.FromOps());
+                        c.Definition = tokDef;
+                        c.TurnOverrideDefinition = null;
+                        resultCards.Add(c);
+                    }
+                    if (tc.TransformedResult is not null)
+                        frame.Values[tc.TransformedResult.Name] = resultCards;
+                    break;
+                }
+
+                case ModifyCardOp mc:
+                {
+                    var cards = AsCardList(frame.Values[mc.CardOrBag.Name]);
+                    var amt = EvalInt(mc.Amount, frame);
+                    foreach (var c in cards)
+                        ApplyCardModification(c, mc.Kind, amt, mc.Lifetime);
+                    break;
+                }
+
+                case ModifyPowerOp pw:
+                {
+                    var amt = EvalInt(pw.Amount, frame);
+                    foreach (var actor in ResolveActors(pw.Target, state, frame))
+                        actor.Powers[pw.PowerId] = actor.Powers.GetValueOrDefault(pw.PowerId) + amt;
+                    if (pw.PowerId == "vulnerable" && amt > 0)
+                        DispatchEvent(state, "vulnerable_applied", null, null, frame.PlayId);
+                    break;
+                }
+
+                case GainResourceOp gr:
+                    state.Player.AddResource(gr.ResourceId, EvalInt(gr.Amount, frame));
+                    break;
+
+                case SpendResourceOp sr:
+                {
+                    var amt = suppressEnergyCost && sr.ResourceId == "energy" ? 0 : EvalInt(sr.Amount, frame);
+                    var avail = state.Player.GetResource(sr.ResourceId);
+                    var paid = Math.Min(avail, amt);
+                    state.Player.AddResource(sr.ResourceId, -paid);
+                    if (sr.ResourceId == "hp" && paid > 0)
+                    {
+                        state.HpLossEventsThisTurn++;
+                        state.HpLossEventsCombat++;
+                        DispatchEvent(state, "owner_hp_lost_during_turn", null, state.Player.Actor, frame.PlayId);
+                    }
+                    if (sr.PaidResult is not null) frame.Values[sr.PaidResult.Name] = paid;
+                    break;
+                }
+
+                case ApplyRuleOp ar:
+                {
+                    state.ActiveRules.Add(ar.RuleId);
+                    var amt = ar.Amount is null ? 1 : EvalInt(ar.Amount, frame);
+                    state.RuleAmounts[ar.RuleId] = state.RuleAmounts.GetValueOrDefault(ar.RuleId) + amt;
+                    break;
+                }
+
+                case ChannelOrbOp ch:
+                {
+                    var cnt = EvalInt(ch.Count, frame);
+                    for (var k = 0; k < cnt; k++) state.Player.Orbs.Add(ch.OrbId);
+                    break;
+                }
+
+                case AutoPlayOp au:
+                {
+                    var cards = AsCardList(frame.Values[au.CardOrBag.Name]);
+                    foreach (var c in cards)
+                    {
+                        var tgt = state.Enemies.FirstOrDefault(e => e.IsAlive);
+                        PlayCard(state, c, tgt, PlayMode.AutoPlay);
+                    }
+                    break;
+                }
+
+                case ReplayCardOp rc:
+                {
+                    var cards = AsCardList(frame.Values[rc.CardOrBag.Name]);
+                    var times = Math.Max(0, EvalInt(rc.ExtraTimes, frame));
+                    foreach (var c in cards)
+                    {
+                        for (var k = 0; k < times; k++)
+                        {
+                            var tgt = state.Enemies.FirstOrDefault(e => e.IsAlive);
+                            PlayCard(state, c, tgt, PlayMode.Replay);
+                        }
+                    }
+                    break;
+                }
+
+                case CallSnippetOp cs when registry.Snippets.TryGetValue($"{cs.Namespace}:{cs.Opcode}", out var snHandler) && snHandler.CanLower:
+                {
+                    var loweredOps = snHandler.LowerToSsa(cs, (p, t) => new SsaValue($"%__rt_{_dynVarCounter++}_{p}", t), registry);
+                    yielded = ExecuteRegion(state, hostCard, new SsaRegion([], loweredOps), frame);
+                    break;
+                }
+
+                case IfOp ifOp:
+                {
+                    var cond = (bool)frame.Values[ifOp.Condition.Name]!;
+                    var subRegion = cond ? ifOp.Then : ifOp.Else;
+                    if (subRegion is not null)
+                    {
+                        var subFrame = new SsaRuntimeFrame(new Dictionary<string, object?>(frame.Values, StringComparer.Ordinal),
+                            frame.Mode, frame.PlayId);
+                        var res = ExecuteRegion(state, hostCard, subRegion, subFrame, suppressEnergyCost);
+                        if (ifOp.Result is not null) frame.Values[ifOp.Result.Name] = res;
+                    }
+                    break;
+                }
+
+                case RepeatOp rep:
+                {
+                    var times = Math.Max(0, EvalInt(rep.Times, frame));
+                    for (var k = 0; k < times; k++)
+                    {
+                        var subFrame = new SsaRuntimeFrame(new Dictionary<string, object?>(frame.Values, StringComparer.Ordinal),
+                            frame.Mode, frame.PlayId);
+                        ExecuteRegion(state, hostCard, rep.Body, subFrame);
+                    }
+                    break;
+                }
+
+                case ForEachOp fe:
+                {
+                    var items = AsCardList(frame.Values[fe.Items.Name]);
+                    var paramName = fe.Body.Parameters[0].Name;
+                    foreach (var item in items)
+                    {
+                        var subFrame = new SsaRuntimeFrame(new Dictionary<string, object?>(frame.Values, StringComparer.Ordinal),
+                            frame.Mode, frame.PlayId);
+                        subFrame.Values[paramName] = item;
+                        ExecuteRegion(state, hostCard, fe.Body, subFrame);
+                    }
+                    break;
+                }
+
+                case OnEventOp ev:
+                {
+                    var captured = new Dictionary<string, object?>(frame.Values, StringComparer.Ordinal);
+                    var every = ev.Every is null ? 1 : EvalInt(ev.Every, frame);
+                    var nth = ev.NthPerTurn is null ? (int?)null : EvalInt(ev.NthPerTurn, frame);
+                    state.Listeners.Add(new ArmedEventListener(
+                        ev.EventId, ev.Lifetime, ev.Body, captured, hostCard, frame.PlayId,
+                        ev.ExcludeArmingPlay, every, nth, ev.RequiredSelfZone, ev.MaxTriggers, ev.CardPredicateId));
+                    break;
+                }
+
+                case YieldOp yo:
+                    yielded = frame.Values[yo.Value.Name];
+                    break;
+            }
+        }
+        return yielded;
+    }
+
+    private void DispatchPlayEvents(MockCombatState state, MockCardInstance playedCard, int playId)
+    {
+        foreach (var kv in state.EventDetectors)
+        {
+            if (kv.Value(playedCard))
+                DispatchEvent(state, kv.Key, playedCard, null, playId);
+        }
+    }
+
+    public void DispatchEvent(MockCombatState state, string eventId, MockCardInstance? eventCard, MockActor? eventActor, int sourcePlayId)
+    {
+        if (_triggerDepth >= MaximumTriggerDepth)
+            throw new InvalidOperationException("Maximum SSA trigger recursion depth exceeded.");
+
+        _triggerDepth++;
+        try
+        {
+            foreach (var listener in state.Listeners.Where(l => l.EventId == eventId).ToArray())
+            {
+                if (eventId.StartsWith("self_", StringComparison.Ordinal) && listener.SourceCard != eventCard)
+                    continue;
+                if (listener.ExcludeArmingPlay && sourcePlayId > 0 && listener.ArmedByPlayId == sourcePlayId)
+                    continue;
+                if (listener.RequiredSelfZone is { } reqZone && listener.SourceCard.CurrentZone != reqZone)
+                    continue;
+                if (!string.IsNullOrEmpty(listener.CardPredicateId))
+                {
+                    if (eventCard is null || !state.PredicateEvaluators.TryGetValue(listener.CardPredicateId, out var pred) || !pred(eventCard))
+                        continue;
+                }
+
+                listener.TriggerCounter++;
+                listener.TurnCounter++;
+                if (listener.NthPerTurn is { } nth && listener.TurnCounter != nth)
+                    continue;
+                if (listener.Every > 1 && listener.TriggerCounter % listener.Every != 0)
+                    continue;
+
+                if (listener.MaxTriggers is { } maxT && listener.TriggerCounter >= maxT)
+                    state.Listeners.Remove(listener);
+
+                var frame = new SsaRuntimeFrame(new Dictionary<string, object?>(listener.CapturedValues, StringComparer.Ordinal),
+                    PlayMode.Normal, -1);
+                frame.Values["%all_enemies"] = state.Enemies.Where(e => e.IsAlive).ToList();
+                if (eventCard is not null && listener.Body.Parameters.FirstOrDefault(p => p.Type == SsaType.CardRef) is { } cp)
+                    frame.Values[cp.Name] = eventCard;
+                if (eventActor is not null && listener.Body.Parameters.FirstOrDefault(p => p.Type == SsaType.Actor) is { } ap)
+                    frame.Values[ap.Name] = eventActor;
+
+                ExecuteRegion(state, listener.SourceCard, listener.Body, frame);
+            }
+        }
+        finally
+        {
+            _triggerDepth--;
+        }
+    }
+
+    private List<MockCardInstance> DrawCardsInternal(MockCombatState state, int count, int playId)
+    {
+        if (state.ActiveRules.Contains("prevent_draw_this_turn"))
+            return [];
+
+        var drawn = new List<MockCardInstance>();
+        for (var k = 0; k < count; k++)
+        {
+            if (state.ActiveRules.Contains("prevent_draw_this_turn"))
+                break;
+            if (state.Player.Draw.Count == 0 && state.Player.Discard.Count > 0)
+            {
+                var reshuffle = state.Player.Discard.ToArray();
+                foreach (var rc in reshuffle) state.MoveCard(rc, ZoneId.Draw);
+            }
+            if (state.Player.Draw.Count == 0) break;
+            var top = state.Player.Draw[0];
+            RegisterCard(state, top);
+            state.MoveCard(top, ZoneId.Hand);
+            drawn.Add(top);
+            DispatchEvent(state, "self_drawn", top, null, playId);
+            DispatchEvent(state, "card_drawn", top, null, playId);
+        }
+        return drawn;
+    }
+
+    private static int ExtractBaseDamage(SsaRegion region)
+    {
+        foreach (var op in region.Operations)
+        {
+            if (op is DealDamageOp { Amount: IntExpr.Const c })
+                return c.Value;
+        }
+        return 0;
+    }
+
+    private static void ApplyCardModification(
+        MockCardInstance card,
+        CardModKind kind,
+        int amount,
+        CardModLifetime lifetime)
+    {
+        var targetDef = lifetime == CardModLifetime.ThisTurn
+            ? (card.TurnOverrideDefinition ?? card.Definition)
+            : card.Definition;
+
+        SsaCard updated = targetDef;
+        switch (kind)
+        {
+            case CardModKind.CostDelta:
+                _ = SsaPrelude.TryRewriteFixedEnergyCost(targetDef, c => c + amount, out updated);
+                break;
+            case CardModKind.SetCost:
+                _ = SsaPrelude.TryRewriteFixedEnergyCost(targetDef, _ => amount, out updated);
+                break;
+            case CardModKind.DamageDelta:
+                updated = targetDef with { Body = RewriteDamageDelta(targetDef.Body, amount) };
+                break;
+            case CardModKind.BlockDelta:
+                updated = targetDef with { Body = RewriteBlockDelta(targetDef.Body, amount) };
+                break;
+        }
+
+        if (lifetime == CardModLifetime.ThisTurn)
+            card.TurnOverrideDefinition = updated;
+        else
+            card.Definition = updated;
+    }
+
+    private static SsaRegion RewriteDamageDelta(SsaRegion region, int delta) =>
+        region with
+        {
+            Operations = region.Operations.Select(op => op switch
+            {
+                DealDamageOp { Amount: IntExpr.Const c } d => d with { Amount = c with { Value = Math.Max(0, c.Value + delta) } },
+                _ => op
+            }).ToArray()
+        };
+
+    private static SsaRegion RewriteBlockDelta(SsaRegion region, int delta) =>
+        region with
+        {
+            Operations = region.Operations.Select(op => op switch
+            {
+                GainBlockOp { Amount: IntExpr.Const c } b => b with { Amount = c with { Value = Math.Max(0, c.Value + delta) } },
+                _ => op
+            }).ToArray()
+        };
+
+    private static void MoveOutForPlay(MockCombatState state, MockCardInstance card)
+    {
+        state.Player.GetZone(card.CurrentZone).Remove(card);
+        card.CurrentZone = ZoneId.Play;
+    }
+
+    private static int EvalInt(IntExpr expr, SsaRuntimeFrame frame) => expr switch
+    {
+        IntExpr.Const c => c.Value,
+        IntExpr.XParam x => Convert.ToInt32(frame.Values.GetValueOrDefault($"%x_{x.ResourceId}", 0)) + x.Offset,
+        IntExpr.Var v => Convert.ToInt32(frame.Values[v.Value.Name]),
+        _ => 0
+    };
+
+    private static List<MockCardInstance> AsCardList(object? val) => val switch
+    {
+        MockCardInstance single => [single],
+        List<MockCardInstance> list => list,
+        IEnumerable<MockCardInstance> seq => seq.ToList(),
+        _ => []
+    };
+
+    private static IReadOnlyList<MockActor> ResolveActors(TargetExpr target, MockCombatState state, SsaRuntimeFrame frame) => target switch
+    {
+        TargetExpr.PlayerSelf => [state.Player.Actor],
+        TargetExpr.SelectedEnemy se => frame.Values[se.EnemyVar.Name] is MockActor a ? [a] : [],
+        TargetExpr.AllEnemies => state.Enemies.Where(e => e.IsAlive).ToList(),
+        TargetExpr.RandomEnemy => state.Enemies.FirstOrDefault(e => e.IsAlive) is { } r ? [r] : [],
+        TargetExpr.BoundActor ba => frame.Values[ba.ActorVar.Name] is MockActor b ? [b] : [],
+        _ => []
+    };
+
+    private static int ComputeDamage(MockCombatState state, MockActor source, MockActor target, int baseDamage, DamageProps props)
+    {
+        if (props != DamageProps.Powered) return Math.Max(0, baseDamage);
+        double d = baseDamage + source.Powers.GetValueOrDefault("strength") + source.Powers.GetValueOrDefault("strength_this_turn");
+        if (target.Powers.GetValueOrDefault("vulnerable") > 0)
+        {
+            var bonusPct = state.RuleAmounts.GetValueOrDefault("vulnerable_enemy_damage_bonus")
+                + state.RuleAmounts.GetValueOrDefault("vulnerable_damage_bonus");
+            d *= 1.5 + bonusPct / 100.0;
+        }
+        if (source.Powers.GetValueOrDefault("weak") > 0) d *= 0.75;
+        return Math.Max(0, (int)Math.Floor(d));
+    }
+}

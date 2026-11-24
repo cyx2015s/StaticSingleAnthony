@@ -1,0 +1,206 @@
+using StaticSingleAnthony.IR;
+
+namespace StaticSingleAnthony.Runtime;
+
+public enum PlayMode
+{
+    Normal,
+    AutoPlay,
+    Replay
+}
+
+public sealed class MockCardInstance
+{
+    private static int _nextId = 1;
+    public int InstanceId { get; } = _nextId++;
+    public SsaCard Definition { get; set; }
+    public SsaCard? TurnOverrideDefinition { get; set; }
+    public SsaCard CurrentCardDefinition => TurnOverrideDefinition ?? Definition;
+    public ZoneId CurrentZone { get; set; }
+    public bool Upgraded { get; set; }
+
+    public MockCardInstance(SsaCard definition, ZoneId zone = ZoneId.Hand)
+    {
+        Definition = definition;
+        CurrentZone = zone;
+    }
+
+    public override string ToString() => $"{CurrentCardDefinition.Shell.ChineseTitle}#{InstanceId}({CurrentZone})";
+}
+
+public sealed class MockActor(string name, int hp, int maxHp)
+{
+    public string Name { get; } = name;
+    public int Hp { get; set; } = hp;
+    public int MaxHp { get; set; } = maxHp;
+    public int Block { get; set; }
+    public Dictionary<string, int> Powers { get; } = new(StringComparer.Ordinal);
+    public bool IsAlive => Hp > 0;
+}
+
+public sealed class MockPlayer
+{
+    public MockActor Actor { get; } = new("Player", 80, 80);
+    public Dictionary<string, int> Resources { get; } = new(StringComparer.Ordinal)
+    {
+        ["energy"] = 3,
+        ["star"] = 0,
+        ["gold"] = 100
+    };
+    public List<string> Orbs { get; } = [];
+    public List<MockCardInstance> Hand { get; } = [];
+    public List<MockCardInstance> Draw { get; } = [];
+    public List<MockCardInstance> Discard { get; } = [];
+    public List<MockCardInstance> Exhaust { get; } = [];
+
+    public List<MockCardInstance> GetZone(ZoneId zone) => zone switch
+    {
+        ZoneId.Hand => Hand,
+        ZoneId.Draw => Draw,
+        ZoneId.Discard => Discard,
+        ZoneId.Exhaust => Exhaust,
+        _ => throw new ArgumentOutOfRangeException(nameof(zone))
+    };
+
+    public int GetResource(string id) => id switch
+    {
+        "hp" => Actor.Hp,
+        "max_hp" => Actor.MaxHp,
+        _ => Resources.GetValueOrDefault(id, 0)
+    };
+
+    public void AddResource(string id, int delta)
+    {
+        switch (id)
+        {
+            case "hp":
+                Actor.Hp = Math.Clamp(Actor.Hp + delta, 0, Actor.MaxHp);
+                break;
+            case "max_hp":
+                Actor.MaxHp = Math.Max(1, Actor.MaxHp + delta);
+                Actor.Hp = Math.Clamp(Actor.Hp + (delta > 0 ? delta : 0), 0, Actor.MaxHp);
+                break;
+            default:
+                Resources[id] = Math.Max(0, GetResource(id) + delta);
+                break;
+        }
+    }
+}
+
+public interface IResourceXModifier
+{
+    int ModifyX(string resourceId, int baseValue, MockPlayer player, MockCardInstance card);
+}
+
+public interface IPostPlayLifecycleHook
+{
+    void OnAfterCardPlayed(MockCombatState state, MockCardInstance card, PlayMode mode);
+}
+
+public sealed record PrePlayCommitSnapshot(
+    IReadOnlyDictionary<string, bool> BoolBindings,
+    IReadOnlyDictionary<string, int> IntBindings);
+
+public sealed record SsaRuntimeFrame(
+    Dictionary<string, object?> Values,
+    PlayMode Mode,
+    int PlayId);
+
+public sealed class ArmedEventListener(
+    string eventId,
+    EventLifetime lifetime,
+    SsaRegion body,
+    Dictionary<string, object?> capturedValues,
+    MockCardInstance sourceCard,
+    int armedByPlayId,
+    bool excludeArmingPlay,
+    int every = 1,
+    int? nthPerTurn = null,
+    ZoneId? requiredSelfZone = null,
+    int? maxTriggers = null,
+    string? cardPredicateId = null)
+{
+    public string EventId { get; } = eventId;
+    public EventLifetime Lifetime { get; } = lifetime;
+    public SsaRegion Body { get; } = body;
+    public Dictionary<string, object?> CapturedValues { get; } = capturedValues;
+    public MockCardInstance SourceCard { get; } = sourceCard;
+    public int ArmedByPlayId { get; } = armedByPlayId;
+    public bool ExcludeArmingPlay { get; } = excludeArmingPlay;
+    public int Every { get; } = Math.Max(1, every);
+    public int? NthPerTurn { get; } = nthPerTurn;
+    public ZoneId? RequiredSelfZone { get; } = requiredSelfZone;
+    public int? MaxTriggers { get; } = maxTriggers;
+    public string? CardPredicateId { get; } = cardPredicateId;
+    public int TriggerCounter { get; set; }
+    public int TurnCounter { get; set; }
+}
+
+/// <summary>
+/// Minimal pure-C# combat simulator verifying SSA execution, closure continuations,
+/// Prelude preconditions, Passives, Replay/AutoPlay, and third-party hooks without sts2.dll.
+/// </summary>
+public sealed class MockCombatState
+{
+    public MockPlayer Player { get; } = new();
+    public List<MockActor> Enemies { get; } = [];
+    public List<ArmedEventListener> Listeners { get; } = [];
+    public HashSet<int> ArmedPassiveInstanceIds { get; } = [];
+    public HashSet<string> ActiveRules { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, int> RuleAmounts { get; } = new(StringComparer.Ordinal);
+    public List<string> EventLog { get; } = [];
+    public Dictionary<string, Func<MockCardInstance, bool>> PredicateEvaluators { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, Func<MockCardInstance, bool>> EventDetectors { get; } = new(StringComparer.Ordinal);
+    public List<IResourceXModifier> ResourceXModifiers { get; } = [];
+    public List<IPostPlayLifecycleHook> PostPlayHooks { get; } = [];
+    public Func<List<MockCardInstance>, int, IReadOnlyList<MockCardInstance>>? SelectionPolicy { get; set; }
+    public int TurnNumber { get; private set; } = 1;
+    public int NextPlayId { get; internal set; } = 1;
+    public int CardsExhaustedThisTurn { get; internal set; }
+    public int HpLossEventsThisTurn { get; internal set; }
+    public int HpLossEventsCombat { get; internal set; }
+    public bool FirstCardBlockUsedThisTurn { get; internal set; }
+    public Random CombatRng { get; } = new(42);
+
+    public IEnumerable<MockCardInstance> AllDeckZones() =>
+        Player.Hand.Concat(Player.Draw).Concat(Player.Discard);
+
+    public int GetCounter(string counterId) => counterId switch
+    {
+        "cards_exhausted_this_turn" => CardsExhaustedThisTurn,
+        "hp_loss_events_this_turn" => HpLossEventsThisTurn,
+        "hp_loss_events_combat" => HpLossEventsCombat,
+        "cards_with_strike_tag_or_name" => AllDeckZones().Count(IsStrikeCard),
+        _ => 0
+    };
+
+    private static bool IsStrikeCard(MockCardInstance c) =>
+        c.CurrentCardDefinition.Shell.Id.Contains("Strike", StringComparison.OrdinalIgnoreCase)
+        || c.CurrentCardDefinition.Shell.EnglishTitle.Contains("Strike", StringComparison.OrdinalIgnoreCase)
+        || c.CurrentCardDefinition.Shell.ChineseTitle.Contains("打击", StringComparison.Ordinal);
+
+    public MockCombatState()
+    {
+        PredicateEvaluators["any"] = _ => true;
+        PredicateEvaluators["attack"] = c => c.CurrentCardDefinition.Shell.Type == CardType.Attack;
+        PredicateEvaluators["skill"] = c => c.CurrentCardDefinition.Shell.Type == CardType.Skill;
+        PredicateEvaluators["power"] = c => c.CurrentCardDefinition.Shell.Type == CardType.Power;
+        PredicateEvaluators["non_attack"] = c => c.CurrentCardDefinition.Shell.Type != CardType.Attack;
+        PredicateEvaluators["strike"] = IsStrikeCard;
+
+        EventDetectors["card_played"] = _ => true;
+        EventDetectors["attack_played"] = c => c.CurrentCardDefinition.Shell.Type == CardType.Attack;
+        EventDetectors["skill_played"] = c => c.CurrentCardDefinition.Shell.Type == CardType.Skill;
+    }
+
+    public void MoveCard(MockCardInstance card, ZoneId destination)
+    {
+        if (card.CurrentZone != ZoneId.Play)
+            Player.GetZone(card.CurrentZone).Remove(card);
+        card.CurrentZone = destination;
+        if (destination != ZoneId.Play)
+            Player.GetZone(destination).Add(card);
+    }
+
+    public void AdvanceTurnCounter() => TurnNumber++;
+}

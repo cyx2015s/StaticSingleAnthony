@@ -1,0 +1,38 @@
+using System.Reflection;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Logging;
+using MegaCrit.Sts2.Core.Modding;
+
+namespace StaticSingleAnthony.Mod;
+
+[ModInitializer(nameof(Init))]
+public static class SsaModBootstrap
+{
+    private static bool _initialized;
+
+    public static void Init()
+    {
+        if (_initialized) return;
+        _initialized = true;
+
+        SsaRunManager.InitializeDefaults();
+
+        var harmony = new Harmony("staticsingleanthony.v01");
+        var applied = 0;
+        foreach (var type in Assembly.GetExecutingAssembly().GetTypes())
+        {
+            if (type.GetCustomAttributes(typeof(HarmonyPatch), true).Length == 0) continue;
+            try
+            {
+                new PatchClassProcessor(harmony, type).Patch();
+                applied++;
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[StaticSingleAnthony] Harmony patch failed for {type.FullName}: {ex}");
+            }
+        }
+
+        Log.Info($"[StaticSingleAnthony] Initialized SSA Ironclad runtime with {SsaCardRegistry.SlotCount} slots and {applied} Harmony patches.");
+    }
+}

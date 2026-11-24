@@ -1,0 +1,607 @@
+using StaticSingleAnthony.IR;
+
+namespace StaticSingleAnthony.Core;
+
+public sealed record CostEvaluation(
+    double EffectValue,
+    double CostBudget,
+    double KeywordAdjustment,
+    double EfficiencyScore);
+
+/// <summary>
+/// Abstract-interpretation cost model over the SSA IR.
+/// Understands ratio scaling (divisors/multipliers), card-bag cardinalities, If/Else probabilities,
+/// Repeat multipliers, ForEach cardinalities, and OnEvent cadences in one unified recursive pass.
+/// </summary>
+public sealed class SsaCostModel(SsaExtensionRegistry registry)
+{
+    private const double ExpectedHandSize = 4.0;
+    private const double ExpectedPileSize = 4.0;
+    private const double ExpectedPlayerBlock = 10.0;
+    private const double ExpectedEnemyCount = 2.0;
+    private const double ExpectedXValue = 2.0;
+
+    private sealed class SymbolicEnv
+    {
+        public Dictionary<string, double> IntExpectation { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, double> BoolProbability { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, double> BagCardinality { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, double> CardUnitValue { get; } = new(StringComparer.Ordinal);
+
+        public SymbolicEnv Clone()
+        {
+            var copy = new SymbolicEnv();
+            foreach (var kv in IntExpectation) copy.IntExpectation[kv.Key] = kv.Value;
+            foreach (var kv in BoolProbability) copy.BoolProbability[kv.Key] = kv.Value;
+            foreach (var kv in BagCardinality) copy.BagCardinality[kv.Key] = kv.Value;
+            foreach (var kv in CardUnitValue) copy.CardUnitValue[kv.Key] = kv.Value;
+            return copy;
+        }
+    }
+
+    public CostEvaluation Evaluate(SsaCard card)
+    {
+        var env = new SymbolicEnv();
+        foreach (var p in card.EnvParameters)
+        {
+            if (p.Type == SsaType.Int)
+                env.IntExpectation[p.Name] = ExpectedXValue;
+            else if (p.Type == SsaType.CardRef)
+                env.CardUnitValue[p.Name] = 500.0;
+            else if (p.Type == SsaType.Bool)
+                env.BoolProbability[p.Name] = 0.65;
+        }
+
+        var prePlayCostUnits = 0.0;
+        if (card.Shell.PrePlayCosts is { } prePlayCosts)
+        {
+            foreach (var p in prePlayCosts)
+            {
+                var res = registry.Resources.GetValueOrDefault(p.ResourceId);
+                var unit = res?.ValuePerPoint ?? 300;
+                var pool = res?.ExpectedPoolAmount ?? 3.0;
+                if (p.Kind == PrePlayCostKind.FixedGate)
+                {
+                    var prob = p.FixedAmount == 0 ? 1.0 : Math.Clamp(pool / Math.Max(1.0, p.FixedAmount + 1.0), 0.35, 0.85);
+                    if (!string.IsNullOrEmpty(p.BoundActivatedVar))
+                        env.BoolProbability[p.BoundActivatedVar] = prob;
+                    if (!string.IsNullOrEmpty(p.BoundAmountVar))
+                        env.IntExpectation[p.BoundAmountVar] = p.FixedAmount;
+                    prePlayCostUnits += p.FixedAmount * unit * prob * 0.75;
+                }
+                else if (p.Kind == PrePlayCostKind.SpendAllX)
+                {
+                    if (!string.IsNullOrEmpty(p.BoundActivatedVar))
+                        env.BoolProbability[p.BoundActivatedVar] = 0.80;
+                    if (!string.IsNullOrEmpty(p.BoundAmountVar))
+                        env.IntExpectation[p.BoundAmountVar] = pool;
+                    prePlayCostUnits += pool * unit * 0.75;
+                }
+            }
+        }
+
+        var rawEffectValue = EvaluateRegion(card.Passives, env) + EvaluateRegion(card.Body, env) - prePlayCostUnits;
+        var costUnits = EstimatePrintedCostUnits(card);
+        var keywordAdjustment = EstimateKeywordAdjustment(card, rawEffectValue);
+
+        // Net efficiency: total expected effect value + keyword utility - printed resource cost.
+        // Monotonicity invariant: lowering a divisor, raising a multiplier, widening SelectCards(1 -> All),
+        // or adding a purely beneficial keyword (like Retain on a non-0-cost card) strictly increases EfficiencyScore.
+        var efficiency = rawEffectValue + keywordAdjustment - costUnits;
+        return new CostEvaluation(rawEffectValue, costUnits, keywordAdjustment, efficiency);
+    }
+
+    private double EvaluateRegion(SsaRegion region, SymbolicEnv outerEnv) =>
+        EvaluateRegionWithEnv(region, outerEnv.Clone());
+
+    private double EvaluateRegionWithEnv(SsaRegion region, SymbolicEnv env)
+    {
+        foreach (var p in region.Parameters)
+        {
+            if (p.Type == SsaType.CardRef && !env.CardUnitValue.ContainsKey(p.Name))
+                env.CardUnitValue[p.Name] = 550.0;
+            else if (p.Type == SsaType.Int && !env.IntExpectation.ContainsKey(p.Name))
+                env.IntExpectation[p.Name] = 1.0;
+        }
+
+        var total = 0.0;
+        foreach (var op in region.Operations)
+            total += EvaluateOp(op, env);
+        return total;
+    }
+
+    private double EvaluateOp(SsaOp op, SymbolicEnv env)
+    {
+        switch (op)
+        {
+            case QueryStatOp q:
+                env.IntExpectation[q.Result.Name] = q.StatId switch
+                {
+                    "block" => ExpectedPlayerBlock,
+                    "missing_hp" => 15.0,
+                    "base_damage" => 8.0,
+                    _ => 8.0
+                };
+                return 0.0;
+
+            case QueryResourceOp q:
+                env.IntExpectation[q.Result.Name] = registry.Resources.TryGetValue(q.ResourceId, out var rd)
+                    ? rd.ExpectedPoolAmount
+                    : 3.0;
+                return 0.0;
+
+            case QueryPowerOp qp:
+                env.IntExpectation[qp.Result.Name] = qp.PowerId switch
+                {
+                    "strength" => 2.5,
+                    "vulnerable" => 2.0,
+                    _ => 2.0
+                };
+                return 0.0;
+
+            case QueryCounterOp qc:
+                env.IntExpectation[qc.Result.Name] = registry.Counters.TryGetValue(qc.CounterId, out var cDesc)
+                    ? cDesc.ExpectedValue
+                    : 1.5;
+                return 0.0;
+
+            case AddIntOp ai:
+                env.IntExpectation[ai.Result.Name] = EvalInt(ai.Left, env) + EvalInt(ai.Right, env);
+                return 0.0;
+
+            case RequireResourceOp rr:
+            {
+                var req = EvalInt(rr.Amount, env);
+                var pool = registry.Resources.TryGetValue(rr.ResourceId, out var rDesc) ? rDesc.ExpectedPoolAmount : 3.0;
+                env.BoolProbability[rr.Result.Name] = req <= 0 ? 1.0 : Math.Clamp(pool / Math.Max(1.0, req), 0.15, 0.95);
+                return 0.0;
+            }
+
+            case SpendAllResourceOp sa:
+                env.IntExpectation[sa.Result.Name] = registry.Resources.TryGetValue(sa.ResourceId, out var saDesc)
+                    ? saDesc.ExpectedPoolAmount
+                    : ExpectedXValue;
+                return 0.0;
+
+            case RequireGateOp:
+                return 0.0;
+
+            case RatioScaleOp r:
+            {
+                var input = env.IntExpectation.GetValueOrDefault(r.Input.Name, 1.0);
+                // Smooth expected floor: preserve continuous sensitivity when Divisor shrinks (e.g. 10 -> 7)
+                // so that CostModel always sees 150/7 > 150/10 even on small numbers.
+                env.IntExpectation[r.Result.Name] = input * r.Multiplier / r.Divisor;
+                return 0.0;
+            }
+
+            case HasOrbOp h:
+                env.BoolProbability[h.Result.Name] = 0.55;
+                return 0.0;
+
+            case CompareIntOp c:
+            {
+                var lhs = EvalInt(c.Left, env);
+                var rhs = EvalInt(c.Right, env);
+                // Logistic smooth probability around threshold so lowering a threshold smoothly increases probability
+                var diff = c.Op switch
+                {
+                    CompareOp.GreaterThan => lhs - (rhs + 0.5),
+                    CompareOp.GreaterOrEqual => lhs - rhs,
+                    CompareOp.LessThan => (rhs - 0.5) - lhs,
+                    CompareOp.LessOrEqual => rhs - lhs,
+                    _ => -Math.Abs(lhs - rhs)
+                };
+                env.BoolProbability[c.Result.Name] = 1.0 / (1.0 + Math.Exp(-0.6 * diff));
+                return 0.0;
+            }
+
+            case FilterZoneOp f:
+            {
+                var baseCount = ZoneExpectedSize(f.Zone);
+                var frac = registry.Predicates.TryGetValue(f.PredicateId, out var pred)
+                    ? pred.ExpectedZoneFraction
+                    : 0.5;
+                env.BagCardinality[f.Result.Name] = Math.Max(0.5, baseCount * frac);
+                env.CardUnitValue[f.Result.Name] = 500.0;
+                return 0.0;
+            }
+
+            case SelectCardsOp s:
+            {
+                var zoneMax = ZoneExpectedSize(s.Zone);
+                var frac = registry.Predicates.TryGetValue(s.PredicateId, out var pred)
+                    ? pred.ExpectedZoneFraction
+                    : 0.5;
+                var avail = Math.Max(1.0, zoneMax * frac);
+                var count = s.Mode switch
+                {
+                    SelectionMode.All => avail,
+                    SelectionMode.UpTo => Math.Min(avail, EvalInt(s.Count, env)) * 0.9,
+                    _ => Math.Min(avail, EvalInt(s.Count, env))
+                };
+                // UpTo / All strictly adds flexibility over fixed Exact when count matches or expands
+                var flexibility = s.Mode == SelectionMode.UpTo ? 1.08 : s.Mode == SelectionMode.All ? 1.05 : 1.0;
+                env.BagCardinality[s.Result.Name] = count * flexibility;
+                env.CardUnitValue[s.Result.Name] = 500.0;
+                return 0.0;
+            }
+
+            case SampleZoneOp sz:
+            {
+                var zoneMax = ZoneExpectedSize(sz.Zone);
+                var frac = registry.Predicates.TryGetValue(sz.PredicateId, out var pred)
+                    ? pred.ExpectedZoneFraction
+                    : 0.5;
+                var cnt = Math.Min(Math.Max(0.5, zoneMax * frac), EvalInt(sz.Count, env));
+                env.BagCardinality[sz.Result.Name] = cnt;
+                env.CardUnitValue[sz.Result.Name] = 500.0;
+                return 0.0;
+            }
+
+            case PeekZoneOp pz:
+                env.BagCardinality[pz.Result.Name] = Math.Min(ZoneExpectedSize(pz.Zone), EvalInt(pz.Count, env));
+                env.CardUnitValue[pz.Result.Name] = 500.0;
+                return 0.0;
+
+            case SamplePoolOp sp:
+                env.BagCardinality[sp.Result.Name] = EvalInt(sp.Count, env);
+                env.CardUnitValue[sp.Result.Name] = sp.PoolId == "colorless_pool" ? 855.0 : 450.0;
+                return 0.0;
+
+            case InstantiateTokenOp tk:
+            {
+                var count = EvalInt(tk.Count, env);
+                var unit = 540.0;
+                if (registry.Tokens.TryGetValue(tk.TokenId, out var td))
+                    unit = tk.Upgraded ? td.UpgradedValue : td.BaseValue;
+                if (tk.EnchantId is not null && registry.Enchants.TryGetValue(tk.EnchantId, out var ed))
+                    unit *= ed.ValueMultiplier;
+                env.BagCardinality[tk.Result.Name] = count;
+                env.CardUnitValue[tk.Result.Name] = unit;
+                return 0.0;
+            }
+
+            case CloneCardOp cl:
+            {
+                var srcCount = cl.SourceCardOrBag.Type == SsaType.CardBag
+                    ? env.BagCardinality.GetValueOrDefault(cl.SourceCardOrBag.Name, 1.0)
+                    : 1.0;
+                var copies = EvalInt(cl.Copies, env);
+                env.BagCardinality[cl.Result.Name] = srcCount * copies;
+                env.CardUnitValue[cl.Result.Name] = env.CardUnitValue.GetValueOrDefault(cl.SourceCardOrBag.Name, 600.0);
+                return 0.0;
+            }
+
+            case CountBagOp cb:
+                env.IntExpectation[cb.Result.Name] = env.BagCardinality.GetValueOrDefault(cb.Bag.Name, 1.0);
+                return 0.0;
+
+            case DealDamageOp d:
+            {
+                var amt = EvalInt(d.Amount, env);
+                var hits = EvalInt(d.Hits, env);
+                var targetMult = d.Target is TargetExpr.AllEnemies ? 1.55 : 1.0;
+                var val = amt * hits * 100.0 * targetMult;
+                if (d.DealtResult is not null) env.IntExpectation[d.DealtResult.Name] = amt * hits;
+                return val;
+            }
+
+            case GainBlockOp b:
+            {
+                var amt = EvalInt(b.Amount, env);
+                var val = amt * 120.0;
+                if (b.GainedResult is not null) env.IntExpectation[b.GainedResult.Name] = amt;
+                return val;
+            }
+
+            case DrawCardsOp dr:
+            {
+                var count = EvalInt(dr.Count, env);
+                if (dr.DrawnResult is not null)
+                {
+                    env.BagCardinality[dr.DrawnResult.Name] = count;
+                    env.CardUnitValue[dr.DrawnResult.Name] = 450.0;
+                }
+                return count * 450.0;
+            }
+
+            case DrawUntilOp du:
+            {
+                var expectedDraws = 1.85;
+                if (du.DrawnResult is not null)
+                {
+                    env.BagCardinality[du.DrawnResult.Name] = expectedDraws;
+                    env.CardUnitValue[du.DrawnResult.Name] = 450.0;
+                }
+                return expectedDraws * 450.0;
+            }
+
+            case DiscardCardsOp di:
+            {
+                var count = BagCount(di.Cards, env);
+                if (di.DiscardedResult is not null) env.BagCardinality[di.DiscardedResult.Name] = count;
+                return -count * 260.0;
+            }
+
+            case ExhaustCardsOp ex:
+            {
+                var count = BagCount(ex.Cards, env);
+                if (ex.ExhaustedResult is not null) env.BagCardinality[ex.ExhaustedResult.Name] = count;
+                // Exhausting arbitrary whole hand/pile is a real cost; selective small exhaust is mild utility/neutral
+                return count >= 3.0 ? -count * 180.0 : -count * 60.0;
+            }
+
+            case MoveCardsOp mv:
+            {
+                var count = BagCount(mv.Cards, env);
+                var unit = env.CardUnitValue.GetValueOrDefault(mv.Cards.Name, 500.0);
+                var zoneMult = mv.Destination switch
+                {
+                    ZoneId.Hand => 1.0,
+                    ZoneId.Draw => 0.85,
+                    ZoneId.Discard => 0.55,
+                    _ => 0.4
+                };
+                return count * unit * zoneMult;
+            }
+
+            case UpgradeCardsOp up:
+                return BagCount(up.Cards, env) * 240.0;
+
+            case TransformCardsOp tc:
+            {
+                var cnt = BagCount(tc.Cards, env);
+                var srcVal = env.CardUnitValue.GetValueOrDefault(tc.Cards.Name, 500.0);
+                var dstVal = registry.Tokens.TryGetValue(tc.TokenId, out var tDesc) ? tDesc.BaseValue : 650.0;
+                if (tc.TransformedResult is not null)
+                {
+                    env.BagCardinality[tc.TransformedResult.Name] = cnt;
+                    env.CardUnitValue[tc.TransformedResult.Name] = dstVal;
+                }
+                return cnt * Math.Max(80.0, dstVal - srcVal);
+            }
+
+            case ModifyCardOp mc:
+            {
+                var cnt = BagCount(mc.CardOrBag, env);
+                var amt = EvalInt(mc.Amount, env);
+                var lifetimeMult = mc.Lifetime == CardModLifetime.Combat ? 1.8 : 1.0;
+                return mc.Kind switch
+                {
+                    CardModKind.DamageDelta or CardModKind.BlockDelta => cnt * amt * 110.0 * lifetimeMult,
+                    CardModKind.CostDelta => cnt * (-amt) * 520.0 * lifetimeMult,
+                    CardModKind.SetCost => cnt * Math.Max(0.0, 2.0 - amt) * 450.0 * lifetimeMult,
+                    _ => 0.0
+                };
+            }
+
+            case ModifyPowerOp pw:
+            {
+                var amt = EvalInt(pw.Amount, env);
+                if (!registry.Powers.TryGetValue(pw.PowerId, out var pd)) return amt * 200.0;
+                var effectiveAmt = pd.DiminishingDuration ? Math.Sqrt(Math.Max(0.0, amt)) : amt;
+                var targetMult = pw.Target is TargetExpr.AllEnemies ? 1.55 : 1.0;
+                // Debuff on enemy = positive; debuff on player = negative
+                var sign = pd.IsDebuff
+                    ? (pw.Target is TargetExpr.PlayerSelf ? -1.0 : 1.0)
+                    : (pw.Target is TargetExpr.PlayerSelf ? 1.0 : -1.0);
+                return sign * effectiveAmt * pd.ValuePerStack * targetMult;
+            }
+
+            case GainResourceOp gr:
+            {
+                var amt = EvalInt(gr.Amount, env);
+                var unit = registry.Resources.TryGetValue(gr.ResourceId, out var gainRes) ? gainRes.ValuePerPoint : 300;
+                return amt * unit;
+            }
+
+            case SpendResourceOp sr:
+            {
+                var amt = EvalInt(sr.Amount, env);
+                var unit = registry.Resources.TryGetValue(sr.ResourceId, out var spendRes) ? spendRes.ValuePerPoint : 300;
+                if (sr.PaidResult is not null) env.IntExpectation[sr.PaidResult.Name] = amt;
+                return -amt * unit * (sr.OptionalGate ? 0.75 : 1.0);
+            }
+
+            case TrySpendResourceOp tsr:
+            {
+                var amt = EvalInt(tsr.Amount, env);
+                var res = registry.Resources.GetValueOrDefault(tsr.ResourceId);
+                var unit = res?.ValuePerPoint ?? 300;
+                var pool = res?.ExpectedPoolAmount ?? 3.0;
+                var prob = amt <= 0 ? 1.0 : Math.Clamp(pool / Math.Max(1.0, amt + 1.0), 0.30, 0.85);
+                env.BoolProbability[tsr.ActivatedResult.Name] = prob;
+                return -amt * unit * prob * 0.75;
+            }
+
+            case QueryPlayFlagOp qpf:
+                env.BoolProbability[qpf.Result.Name] = qpf.Flag switch
+                {
+                    PlayFlag.IsAutoPlay => 0.10,
+                    PlayFlag.IsReplay => 0.15,
+                    PlayFlag.IsTriggered => 0.15,
+                    _ => 0.10
+                };
+                return 0.0;
+
+            case BoolConstOp bc:
+                env.BoolProbability[bc.Result.Name] = bc.Value ? 1.0 : 0.0;
+                return 0.0;
+
+            case BoolCombineOp bco:
+            {
+                var l = env.BoolProbability.GetValueOrDefault(bco.Left.Name, 0.5);
+                var r = bco.Right is null ? 0.5 : env.BoolProbability.GetValueOrDefault(bco.Right.Name, 0.5);
+                env.BoolProbability[bco.Result.Name] = bco.Kind switch
+                {
+                    BoolOpKind.And => l * r,
+                    BoolOpKind.Or => 1.0 - (1.0 - l) * (1.0 - r),
+                    BoolOpKind.Not => 1.0 - l,
+                    _ => 0.5
+                };
+                return 0.0;
+            }
+
+            case ChannelOrbOp ch:
+            {
+                var count = EvalInt(ch.Count, env);
+                var unit = registry.Orbs.TryGetValue(ch.OrbId, out var od) ? od.ChannelValue : 500;
+                return count * unit;
+            }
+
+            case AutoPlayOp au:
+                return BagCount(au.CardOrBag, env) * 900.0;
+
+            case ReplayCardOp rc:
+                return BagCount(rc.CardOrBag, env) * EvalInt(rc.ExtraTimes, env) * 700.0;
+
+            case ApplyRuleOp ar:
+            {
+                if (!registry.Rules.TryGetValue(ar.RuleId, out var rule)) return 500.0;
+                var amt = ar.Amount is null ? 0.0 : EvalInt(ar.Amount, env);
+                return rule.BaseValue + amt * rule.ValuePerStack;
+            }
+
+            case IfOp ifOp:
+            {
+                var p = Math.Clamp(env.BoolProbability.GetValueOrDefault(ifOp.Condition.Name, 0.5), 0.05, 0.95);
+                var thenEnv = env.Clone();
+                var elseEnv = env.Clone();
+                var thenVal = EvaluateRegionWithEnv(ifOp.Then, thenEnv);
+                var elseVal = ifOp.Else is null ? 0.0 : EvaluateRegionWithEnv(ifOp.Else, elseEnv);
+                if (ifOp.Result is { } res)
+                {
+                    var tYield = ifOp.Then.Operations.LastOrDefault() as YieldOp;
+                    var eYield = ifOp.Else?.Operations.LastOrDefault() as YieldOp;
+                    if (res.Type == SsaType.Bool)
+                    {
+                        var tp = tYield is not null ? thenEnv.BoolProbability.GetValueOrDefault(tYield.Value.Name, 0.5) : 0.5;
+                        var ep = eYield is not null ? elseEnv.BoolProbability.GetValueOrDefault(eYield.Value.Name, 0.5) : 0.5;
+                        env.BoolProbability[res.Name] = p * tp + (1.0 - p) * ep;
+                    }
+                    else if (res.Type == SsaType.Int)
+                    {
+                        var ti = tYield is not null ? thenEnv.IntExpectation.GetValueOrDefault(tYield.Value.Name, 1.0) : 0.0;
+                        var ei = eYield is not null ? elseEnv.IntExpectation.GetValueOrDefault(eYield.Value.Name, 1.0) : 0.0;
+                        env.IntExpectation[res.Name] = p * ti + (1.0 - p) * ei;
+                    }
+                }
+                return p * thenVal + (1.0 - p) * elseVal;
+            }
+
+            case RepeatOp rep:
+            {
+                var times = EvalInt(rep.Times, env);
+                return times * EvaluateRegion(rep.Body, env);
+            }
+
+            case ForEachOp fe:
+            {
+                var count = BagCount(fe.Items, env);
+                return count * EvaluateRegion(fe.Body, env);
+            }
+
+            case OnEventOp ev:
+            {
+                var cadence = EstimateEventCadence(ev);
+                return cadence * EvaluateRegion(ev.Body, env);
+            }
+
+            case CallSnippetOp cs:
+                return registry.Snippets.TryGetValue($"{cs.Namespace}:{cs.Opcode}", out var snHandler)
+                    ? snHandler.EvaluateCost(cs, registry, r => EvaluateRegion(r, env), e => EvalInt(e, env))
+                    : 400.0;
+
+            case CustomOp cu:
+                return registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var handler)
+                    ? handler.EvaluateCost(cu, r => EvaluateRegion(r, env), e => EvalInt(e, env))
+                    : 400.0;
+
+            default:
+                return 0.0;
+        }
+    }
+
+    private double EstimateEventCadence(OnEventOp ev)
+    {
+        if (!registry.Events.TryGetValue(ev.EventId, out var desc)) return 1.0;
+        var baseCadence = ev.Lifetime switch
+        {
+            EventLifetime.Immediate => 1.0,
+            EventLifetime.ThisTurn => desc.ExpectedTriggersThisTurn,
+            EventLifetime.Combat => desc.ExpectedTriggersPerCombat,
+            EventLifetime.WhileInZone => desc.ExpectedTriggersPerCombat * 0.45,
+            _ => 1.0
+        };
+        if (ev.Every is { } everyExpr)
+        {
+            var step = Math.Max(1.0, EvalInt(everyExpr, new SymbolicEnv()));
+            baseCadence /= step;
+        }
+        if (ev.NthPerTurn is { } nthExpr)
+        {
+            var n = Math.Max(1.0, EvalInt(nthExpr, new SymbolicEnv()));
+            baseCadence = Math.Max(0.25, 3.0 / n);
+        }
+        if (ev.RequiredSelfZone is not null)
+            baseCadence *= 0.45;
+        return Math.Max(0.2, baseCadence);
+    }
+
+    private static double EvalInt(IntExpr expr, SymbolicEnv env) => expr switch
+    {
+        IntExpr.Const c => c.Value,
+        IntExpr.XParam x => ExpectedXValue + x.Offset,
+        IntExpr.Var v => env.IntExpectation.GetValueOrDefault(v.Value.Name, 1.0),
+        _ => 1.0
+    };
+
+    private static double BagCount(SsaValue val, SymbolicEnv env) =>
+        val.Type == SsaType.CardRef ? 1.0 : env.BagCardinality.GetValueOrDefault(val.Name, 1.0);
+
+    private static double ZoneExpectedSize(ZoneId zone) => zone switch
+    {
+        ZoneId.Hand => ExpectedHandSize,
+        ZoneId.Discard or ZoneId.Draw => ExpectedPileSize,
+        ZoneId.Exhaust => 2.5,
+        _ => 1.0
+    };
+
+    private static double EstimatePrintedCostUnits(SsaCard card)
+    {
+        var e = SsaPrelude.HasEnergyCostX(card.Prelude)
+            ? ExpectedXValue
+            : SsaPrelude.TryMatchFixedEnergyCost(card.Prelude, out var preludeCost)
+                ? preludeCost
+                : (card.Shell.HasEnergyCostX ? ExpectedXValue : Math.Max(0, card.Shell.Cost));
+        var s = card.Shell.HasStarCostX ? 2.0 : Math.Max(0, card.Shell.StarCost) * 0.5;
+        return (e + s) * 850.0;
+    }
+
+    private double EstimateKeywordAdjustment(SsaCard card, double rawEffectValue)
+    {
+        var shell = card.Shell;
+        var effectiveCost = SsaPrelude.GetDisplayEnergyCost(card);
+        var adj = 0.0;
+        foreach (var kw in shell.Keywords)
+        {
+            adj += kw switch
+            {
+                CardKeyword.Innate => 120.0,
+                CardKeyword.Retain => effectiveCost == 0 ? 40.0 : 180.0,
+                CardKeyword.Sly => 220.0,
+                CardKeyword.Exhaust => rawEffectValue > 0 ? -Math.Max(150.0, rawEffectValue * 0.22) : 100.0,
+                CardKeyword.Ethereal => -220.0,
+                CardKeyword.Unplayable => -350.0,
+                _ => 0.0
+            };
+        }
+        foreach (var ck in shell.CustomKeywords)
+        {
+            if (registry.CustomKeywords.TryGetValue(ck, out var desc))
+                adj += desc.EfficiencyAdjustment;
+        }
+        return adj;
+    }
+}

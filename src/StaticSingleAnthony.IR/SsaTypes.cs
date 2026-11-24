@@ -1,0 +1,187 @@
+namespace StaticSingleAnthony.IR;
+
+/// <summary>
+/// Orthogonal value types carried by SSA registers.
+/// </summary>
+public enum SsaType
+{
+    Int,
+    Bool,
+    Actor,
+    EnemyGroup,
+    CardRef,
+    CardBag
+}
+
+public enum CardType
+{
+    Attack,
+    Skill,
+    Power
+}
+
+public enum TargetMode
+{
+    SingleEnemy,
+    Other
+}
+
+public enum CardRarity
+{
+    Basic,
+    Common,
+    Uncommon,
+    Rare,
+    Ancient
+}
+
+public enum CardKeyword
+{
+    Innate,
+    Retain,
+    Ethereal,
+    Exhaust,
+    Unplayable,
+    Sly,
+    Eternal
+}
+
+public enum ZoneId
+{
+    Hand,
+    Draw,
+    Discard,
+    Exhaust,
+    Play
+}
+
+public enum DamageProps
+{
+    Powered,
+    Unpowered,
+    Unblockable
+}
+
+public enum CompareOp
+{
+    GreaterThan,
+    GreaterOrEqual,
+    Equal,
+    LessOrEqual,
+    LessThan
+}
+
+public enum EventLifetime
+{
+    Immediate,
+    ThisTurn,
+    Combat,
+    WhileInZone
+}
+
+public enum SelectionMode
+{
+    Exact,
+    UpTo,
+    All
+}
+
+public enum ZoneEdge
+{
+    Any,
+    Top,
+    Bottom
+}
+
+public enum CardModKind
+{
+    CostDelta,
+    SetCost,
+    DamageDelta,
+    BlockDelta
+}
+
+public enum CardModLifetime
+{
+    ThisTurn,
+    Combat
+}
+
+public enum PlayFlag
+{
+    IsAutoPlay,
+    IsReplay,
+    IsTriggered
+}
+
+public enum BoolOpKind
+{
+    And,
+    Or,
+    Not
+}
+
+public enum PrePlayCostKind
+{
+    FixedGate,
+    SpendAllX
+}
+
+/// <summary>
+/// General-purpose, mod-extensible pre-play secondary cost commitment (e.g. optional Kicker, Ninjutsu N, Ninjutsu X).
+/// Resolves during play-commit before OnPlay effects run, binding Bool/Int SSA values into the play frame.
+/// </summary>
+public sealed record PrePlayCostSpec(
+    string Id,
+    string ResourceId,
+    PrePlayCostKind Kind,
+    int FixedAmount = 0,
+    string? BoundActivatedVar = null,
+    string? BoundAmountVar = null,
+    bool BypassOnAutoPlay = true,
+    bool BypassOnReplay = true,
+    bool InheritBoundValuesOnReplay = true,
+    bool Optional = true);
+
+/// <summary>
+/// A strongly typed SSA value bound exactly once inside a card or nested region.
+/// </summary>
+public sealed record SsaValue(string Name, SsaType Type);
+
+/// <summary>
+/// Represents an integer operand: either a literal constant, an X-cost parameter, or an SSA Int value.
+/// </summary>
+public abstract record IntExpr
+{
+    public sealed record Const(int Value, bool Upgradable = true) : IntExpr;
+    public sealed record XParam(string ResourceId, int Offset = 0, bool Upgradable = true) : IntExpr;
+    public sealed record Var(SsaValue Value) : IntExpr;
+}
+
+/// <summary>
+/// Represents an actor/target operand: Player, SingleSelectedEnemy, RandomEnemy, AllEnemies, or an SSA Actor/EnemyGroup value.
+/// </summary>
+public abstract record TargetExpr
+{
+    public sealed record PlayerSelf : TargetExpr;
+    public sealed record SelectedEnemy(SsaValue EnemyVar) : TargetExpr;
+    public sealed record RandomEnemy : TargetExpr;
+    public sealed record AllEnemies(SsaValue GroupVar) : TargetExpr;
+    public sealed record BoundActor(SsaValue ActorVar) : TargetExpr;
+    public sealed record BoundCard(SsaValue CardVar) : TargetExpr;
+}
+
+public sealed record CardShell(
+    string Id,
+    string ChineseTitle,
+    string EnglishTitle,
+    int Cost,
+    CardType Type,
+    TargetMode Target,
+    CardRarity Rarity,
+    IReadOnlyList<CardKeyword> Keywords,
+    IReadOnlyList<string> CustomKeywords,
+    int StarCost = -1,
+    bool HasStarCostX = false,
+    bool HasEnergyCostX = false,
+    IReadOnlyList<PrePlayCostSpec>? PrePlayCosts = null);
