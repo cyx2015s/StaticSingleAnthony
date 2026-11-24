@@ -1,0 +1,100 @@
+using StaticSingleAnthony.IR;
+
+namespace StaticSingleAnthony.Core;
+
+/// <summary>
+/// Declarative per-character generation frequency configuration.
+/// Used identically by built-in STS2 characters and third-party mod characters
+/// to align generated CardType × Pattern distributions and mechanic slot weights with vanilla archetypes.
+/// </summary>
+public sealed record CharacterFrequencyConfig
+{
+    public static CharacterFrequencyConfig Default { get; } = new();
+
+    public IReadOnlyDictionary<SsaPatternKind, double> AttackPatternWeights { get; init; } =
+        new Dictionary<SsaPatternKind, double>
+        {
+            [SsaPatternKind.Direct] = 72.0,
+            [SsaPatternKind.RepeatOrRatio] = 14.0,
+            [SsaPatternKind.ResourceIfElse] = 9.0,
+            [SsaPatternKind.ExhaustForEach] = 3.0,
+            [SsaPatternKind.EventTrigger] = 2.0
+        };
+
+    public IReadOnlyDictionary<SsaPatternKind, double> SkillPatternWeights { get; init; } =
+        new Dictionary<SsaPatternKind, double>
+        {
+            [SsaPatternKind.Direct] = 74.0,
+            [SsaPatternKind.ResourceIfElse] = 10.0,
+            [SsaPatternKind.EventTrigger] = 8.0,
+            [SsaPatternKind.ExhaustForEach] = 4.0,
+            [SsaPatternKind.RepeatOrRatio] = 4.0
+        };
+
+    public IReadOnlyDictionary<SsaPatternKind, double> PowerPatternWeights { get; init; } =
+        new Dictionary<SsaPatternKind, double>
+        {
+            [SsaPatternKind.EventTrigger] = 90.0,
+            [SsaPatternKind.Direct] = 10.0
+        };
+
+    public IReadOnlyDictionary<string, double> ActionFamilyWeights { get; init; } =
+        new Dictionary<string, double>(StringComparer.Ordinal)
+        {
+            ["damage"] = 1.0,
+            ["block"] = 1.1,
+            ["token"] = 1.0,
+            ["power_buff"] = 0.75,
+            ["power_debuff"] = 0.75,
+            ["resource"] = 0.8,
+            ["orb"] = 1.0,
+            ["status_draw"] = 0.65,
+            ["draw"] = 0.85,
+            ["sample_pool"] = 0.8,
+            ["clone"] = 0.55
+        };
+
+    public IReadOnlyDictionary<string, double> TokenWeights { get; init; } =
+        new Dictionary<string, double>(StringComparer.Ordinal);
+
+    public IReadOnlyDictionary<string, double> PowerWeights { get; init; } =
+        new Dictionary<string, double>(StringComparer.Ordinal);
+
+    public IReadOnlyDictionary<string, double> ResourceWeights { get; init; } =
+        new Dictionary<string, double>(StringComparer.Ordinal);
+
+    public IReadOnlyDictionary<string, double> OrbWeights { get; init; } =
+        new Dictionary<string, double>(StringComparer.Ordinal);
+
+    public IReadOnlyDictionary<string, double> EventWeights { get; init; } =
+        new Dictionary<string, double>(StringComparer.Ordinal);
+
+    public IReadOnlyDictionary<string, double> PredicateWeights { get; init; } =
+        new Dictionary<string, double>(StringComparer.Ordinal);
+
+    public IReadOnlyDictionary<string, double> KeywordWeights { get; init; } =
+        new Dictionary<string, double>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Controls how much an optional reference corpus overrides configured Attack/Skill pattern weights (0..1).
+    /// Keeping this modest (0.10) ensures explicit per-character configs stay faithful even with sparse seed corpora.
+    /// </summary>
+    public double CorpusBlendWeight { get; init; } = 0.10;
+
+    public double GetPatternWeight(CardType type, SsaPatternKind pattern)
+    {
+        var map = type switch
+        {
+            CardType.Attack => AttackPatternWeights,
+            CardType.Power => PowerPatternWeights,
+            _ => SkillPatternWeights
+        };
+        return map.GetValueOrDefault(pattern, 0.0);
+    }
+
+    public double GetActionWeight(string family) =>
+        ActionFamilyWeights.GetValueOrDefault(family, 1.0);
+
+    public double GetMultiplier(IReadOnlyDictionary<string, double> map, string id, double fallback = 1.0) =>
+        map.TryGetValue(id, out var w) ? Math.Max(0.0, w) : fallback;
+}

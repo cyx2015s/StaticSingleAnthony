@@ -34,13 +34,14 @@ public abstract class SsaCardModel : CardModel
     private SsaCard? _combatModifiedCard;
 
     protected abstract int Slot { get; }
+    public abstract string CharacterId { get; }
 
     protected SsaCardModel()
         : base(0, StsCardType.Skill, StsCardRarity.Common, TargetType.Self)
     {
     }
 
-    public SsaCard BaseSsaCard => SsaRunManager.GetSlot(Slot);
+    public SsaCard BaseSsaCard => SsaRunManager.GetSlot(CharacterId, Slot);
 
     public SsaCard CurrentSsaCard => _combatModifiedCard ?? _upgradedSsaCard ?? BaseSsaCard;
 
@@ -59,7 +60,7 @@ public abstract class SsaCardModel : CardModel
         CardEnergyCostField?.SetValue(this, null);
     }
 
-    public override CardPoolModel Pool => ModelDb.CardPool<SsaIroncladCardPool>();
+    public override CardPoolModel Pool => SsaRunManager.GetPoolModel(CharacterId);
 
     protected override int CanonicalEnergyCost => Math.Max(0, SsaPrelude.GetDisplayEnergyCost(CurrentSsaCard));
 
@@ -112,6 +113,18 @@ public abstract class SsaCardModel : CardModel
             {
                 tags.Add(CardTag.Strike);
             }
+            foreach (var kw in sh.CustomKeywords)
+            {
+                switch (kw.ToLowerInvariant())
+                {
+                    case "shiv": tags.Add(CardTag.Shiv); break;
+                    case "minion": tags.Add(CardTag.Minion); break;
+                    case "wah": tags.Add(CardTag.Wah); break;
+                    case "cho": tags.Add(CardTag.Cho); break;
+                    case "ki": tags.Add(CardTag.Ki); break;
+                    case "shoot": tags.Add(CardTag.Shoot); break;
+                }
+            }
             return tags;
         }
     }
@@ -126,12 +139,7 @@ public abstract class SsaCardModel : CardModel
         }
     }
 
-    public override string PortraitPath => CurrentSsaCard.Shell.Type switch
-    {
-        SsaCardType.Attack => ModelDb.Card<StrikeIronclad>().PortraitPath,
-        SsaCardType.Power => ModelDb.Card<Inflame>().PortraitPath,
-        _ => ModelDb.Card<DefendIronclad>().PortraitPath
-    };
+    public override string PortraitPath => SsaRunManager.GetPortraitPath(CharacterId, CurrentSsaCard.Shell.Type);
 
     public override string BetaPortraitPath => PortraitPath;
 
@@ -159,12 +167,29 @@ public abstract class SsaCardModel : CardModel
                     case ModifyPowerOp { PowerId: "plating" }: tips.Add(HoverTipFactory.FromPower<PlatingPower>()); break;
                     case ModifyPowerOp { PowerId: "poison" }: tips.Add(HoverTipFactory.FromPower<PoisonPower>()); break;
                     case ModifyPowerOp { PowerId: "intangible" }: tips.Add(HoverTipFactory.FromPower<IntangiblePower>()); break;
+                    case ModifyPowerOp { PowerId: "focus" }: tips.Add(HoverTipFactory.FromPower<FocusPower>()); break;
+                    case ModifyPowerOp { PowerId: "doom" }: tips.Add(HoverTipFactory.FromPower<DoomPower>()); break;
                     case ExhaustCardsOp: tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Exhaust)); break;
                     case GainResourceOp { ResourceId: "energy" }: tips.Add(HoverTipFactory.ForEnergy(this)); break;
                     case InstantiateTokenOp { TokenId: "shiv" } tk: tips.Add(HoverTipFactory.FromCard<Shiv>(tk.Upgraded)); break;
                     case InstantiateTokenOp { TokenId: "soul" } tk: tips.Add(HoverTipFactory.FromCard<Soul>(tk.Upgraded)); break;
+                    case InstantiateTokenOp { TokenId: "sweeping_gaze" } tk: tips.Add(HoverTipFactory.FromCard<SweepingGaze>(tk.Upgraded)); break;
+                    case InstantiateTokenOp { TokenId: "giant_rock" } tk: tips.Add(HoverTipFactory.FromCard<GiantRock>(tk.Upgraded)); break;
+                    case InstantiateTokenOp { TokenId: "fuel" } tk: tips.Add(HoverTipFactory.FromCard<Fuel>(tk.Upgraded)); break;
+                    case InstantiateTokenOp { TokenId: "luminesce" } tk: tips.Add(HoverTipFactory.FromCard<Luminesce>(tk.Upgraded)); break;
+                    case InstantiateTokenOp { TokenId: "sovereign_blade" } tk: tips.Add(HoverTipFactory.FromCard<SovereignBlade>(tk.Upgraded)); break;
+                    case InstantiateTokenOp { TokenId: "minion_strike" } tk: tips.Add(HoverTipFactory.FromCard<MinionStrike>(tk.Upgraded)); break;
+                    case InstantiateTokenOp { TokenId: "minion_dive_bomb" } tk: tips.Add(HoverTipFactory.FromCard<MinionDiveBomb>(tk.Upgraded)); break;
+                    case InstantiateTokenOp { TokenId: "minion_sacrifice" } tk: tips.Add(HoverTipFactory.FromCard<MinionSacrifice>(tk.Upgraded)); break;
+                    case InstantiateTokenOp { TokenId: "joy" } tk: tips.Add(HoverTipFactory.FromCard<Joy>(tk.Upgraded)); break;
+                    case InstantiateTokenOp { TokenId: "the_shot" } tk: tips.Add(HoverTipFactory.FromCard<TheShot>(tk.Upgraded)); break;
+                    case InstantiateTokenOp { TokenId: "sadness" }: tips.Add(HoverTipFactory.FromCard<Sadness>()); break;
                     case InstantiateTokenOp { TokenId: "wound" }: tips.Add(HoverTipFactory.FromCard<Wound>()); break;
-                    case InstantiateTokenOp { TokenId: "giant_rock" }: tips.Add(HoverTipFactory.FromCard<GiantRock>()); break;
+                    case InstantiateTokenOp { TokenId: "burn" }: tips.Add(HoverTipFactory.FromCard<Burn>()); break;
+                    case InstantiateTokenOp { TokenId: "dazed" }: tips.Add(HoverTipFactory.FromCard<Dazed>()); break;
+                    case InstantiateTokenOp { TokenId: "void" }: tips.Add(HoverTipFactory.FromCard<MegaCrit.Sts2.Core.Models.Cards.Void>()); break;
+                    case InstantiateTokenOp { TokenId: "slimed" }: tips.Add(HoverTipFactory.FromCard<Slimed>()); break;
+                    case InstantiateTokenOp { TokenId: "debris" }: tips.Add(HoverTipFactory.FromCard<Debris>()); break;
                 }
             }
             return IHoverTip.RemoveDupes(tips);
@@ -183,7 +208,7 @@ public abstract class SsaCardModel : CardModel
                 [Id.Entry + ".description"] = SsaRunManager.FormatDescription(CurrentSsaCard, chinese)
             });
         }
-        description.Add("energyPrefix", "ironclad");
+        description.Add("energyPrefix", Pool.EnergyColorName);
         description.Add("singleStarIcon", "[img]res://images/packed/sprite_fonts/star_icon.png[/img]");
     }
 
@@ -245,10 +270,6 @@ public abstract class SsaCardModel : CardModel
     {
         if (cardPlay.Card.Owner != Owner || CurrentSsaCard.Passives.Operations.Count == 0) return;
         await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "card_played", choiceContext, eventCard: cardPlay.Card);
-        if (cardPlay.Card.Type == StsCardType.Attack)
-            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "attack_played", choiceContext, eventCard: cardPlay.Card);
-        else if (cardPlay.Card.Type == StsCardType.Skill)
-            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "skill_played", choiceContext, eventCard: cardPlay.Card);
     }
 
     private static bool TryMapKeyword(SsaCardKeyword kw, out StsCardKeyword sts)

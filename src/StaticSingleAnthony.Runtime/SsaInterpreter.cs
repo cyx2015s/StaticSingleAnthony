@@ -26,11 +26,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     ["%all_enemies"] = state.Enemies.Where(e => e.IsAlive).ToList(),
                     ["%self"] = card
                 };
-                state.Listeners.Add(new ArmedEventListener(
-                    ev.EventId, ev.Lifetime, ev.Body, captured, card, armedByPlayId: -1,
-                    excludeArmingPlay: false, every: 1, nthPerTurn: null,
-                    requiredSelfZone: ev.RequiredSelfZone, maxTriggers: ev.MaxTriggers,
-                    cardPredicateId: ev.CardPredicateId));
+                ArmListener(state, ev, captured, card, armedByPlayId: -1, frame: null);
             }
         }
     }
@@ -99,6 +95,13 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 {
                     var pred = state.PredicateEvaluators.GetValueOrDefault(fz.PredicateId, _ => true);
                     frame.Values[fz.Result.Name] = state.Player.GetZone(fz.Zone).Where(pred).ToList();
+                    break;
+                }
+                case CheckCardOp chk:
+                {
+                    var pred = state.PredicateEvaluators.GetValueOrDefault(chk.PredicateId, _ => true);
+                    var cardInst = frame.Values.GetValueOrDefault(chk.Card.Name) as MockCardInstance;
+                    frame.Values[chk.Result.Name] = cardInst is not null && pred(cardInst);
                     break;
                 }
                 case CountBagOp cb:
@@ -224,12 +227,18 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             state.MoveCard(card, ZoneId.Discard);
         }
 
-        // 6. Post-play lifecycle hooks (e.g. Science keyword deducts 1 LexKela AFTER effects)
+        // 6. Track turn play counters & Fool Melody tags + Post-play lifecycle hooks
+        if (def.Shell.Type == CardType.Attack) state.AttacksPlayedThisTurn++;
+        if (state.PredicateEvaluators["wah"](card)) state.MelodyWahPlayedThisTurn++;
+        if (state.PredicateEvaluators["cho"](card)) state.MelodyChoPlayedThisTurn++;
+        if (state.PredicateEvaluators["ki"](card)) state.MelodyKiPlayedThisTurn++;
+
         foreach (var hook in state.PostPlayHooks)
             hook.OnAfterCardPlayed(state, card, mode);
 
-        // 7. Fire play-related OnEvent listeners (built-in ExcludeArmingPlay prevents self-arming loops!)
-        DispatchPlayEvents(state, card, playId);
+        // 7. Fire play-related OnEvent listeners (Replays do not re-arm Replay/Nth counters)
+        if (mode != PlayMode.Replay)
+            DispatchPlayEvents(state, card, playId);
 
         return commit;
     }
@@ -238,6 +247,15 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
     {
         state.EventLog.Add($"TurnEnd(T{state.TurnNumber})");
         DispatchEvent(state, "turn_end", eventCard: null, eventActor: null, sourcePlayId: -1);
+        foreach (var enemy in state.Enemies.Where(e => e.IsAlive).ToArray())
+        {
+            var doom = enemy.Powers.GetValueOrDefault("doom");
+            if (doom > 0 && doom >= enemy.Hp)
+            {
+                enemy.Hp = 0;
+                DispatchEvent(state, "fatal", eventCard: null, eventActor: enemy, sourcePlayId: -1);
+            }
+        }
         state.Listeners.RemoveAll(l => l.Lifetime == EventLifetime.ThisTurn);
         foreach (var c in state.AllDeckZones().Concat(state.Player.Exhaust))
             c.TurnOverrideDefinition = null;
@@ -247,13 +265,16 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
     {
         state.AdvanceTurnCounter();
         state.CardsExhaustedThisTurn = 0;
+        state.AttacksPlayedThisTurn = 0;
         state.HpLossEventsThisTurn = 0;
+        state.MelodyWahPlayedThisTurn = 0;
+        state.MelodyChoPlayedThisTurn = 0;
+        state.MelodyKiPlayedThisTurn = 0;
         state.FirstCardBlockUsedThisTurn = false;
         state.ActiveRules.Remove("prevent_draw_this_turn");
         if (!state.ActiveRules.Contains("retain_block_between_turns"))
             state.Player.Actor.Block = 0;
         state.EventLog.Add($"TurnStart(T{state.TurnNumber})");
-        foreach (var l in state.Listeners) l.TurnCounter = 0;
         DispatchEvent(state, "turn_start", eventCard: null, eventActor: null, sourcePlayId: -1);
     }
 
@@ -348,7 +369,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         MockCardInstance hostCard,
         SsaRegion region,
         SsaRuntimeFrame frame,
-        bool suppressEnergyCost = false)
+        bool suppressEnergyCost = false,
+        ArmedEventListener? activeListener = null)
     {
         object? yielded = null;
         foreach (var op in region.Operations)
@@ -483,6 +505,14 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     break;
                 }
 
+                case CheckCardOp chk:
+                {
+                    var pred = state.PredicateEvaluators.GetValueOrDefault(chk.PredicateId, _ => true);
+                    var cardInst = frame.Values.GetValueOrDefault(chk.Card.Name) as MockCardInstance;
+                    frame.Values[chk.Result.Name] = cardInst is not null && pred(cardInst);
+                    break;
+                }
+
                 case SelectCardsOp s:
                 {
                     var pred = state.PredicateEvaluators.GetValueOrDefault(s.PredicateId, _ => true);
@@ -532,9 +562,19 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 {
                     var cnt = EvalInt(sp.Count, frame);
                     var created = new List<MockCardInstance>(cnt);
+                    var isColorless = sp.PoolId == "colorless_pool";
                     for (var k = 0; k < cnt; k++)
                     {
-                        var dummy = new SsaCard(new CardShell($"pool_{k}", "无色随机牌", "Random Colorless", 0, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+                        var dummy = new SsaCard(new CardShell(
+                                $"pool_{k}",
+                                isColorless ? "无色随机牌" : "角色随机牌",
+                                isColorless ? "Random Colorless" : "Random Card",
+                                0,
+                                sp.PredicateId == "attack" ? CardType.Attack : CardType.Skill,
+                                TargetMode.Other,
+                                CardRarity.Uncommon,
+                                [],
+                                []),
                             SsaCard.DefaultEnvironment(TargetMode.Other), SsaRegion.FromOps());
                         created.Add(new MockCardInstance(dummy, ZoneId.Play));
                     }
@@ -793,7 +833,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 case CallSnippetOp cs when registry.Snippets.TryGetValue($"{cs.Namespace}:{cs.Opcode}", out var snHandler) && snHandler.CanLower:
                 {
                     var loweredOps = snHandler.LowerToSsa(cs, (p, t) => new SsaValue($"%__rt_{_dynVarCounter++}_{p}", t), registry);
-                    yielded = ExecuteRegion(state, hostCard, new SsaRegion([], loweredOps), frame);
+                    yielded = ExecuteRegion(state, hostCard, new SsaRegion([], loweredOps), frame, suppressEnergyCost, activeListener);
                     break;
                 }
 
@@ -805,7 +845,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     {
                         var subFrame = new SsaRuntimeFrame(new Dictionary<string, object?>(frame.Values, StringComparer.Ordinal),
                             frame.Mode, frame.PlayId);
-                        var res = ExecuteRegion(state, hostCard, subRegion, subFrame, suppressEnergyCost);
+                        var res = ExecuteRegion(state, hostCard, subRegion, subFrame, suppressEnergyCost, activeListener);
                         if (ifOp.Result is not null) frame.Values[ifOp.Result.Name] = res;
                     }
                     break;
@@ -818,7 +858,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     {
                         var subFrame = new SsaRuntimeFrame(new Dictionary<string, object?>(frame.Values, StringComparer.Ordinal),
                             frame.Mode, frame.PlayId);
-                        ExecuteRegion(state, hostCard, rep.Body, subFrame);
+                        ExecuteRegion(state, hostCard, rep.Body, subFrame, activeListener: activeListener);
                     }
                     break;
                 }
@@ -832,19 +872,29 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                         var subFrame = new SsaRuntimeFrame(new Dictionary<string, object?>(frame.Values, StringComparer.Ordinal),
                             frame.Mode, frame.PlayId);
                         subFrame.Values[paramName] = item;
-                        ExecuteRegion(state, hostCard, fe.Body, subFrame);
+                        ExecuteRegion(state, hostCard, fe.Body, subFrame, activeListener: activeListener);
                     }
                     break;
                 }
 
+                case ReadStateOp rs:
+                    frame.Values[rs.Result.Name] = activeListener?.InstanceState.GetValueOrDefault(rs.SlotName, 0) ?? 0;
+                    break;
+
+                case WriteStateOp ws:
+                    if (activeListener is not null)
+                        activeListener.InstanceState[ws.SlotName] = EvalInt(ws.Value, frame);
+                    break;
+
+                case RemoveSelfPowerOp:
+                    if (activeListener is not null)
+                        state.Listeners.Remove(activeListener);
+                    break;
+
                 case OnEventOp ev:
                 {
                     var captured = new Dictionary<string, object?>(frame.Values, StringComparer.Ordinal);
-                    var every = ev.Every is null ? 1 : EvalInt(ev.Every, frame);
-                    var nth = ev.NthPerTurn is null ? (int?)null : EvalInt(ev.NthPerTurn, frame);
-                    state.Listeners.Add(new ArmedEventListener(
-                        ev.EventId, ev.Lifetime, ev.Body, captured, hostCard, frame.PlayId,
-                        ev.ExcludeArmingPlay, every, nth, ev.RequiredSelfZone, ev.MaxTriggers, ev.CardPredicateId));
+                    ArmListener(state, ev, captured, hostCard, frame.PlayId, frame);
                     break;
                 }
 
@@ -877,25 +927,10 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             {
                 if (eventId.StartsWith("self_", StringComparison.Ordinal) && listener.SourceCard != eventCard)
                     continue;
-                if (listener.ExcludeArmingPlay && sourcePlayId > 0 && listener.ArmedByPlayId == sourcePlayId)
+                if (listener.ExcludeArmingPlay && ((sourcePlayId > 0 && listener.ArmedByPlayId == sourcePlayId) || (listener.ArmedByPlayId < 0 && eventId == "card_played" && eventCard == listener.SourceCard)))
                     continue;
                 if (listener.RequiredSelfZone is { } reqZone && listener.SourceCard.CurrentZone != reqZone)
                     continue;
-                if (!string.IsNullOrEmpty(listener.CardPredicateId))
-                {
-                    if (eventCard is null || !state.PredicateEvaluators.TryGetValue(listener.CardPredicateId, out var pred) || !pred(eventCard))
-                        continue;
-                }
-
-                listener.TriggerCounter++;
-                listener.TurnCounter++;
-                if (listener.NthPerTurn is { } nth && listener.TurnCounter != nth)
-                    continue;
-                if (listener.Every > 1 && listener.TriggerCounter % listener.Every != 0)
-                    continue;
-
-                if (listener.MaxTriggers is { } maxT && listener.TriggerCounter >= maxT)
-                    state.Listeners.Remove(listener);
 
                 var frame = new SsaRuntimeFrame(new Dictionary<string, object?>(listener.CapturedValues, StringComparer.Ordinal),
                     PlayMode.Normal, -1);
@@ -905,13 +940,67 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 if (eventActor is not null && listener.Body.Parameters.FirstOrDefault(p => p.Type == SsaType.Actor) is { } ap)
                     frame.Values[ap.Name] = eventActor;
 
-                ExecuteRegion(state, listener.SourceCard, listener.Body, frame);
+                ExecuteRegion(state, listener.SourceCard, listener.Body, frame, activeListener: listener);
             }
         }
         finally
         {
             _triggerDepth--;
         }
+    }
+
+    private static void ArmListener(
+        MockCombatState state,
+        OnEventOp ev,
+        Dictionary<string, object?> captured,
+        MockCardInstance hostCard,
+        int armedByPlayId,
+        SsaRuntimeFrame? frame)
+    {
+        var groupKey = $"{hostCard.CurrentCardDefinition.Shell.Id}:{ev.EventId}";
+
+        var initState = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (ev.StateSlots is { Count: > 0 })
+        {
+            foreach (var slot in ev.StateSlots)
+            {
+                var initVal = slot.InitialInt is null
+                    ? 0
+                    : (frame is not null
+                        ? EvalInt(slot.InitialInt, frame)
+                        : (slot.InitialInt is IntExpr.Const c ? c.Value : 0));
+                initState[slot.Name] = initVal;
+            }
+        }
+
+        if (ev.Algebra == PowerAlgebraKind.AdditiveGroup)
+        {
+            var existing = state.Listeners.FirstOrDefault(l =>
+                l.Algebra == PowerAlgebraKind.AdditiveGroup
+                && string.Equals(l.GroupKey, groupKey, StringComparison.Ordinal)
+                && l.Lifetime == ev.Lifetime);
+            if (existing is not null)
+            {
+                foreach (var kv in initState)
+                    existing.InstanceState[kv.Key] = existing.InstanceState.GetValueOrDefault(kv.Key) + kv.Value;
+                return;
+            }
+        }
+
+        var listener = new ArmedEventListener(
+            ev.EventId,
+            ev.Lifetime,
+            ev.Body,
+            captured,
+            hostCard,
+            armedByPlayId,
+            ev.ExcludeArmingPlay,
+            ev.RequiredSelfZone,
+            ev.Algebra,
+            groupKey);
+        foreach (var kv in initState)
+            listener.InstanceState[kv.Key] = kv.Value;
+        state.Listeners.Add(listener);
     }
 
     private List<MockCardInstance> DrawCardsInternal(MockCombatState state, int count, int playId)
@@ -1012,7 +1101,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
     private static int EvalInt(IntExpr expr, SsaRuntimeFrame frame) => expr switch
     {
         IntExpr.Const c => c.Value,
-        IntExpr.XParam x => Convert.ToInt32(frame.Values.GetValueOrDefault($"%x_{x.ResourceId}", 0)) + x.Offset,
+        IntExpr.XParam x => Convert.ToInt32(frame.Values.GetValueOrDefault($"%x_{x.ResourceId}", 0)),
         IntExpr.Var v => Convert.ToInt32(frame.Values[v.Value.Name]),
         _ => 0
     };

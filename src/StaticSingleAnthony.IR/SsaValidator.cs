@@ -27,15 +27,16 @@ public static class SsaValidator
         if (card.Shell.Target == TargetMode.SingleEnemy && !env.ContainsKey("%target"))
             errors.Add("SingleEnemy shell must bind '%target' in environment parameters.");
 
+        var emptyStates = new Dictionary<string, PowerStateSlot>(StringComparer.Ordinal);
         var usedImmediateTarget = false;
-        var postPreludeEnv = ValidateRegion(card.Prelude, env, insideDeferredEvent: false, ref usedImmediateTarget, errors);
+        var postPreludeEnv = ValidateRegion(card.Prelude, env, emptyStates, insideDeferredEvent: false, ref usedImmediateTarget, errors);
         foreach (var passiveOp in card.Passives.Operations)
         {
             if (passiveOp is not OnEventOp)
                 errors.Add($"SsaCard.Passives may only contain OnEventOp listeners, found {passiveOp.GetType().Name}.");
         }
-        _ = ValidateRegion(card.Passives, env, insideDeferredEvent: true, ref usedImmediateTarget, errors);
-        _ = ValidateRegion(card.Body, postPreludeEnv, insideDeferredEvent: false, ref usedImmediateTarget, errors);
+        _ = ValidateRegion(card.Passives, env, emptyStates, insideDeferredEvent: true, ref usedImmediateTarget, errors);
+        _ = ValidateRegion(card.Body, postPreludeEnv, emptyStates, insideDeferredEvent: false, ref usedImmediateTarget, errors);
 
         if (card.Shell.Target == TargetMode.SingleEnemy && !usedImmediateTarget)
             errors.Add("SingleEnemy shell never consumes '%target' in an immediate operation.");
@@ -49,6 +50,7 @@ public static class SsaValidator
     private static Dictionary<string, SsaType> ValidateRegion(
         SsaRegion region,
         IReadOnlyDictionary<string, SsaType> outerEnv,
+        IReadOnlyDictionary<string, PowerStateSlot> outerStateSlots,
         bool insideDeferredEvent,
         ref bool usedImmediateTarget,
         List<string> errors)
@@ -82,12 +84,24 @@ public static class SsaValidator
                 }
             }
 
-            ValidateOpSpecifics(op, env, errors);
+            ValidateOpSpecifics(op, env, outerStateSlots, errors);
+
+            var childStates = outerStateSlots;
+            if (op is OnEventOp { StateSlots: { Count: > 0 } slots })
+            {
+                var nextStates = new Dictionary<string, PowerStateSlot>(outerStateSlots, StringComparer.Ordinal);
+                foreach (var slot in slots)
+                {
+                    if (!nextStates.TryAdd(slot.Name, slot))
+                        errors.Add($"Duplicate Power state slot '{slot.Name}' on OnEventOp.");
+                }
+                childStates = nextStates;
+            }
 
             var childDeferred = insideDeferredEvent
                 || (op is OnEventOp ev && ev.Lifetime != EventLifetime.Immediate);
             foreach (var (_, child) in op.ChildRegions())
-                _ = ValidateRegion(child, env, childDeferred, ref usedImmediateTarget, errors);
+                _ = ValidateRegion(child, env, childStates, childDeferred, ref usedImmediateTarget, errors);
 
             if (op.Output is { } output)
             {
@@ -103,7 +117,11 @@ public static class SsaValidator
         return env;
     }
 
-    private static void ValidateOpSpecifics(SsaOp op, IReadOnlyDictionary<string, SsaType> env, List<string> errors)
+    private static void ValidateOpSpecifics(
+        SsaOp op,
+        IReadOnlyDictionary<string, SsaType> env,
+        IReadOnlyDictionary<string, PowerStateSlot> stateSlots,
+        List<string> errors)
     {
         switch (op)
         {
@@ -119,6 +137,12 @@ public static class SsaValidator
                 break;
             case CompareIntOp cmp when cmp.Result.Type != SsaType.Bool:
                 errors.Add($"CompareIntOp result must be Bool, got {cmp.Result.Type}.");
+                break;
+            case CheckCardOp chk:
+                if (chk.Card.Type != SsaType.CardRef)
+                    errors.Add($"CheckCardOp card must be CardRef, got {chk.Card.Type}.");
+                if (chk.Result.Type != SsaType.Bool)
+                    errors.Add($"CheckCardOp result must be Bool, got {chk.Result.Type}.");
                 break;
             case HasOrbOp orb when orb.Result.Type != SsaType.Bool:
                 errors.Add($"HasOrbOp result must be Bool, got {orb.Result.Type}.");
@@ -223,6 +247,18 @@ public static class SsaValidator
                     errors.Add($"TransformCardsOp target must be CardRef or CardBag, got {tc.Cards.Type}.");
                 if (tc.TransformedResult is not null && tc.TransformedResult.Type != SsaType.CardBag)
                     errors.Add($"TransformCardsOp result must be CardBag, got {tc.TransformedResult.Type}.");
+                break;
+            case ReadStateOp rs:
+                if (!stateSlots.TryGetValue(rs.SlotName, out var rsSlot))
+                    errors.Add($"ReadStateOp references undeclared Power state slot '{rs.SlotName}'.");
+                else if (rsSlot.Type != rs.Result.Type)
+                    errors.Add($"ReadStateOp slot '{rs.SlotName}' type mismatch: slot is {rsSlot.Type}, result is {rs.Result.Type}.");
+                break;
+            case WriteStateOp ws:
+                if (!stateSlots.TryGetValue(ws.SlotName, out var wsSlot))
+                    errors.Add($"WriteStateOp references undeclared Power state slot '{ws.SlotName}'.");
+                else if (wsSlot.Type != SsaType.Int)
+                    errors.Add($"WriteStateOp currently expects Int slot, '{ws.SlotName}' is {wsSlot.Type}.");
                 break;
         }
     }

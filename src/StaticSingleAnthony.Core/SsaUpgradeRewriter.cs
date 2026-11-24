@@ -169,14 +169,44 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     }
                     break;
 
-                case OnEventOp ev when ev.Every is IntExpr.Const { Upgradable: true, Value: > 2 } evEvery:
-                    EmitOpRewrite("ReduceEventEvery", $"Every {evEvery.Value} -> {evEvery.Value - 1}",
-                        ev with { Every = evEvery with { Value = evEvery.Value - 1 } });
+                case OnEventOp ev:
+                    if (ev.StateSlots is { Count: > 0 } slots)
+                    {
+                        for (var si = 0; si < slots.Count; si++)
+                        {
+                            var slot = slots[si];
+                            if (slot.InitialInt is IntExpr.Const { Upgradable: true, Value: > 0 } ic)
+                            {
+                                var delta = ic.Value <= 2 ? 1 : Math.Max(2, (int)Math.Ceiling(ic.Value * 0.35));
+                                var nextSlots = slots.ToArray();
+                                nextSlots[si] = slot with { InitialInt = ic with { Value = ic.Value + delta } };
+                                EmitOpRewrite("BoostPowerState", $"State {slot.Name} {ic.Value} -> {ic.Value + delta}",
+                                    ev with { StateSlots = nextSlots });
+                            }
+                        }
+                    }
                     break;
 
-                case OnEventOp ev when ev.NthPerTurn is IntExpr.Const { Upgradable: true, Value: > 2 } evNth:
-                    EmitOpRewrite("ReduceEventNth", $"Nth {evNth.Value} -> {evNth.Value - 1}",
-                        ev with { NthPerTurn = evNth with { Value = evNth.Value - 1 } });
+                case SamplePoolOp sp:
+                    if (!region.Operations.Any(o => o is UpgradeCardsOp upg && upg.Cards.Name == sp.Result.Name))
+                    {
+                        var nextOps = region.Operations.ToList();
+                        nextOps.Insert(i + 1, new UpgradeCardsOp(sp.Result));
+                        TryAdd("UpgradeSampledCards", "Upgrade generated cards before moving",
+                            rebuildCard(region with { Operations = nextOps }), baseScore, candidates);
+                    }
+                    break;
+
+                case TransformCardsOp trc:
+                    if (!region.Operations.Any(o => o is UpgradeCardsOp upg && upg.Cards.Name == trc.TransformedResult?.Name))
+                    {
+                        var resVal = trc.TransformedResult ?? new SsaValue($"%upg_tr_{i}", SsaType.CardBag);
+                        var nextOps = region.Operations.ToList();
+                        nextOps[i] = trc with { TransformedResult = resVal };
+                        nextOps.Insert(i + 1, new UpgradeCardsOp(resVal));
+                        TryAdd("UpgradeTransformedCards", "Upgrade transformed cards",
+                            rebuildCard(region with { Operations = nextOps }), baseScore, candidates);
+                    }
                     break;
 
                 case ApplyRuleOp ar when ar.Amount is IntExpr.Const { Upgradable: true } ara:
@@ -209,9 +239,21 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                         ch with { Count = cc with { Value = cc.Value + 1 } });
                     break;
 
-                case PeekZoneOp pz when pz.Count is IntExpr.Const { Upgradable: true, Value: >= 1 } pzc:
-                    EmitOpRewrite("BoostPeekCount", $"Peek {pzc.Value} -> {pzc.Value + 1}",
-                        pz with { Count = pzc with { Value = pzc.Value + 1 } });
+                case PeekZoneOp pz:
+                    if (pz.Count is IntExpr.Const { Upgradable: true, Value: >= 1 } pzc)
+                    {
+                        EmitOpRewrite("BoostPeekCount", $"Peek {pzc.Value} -> {pzc.Value + 1}",
+                            pz with { Count = pzc with { Value = pzc.Value + 1 } });
+                    }
+                    else if (pz.Count is IntExpr.Var pzv && pzv.Value.Name == SsaPrelude.EnergyXValue.Name)
+                    {
+                        var plusVar = new SsaValue($"%x_plus_{i}", SsaType.Int);
+                        var nextOps = region.Operations.ToList();
+                        nextOps[i] = pz with { Count = new IntExpr.Var(plusVar) };
+                        nextOps.Insert(i, new AddIntOp(pz.Count, new IntExpr.Const(1), plusVar));
+                        TryAdd("BoostPeekXAdd", "Peek X -> X+1",
+                            rebuildCard(region with { Operations = nextOps }), baseScore, candidates);
+                    }
                     break;
 
                 case SampleZoneOp sz when sz.Count is IntExpr.Const { Upgradable: true, Value: >= 1 } szc:

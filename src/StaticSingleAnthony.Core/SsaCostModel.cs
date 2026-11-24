@@ -27,6 +27,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
         public Dictionary<string, double> BoolProbability { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, double> BagCardinality { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, double> CardUnitValue { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, double> StateExpectation { get; } = new(StringComparer.Ordinal);
 
         public SymbolicEnv Clone()
         {
@@ -35,6 +36,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             foreach (var kv in BoolProbability) copy.BoolProbability[kv.Key] = kv.Value;
             foreach (var kv in BagCardinality) copy.BagCardinality[kv.Key] = kv.Value;
             foreach (var kv in CardUnitValue) copy.CardUnitValue[kv.Key] = kv.Value;
+            foreach (var kv in StateExpectation) copy.StateExpectation[kv.Key] = kv.Value;
             return copy;
         }
     }
@@ -203,7 +205,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     ? pred.ExpectedZoneFraction
                     : 0.5;
                 env.BagCardinality[f.Result.Name] = Math.Max(0.5, baseCount * frac);
-                env.CardUnitValue[f.Result.Name] = 500.0;
+                env.CardUnitValue[f.Result.Name] = f.PredicateId == "status" ? -350.0 : 500.0;
                 return 0.0;
             }
 
@@ -223,7 +225,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 // UpTo / All strictly adds flexibility over fixed Exact when count matches or expands
                 var flexibility = s.Mode == SelectionMode.UpTo ? 1.08 : s.Mode == SelectionMode.All ? 1.05 : 1.0;
                 env.BagCardinality[s.Result.Name] = count * flexibility;
-                env.CardUnitValue[s.Result.Name] = 500.0;
+                env.CardUnitValue[s.Result.Name] = s.PredicateId == "status" ? -350.0 : 500.0;
                 return 0.0;
             }
 
@@ -235,7 +237,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     : 0.5;
                 var cnt = Math.Min(Math.Max(0.5, zoneMax * frac), EvalInt(sz.Count, env));
                 env.BagCardinality[sz.Result.Name] = cnt;
-                env.CardUnitValue[sz.Result.Name] = 500.0;
+                env.CardUnitValue[sz.Result.Name] = sz.PredicateId == "status" ? -350.0 : 500.0;
                 return 0.0;
             }
 
@@ -246,7 +248,13 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
 
             case SamplePoolOp sp:
                 env.BagCardinality[sp.Result.Name] = EvalInt(sp.Count, env);
-                env.CardUnitValue[sp.Result.Name] = sp.PoolId == "colorless_pool" ? 855.0 : 450.0;
+                env.CardUnitValue[sp.Result.Name] = sp.PoolId == "colorless_pool" ? 855.0 : 500.0;
+                return 0.0;
+
+            case CheckCardOp chk:
+                env.BoolProbability[chk.Result.Name] = registry.Predicates.TryGetValue(chk.PredicateId, out var chkPred)
+                    ? chkPred.ExpectedZoneFraction
+                    : 0.4;
                 return 0.0;
 
             case InstantiateTokenOp tk:
@@ -505,8 +513,39 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             case OnEventOp ev:
             {
                 var cadence = EstimateEventCadence(ev);
-                return cadence * EvaluateRegion(ev.Body, env);
+                if (ev.StateSlots is not { Count: > 0 } slots)
+                    return cadence * EvaluateRegion(ev.Body, env);
+
+                var stateEnv = env.Clone();
+                foreach (var slot in slots)
+                {
+                    var initVal = slot.InitialInt is null ? 0.0 : EvalInt(slot.InitialInt, stateEnv);
+                    var deltaPerTrigger = EstimateStateDeltaPerTrigger(ev.Body, slot.Name, stateEnv);
+                    stateEnv.StateExpectation[slot.Name] = deltaPerTrigger > 0
+                        ? initVal + deltaPerTrigger * Math.Max(0.0, cadence - 1.0) * 0.5
+                        : initVal;
+                }
+
+                // One-shot countdown powers (like The Bomb) fire their payload once when countdown finishes.
+                if (ContainsOp<RemoveSelfPowerOp>(ev.Body))
+                {
+                    var turns = slots.FirstOrDefault()?.InitialInt is { } initTurns
+                        ? Math.Max(1.0, EvalInt(initTurns, stateEnv))
+                        : 1.0;
+                    var finishFactor = cadence >= turns ? 1.0 : Math.Max(0.25, cadence / turns);
+                    return finishFactor * EvaluateOneShotPayload(ev.Body, stateEnv);
+                }
+
+                return cadence * EvaluateRegionWithEnv(ev.Body, stateEnv);
             }
+
+            case ReadStateOp rs:
+                env.IntExpectation[rs.Result.Name] = env.StateExpectation.GetValueOrDefault(rs.SlotName, 1.0);
+                return 0.0;
+
+            case WriteStateOp:
+            case RemoveSelfPowerOp:
+                return 0.0;
 
             case CallSnippetOp cs:
                 return registry.Snippets.TryGetValue($"{cs.Namespace}:{cs.Opcode}", out var snHandler)
@@ -534,16 +573,6 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             EventLifetime.WhileInZone => desc.ExpectedTriggersPerCombat * 0.45,
             _ => 1.0
         };
-        if (ev.Every is { } everyExpr)
-        {
-            var step = Math.Max(1.0, EvalInt(everyExpr, new SymbolicEnv()));
-            baseCadence /= step;
-        }
-        if (ev.NthPerTurn is { } nthExpr)
-        {
-            var n = Math.Max(1.0, EvalInt(nthExpr, new SymbolicEnv()));
-            baseCadence = Math.Max(0.25, 3.0 / n);
-        }
         if (ev.RequiredSelfZone is not null)
             baseCadence *= 0.45;
         return Math.Max(0.2, baseCadence);
@@ -552,10 +581,47 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
     private static double EvalInt(IntExpr expr, SymbolicEnv env) => expr switch
     {
         IntExpr.Const c => c.Value,
-        IntExpr.XParam x => ExpectedXValue + x.Offset,
+        IntExpr.XParam => ExpectedXValue,
         IntExpr.Var v => env.IntExpectation.GetValueOrDefault(v.Value.Name, 1.0),
         _ => 1.0
     };
+
+    private static double EstimateStateDeltaPerTrigger(SsaRegion body, string slotName, SymbolicEnv env)
+    {
+        var readVars = new HashSet<string>(StringComparer.Ordinal);
+        var addDeltas = new Dictionary<string, double>(StringComparer.Ordinal);
+        foreach (var op in body.Operations)
+        {
+            if (op is ReadStateOp rs && rs.SlotName == slotName)
+                readVars.Add(rs.Result.Name);
+            else if (op is AddIntOp ai && ai.Left is IntExpr.Var lv && readVars.Contains(lv.Value.Name))
+                addDeltas[ai.Result.Name] = EvalInt(ai.Right, env);
+            else if (op is WriteStateOp ws && ws.SlotName == slotName && ws.Value is IntExpr.Var wv
+                && addDeltas.TryGetValue(wv.Value.Name, out var delta))
+            {
+                return delta;
+            }
+        }
+        return 0.0;
+    }
+
+    private double EvaluateOneShotPayload(SsaRegion region, SymbolicEnv env)
+    {
+        foreach (var op in region.Operations)
+        {
+            if (op is IfOp ifOp)
+            {
+                if (ContainsOp<RemoveSelfPowerOp>(ifOp.Then))
+                    return EvaluateRegionWithEnv(ifOp.Then, env.Clone());
+                if (ifOp.Else is not null && ContainsOp<RemoveSelfPowerOp>(ifOp.Else))
+                    return EvaluateRegionWithEnv(ifOp.Else, env.Clone());
+            }
+        }
+        return EvaluateRegionWithEnv(region, env.Clone());
+    }
+
+    private static bool ContainsOp<TOp>(SsaRegion region) where TOp : SsaOp =>
+        region.Operations.Any(op => op is TOp || op.ChildRegions().Any(c => ContainsOp<TOp>(c.Region)));
 
     private static double BagCount(SsaValue val, SymbolicEnv env) =>
         val.Type == SsaType.CardRef ? 1.0 : env.BagCardinality.GetValueOrDefault(val.Name, 1.0);

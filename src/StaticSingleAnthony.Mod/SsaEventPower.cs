@@ -29,13 +29,15 @@ public sealed class SsaEventPower : PowerModel
     public int TriggerCount { get; private set; }
     public int TurnTriggerCount { get; private set; }
     public Dictionary<string, object?> CapturedValues { get; private set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, int> InstanceState { get; private set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, object?> ExtraData { get; private set; } = new(StringComparer.Ordinal);
     public SsaCardModel? SourceCardModel { get; private set; }
 
     public override PowerType Type => PowerType.Buff;
-    public override PowerStackType StackType => PowerStackType.Single;
+    public override PowerStackType StackType => PowerStackType.Counter;
     public override PowerInstanceType InstanceType => PowerInstanceType.Instanced;
 
-    public void ConfigureEvent(
+    public int ConfigureEvent(
         SsaCardModel cardModel,
         SsaCard sourceCard,
         OnEventOp listenerOp,
@@ -46,8 +48,45 @@ public sealed class SsaEventPower : PowerModel
         SourceCard = sourceCard;
         ListenerOp = listenerOp;
         CapturedValues = new Dictionary<string, object?>(capturedValues, StringComparer.Ordinal);
+        InstanceState = new Dictionary<string, int>(StringComparer.Ordinal);
         ArmingPlayId = armingPlayId;
         RemoveAtTurnEnd = listenerOp.Lifetime == EventLifetime.ThisTurn;
+
+        var initialAmount = 1;
+        if (listenerOp.StateSlots is { Count: > 0 })
+        {
+            foreach (var slot in listenerOp.StateSlots)
+            {
+                var initVal = slot.InitialInt is null
+                    ? 0
+                    : SsaSts2Executor.EvalStaticInt(slot.InitialInt, CapturedValues);
+                InstanceState[slot.Name] = initVal;
+                if (slot.ExposedAsAmount)
+                    initialAmount = Math.Max(1, initVal);
+            }
+        }
+        return initialAmount;
+    }
+
+    public void MergeAdditiveState(OnEventOp listenerOp, Dictionary<string, object?> values)
+    {
+        if (listenerOp.StateSlots is not { Count: > 0 }) return;
+        foreach (var slot in listenerOp.StateSlots)
+        {
+            var delta = slot.InitialInt is null
+                ? 0
+                : SsaSts2Executor.EvalStaticInt(slot.InitialInt, values);
+            InstanceState[slot.Name] = InstanceState.GetValueOrDefault(slot.Name) + delta;
+        }
+        SyncExposedAmount();
+    }
+
+    public void SyncExposedAmount()
+    {
+        if (ListenerOp?.StateSlots is not { Count: > 0 } slots) return;
+        var exposed = slots.FirstOrDefault(s => s.ExposedAsAmount);
+        if (exposed is not null && InstanceState.TryGetValue(exposed.Name, out var val))
+            SetAmount(Math.Max(1, val), silent: true);
     }
 
     public void ConfigureRule(
@@ -89,7 +128,7 @@ public sealed class SsaEventPower : PowerModel
                 : (chinese ? "由 StaticSingleAnthony SSA 生成的持续效果。" : "Persistent SSA effect.");
             table?.MergeWith(new Dictionary<string, string>(StringComparer.Ordinal) { [Id.Entry + ".description"] = text });
             var desc = new LocString("powers", Id.Entry + ".description");
-            desc.Add("energyPrefix", "ironclad");
+            desc.Add("energyPrefix", SourceCardModel?.Pool.EnergyColorName ?? "ironclad");
             desc.Add("singleStarIcon", "[img]res://images/packed/sprite_fonts/star_icon.png[/img]");
             return desc;
         }
@@ -99,6 +138,8 @@ public sealed class SsaEventPower : PowerModel
     {
         base.AfterCloned();
         CapturedValues = new Dictionary<string, object?>(StringComparer.Ordinal);
+        InstanceState = new Dictionary<string, int>(StringComparer.Ordinal);
+        ExtraData = new Dictionary<string, object?>(StringComparer.Ordinal);
     }
 
     public override bool ShouldClearBlock(Creature creature) =>
@@ -110,6 +151,11 @@ public sealed class SsaEventPower : PowerModel
     public override bool TryModifyEnergyCostInCombat(CardModel card, decimal originalCost, out decimal modifiedCost)
     {
         if (card.Owner == Owner.Player && ActiveRuleId == "skills_cost_zero" && card.Type == MegaCrit.Sts2.Core.Entities.Cards.CardType.Skill)
+        {
+            modifiedCost = 0m;
+            return true;
+        }
+        if (card.Owner == Owner.Player && ActiveRuleId == "next_attack_free" && RuleAmount > 0 && card.Type == MegaCrit.Sts2.Core.Entities.Cards.CardType.Attack)
         {
             modifiedCost = 0m;
             return true;
@@ -152,6 +198,12 @@ public sealed class SsaEventPower : PowerModel
 
     public override async Task AfterSideTurnEnd(PlayerChoiceContext choiceContext, CombatSide side, IEnumerable<Creature> participants)
     {
+        if (ActiveRuleId == "vulnerable_enemy_damage_reduction_this_turn")
+        {
+            if (side == CombatSide.Enemy)
+                await PowerCmd.Remove(this);
+            return;
+        }
         if (side == Owner.Side && RemoveAtTurnEnd)
             await PowerCmd.Remove(this);
     }
@@ -159,11 +211,13 @@ public sealed class SsaEventPower : PowerModel
     public override async Task AfterCardPlayed(PlayerChoiceContext choiceContext, CardPlay cardPlay)
     {
         if (cardPlay.Card.Owner != Owner.Player) return;
+        if (ActiveRuleId == "next_attack_free" && cardPlay.Card.Type == MegaCrit.Sts2.Core.Entities.Cards.CardType.Attack && RuleAmount > 0)
+        {
+            RuleAmount--;
+            if (RuleAmount <= 0)
+                await PowerCmd.Remove(this);
+        }
         await TryFireAsync("card_played", choiceContext, eventCard: cardPlay.Card, playId: cardPlay.Card.GetHashCode());
-        if (cardPlay.Card.Type == MegaCrit.Sts2.Core.Entities.Cards.CardType.Attack)
-            await TryFireAsync("attack_played", choiceContext, eventCard: cardPlay.Card, playId: cardPlay.Card.GetHashCode());
-        else if (cardPlay.Card.Type == MegaCrit.Sts2.Core.Entities.Cards.CardType.Skill)
-            await TryFireAsync("skill_played", choiceContext, eventCard: cardPlay.Card, playId: cardPlay.Card.GetHashCode());
     }
 
     public override async Task AfterCardDrawn(PlayerChoiceContext choiceContext, CardModel card, bool fromHandDraw)
@@ -214,31 +268,12 @@ public sealed class SsaEventPower : PowerModel
         if (!string.Equals(ev.EventId, eventId, StringComparison.Ordinal)) return;
         if (ev.ExcludeArmingPlay && playId != -1 && playId == ArmingPlayId) return;
 
-        if (!string.IsNullOrEmpty(ev.CardPredicateId))
-        {
-            if (eventCard is null || !SsaSts2Executor.MatchesPredicate(eventCard, ev.CardPredicateId))
-                return;
-        }
-
         TriggerCount++;
         TurnTriggerCount++;
 
-        if (ev.NthPerTurn is { } nthExpr)
-        {
-            var nth = SsaSts2Executor.EvalStaticInt(nthExpr, CapturedValues);
-            if (TurnTriggerCount != nth) return;
-        }
-        if (ev.Every is { } everyExpr)
-        {
-            var every = Math.Max(1, SsaSts2Executor.EvalStaticInt(everyExpr, CapturedValues));
-            if (TriggerCount % every != 0) return;
-        }
-
-        if (ev.MaxTriggers is { } maxT && TriggerCount >= maxT)
-            await PowerCmd.Remove(this);
-
         Flash();
         await SsaSts2Executor.ExecuteTriggeredBodyAsync(
-            SourceCardModel, SourceCard, ev.Body, CapturedValues, choiceContext, eventCard, eventActor);
+            SourceCardModel, SourceCard, ev.Body, CapturedValues, choiceContext, eventCard, eventActor, this);
+        SyncExposedAmount();
     }
 }

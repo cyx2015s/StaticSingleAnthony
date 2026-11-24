@@ -114,7 +114,13 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
             },
             RepeatOp rep => rep with { Body = ScaleRegion(rep.Body, factor) },
             ForEachOp fe => fe with { Body = ScaleRegion(fe.Body, factor) },
-            OnEventOp ev => ev with { Body = ScaleRegion(ev.Body, factor) },
+            OnEventOp ev => ev with
+            {
+                Body = ScaleRegion(ev.Body, factor),
+                StateSlots = ev.StateSlots?.Select(s => s.InitialInt is IntExpr.Const { Upgradable: true } ic
+                    ? s with { InitialInt = ic with { Value = ScaleConst(ic.Value, 2, 45) } }
+                    : s).ToArray()
+            },
             CallSnippetOp cs when cs.Regions is not null => cs with
             {
                 Regions = cs.Regions.ToDictionary(

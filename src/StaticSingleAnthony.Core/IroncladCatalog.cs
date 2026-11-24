@@ -72,15 +72,41 @@ public static class IroncladCatalog
         SsaValue kills = Val("%kills", SsaType.Int);
         SsaValue gen = Val("%gen", SsaType.CardBag);
         SsaValue baseDmg = Val("%base_dmg", SsaType.Int);
+        SsaValue slotAmt = Val("%slot_amt", SsaType.Int);
+        SsaValue chkPred = Val("%chk_pred", SsaType.Bool);
+        SsaValue rem = Val("%rem", SsaType.Int);
+        SsaValue nextRem = Val("%next_rem", SsaType.Int);
+        SsaValue doneCond = Val("%done", SsaType.Bool);
+
+        OnEventOp GuardCardEvent(
+            string eventId,
+            EventLifetime lifetime,
+            string predicateId,
+            SsaOp[] thenOps,
+            ZoneId? requiredSelfZone = null,
+            PowerAlgebraKind algebra = PowerAlgebraKind.InstancedStateful,
+            PowerStateSlot[]? stateSlots = null) =>
+            new(
+                eventId,
+                lifetime,
+                SsaRegion.WithParams([evCard],
+                    new CheckCardOp(evCard, predicateId, chkPred),
+                    new IfOp(chkPred, SsaRegion.FromOps(thenOps))),
+                RequiredSelfZone: requiredSelfZone,
+                Algebra: algebra,
+                StateSlots: stateSlots);
 
         return
         [
             // 01. Aggression
             MakePower("Aggression", "好勇斗狠", "Aggression", 1, CardRarity.Rare, () => SsaRegion.FromOps(
                 new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
-                    new SampleZoneOp(ZoneId.Discard, C(1), "attack", aggCard),
+                    new ReadStateOp("amt", slotAmt),
+                    new SampleZoneOp(ZoneId.Discard, V(slotAmt), "attack", aggCard),
                     new MoveCardsOp(aggCard, ZoneId.Hand, ZoneId.Discard),
-                    new UpgradeCardsOp(aggCard))))),
+                    new UpgradeCardsOp(aggCard)),
+                    Algebra: PowerAlgebraKind.AdditiveGroup,
+                    StateSlots: [new PowerStateSlot("amt", SsaType.Int, C(1, false), ExposedAsAmount: true)]))),
 
             // 02. Anger
             MakeStrike("Anger", "愤怒", "Anger", 0, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
@@ -188,14 +214,16 @@ public static class IroncladCatalog
             // 21. Corruption
             MakePower("Corruption", "腐化", "Corruption", 3, CardRarity.Ancient, () => SsaRegion.FromOps(
                 new ApplyRuleOp("skills_cost_zero"),
-                new OnEventOp("skill_played", EventLifetime.Combat, SsaRegion.WithParams([evCard],
-                    new ExhaustCardsOp(evCard))))),
+                GuardCardEvent("card_played", EventLifetime.Combat, "skill", [new ExhaustCardsOp(evCard)]))),
 
             // 22. CrimsonMantle
             MakePower("CrimsonMantle", "绯红披风", "Crimson Mantle", 1, CardRarity.Rare, () => SsaRegion.FromOps(
                 new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
-                    new SpendResourceOp("hp", C(1)),
-                    new GainBlockOp(Player, C(7), DamageProps.Powered))))),
+                    new ReadStateOp("amt", slotAmt),
+                    new SpendResourceOp("hp", C(1, false)),
+                    new GainBlockOp(Player, V(slotAmt), DamageProps.Powered)),
+                    Algebra: PowerAlgebraKind.AdditiveGroup,
+                    StateSlots: [new PowerStateSlot("amt", SsaType.Int, C(7), ExposedAsAmount: true)]))),
 
             // 23. Cruelty
             MakePower("Cruelty", "残酷", "Cruelty", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
@@ -204,7 +232,10 @@ public static class IroncladCatalog
             // 24. DarkEmbrace
             MakePower("DarkEmbrace", "黑暗之拥", "Dark Embrace", 2, CardRarity.Rare, () => SsaRegion.FromOps(
                 new OnEventOp("card_exhausted", EventLifetime.Combat, SsaRegion.WithParams([evCard],
-                    new DrawCardsOp(C(1)))))),
+                    new ReadStateOp("amt", slotAmt),
+                    new DrawCardsOp(V(slotAmt))),
+                    Algebra: PowerAlgebraKind.AdditiveGroup,
+                    StateSlots: [new PowerStateSlot("amt", SsaType.Int, C(1), ExposedAsAmount: true)]))),
 
             // 25. DefendIronclad
             MakeSkill("DefendIronclad", "防御", "Defend", 1, CardRarity.Basic, TargetMode.Other, _ => SsaRegion.FromOps(
@@ -213,7 +244,10 @@ public static class IroncladCatalog
             // 26. DemonForm
             MakePower("DemonForm", "恶魔形态", "Demon Form", 3, CardRarity.Rare, () => SsaRegion.FromOps(
                 new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
-                    new ModifyPowerOp(Player, "strength", C(3)))))),
+                    new ReadStateOp("amt", slotAmt),
+                    new ModifyPowerOp(Player, "strength", V(slotAmt))),
+                    Algebra: PowerAlgebraKind.AdditiveGroup,
+                    StateSlots: [new PowerStateSlot("amt", SsaType.Int, C(3), ExposedAsAmount: true)]))),
 
             // 27. Dismantle
             MakeStrike("Dismantle", "拆卸", "Dismantle", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt =>
@@ -268,7 +302,10 @@ public static class IroncladCatalog
             // 33. FeelNoPain
             MakePower("FeelNoPain", "无惧疼痛", "Feel No Pain", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
                 new OnEventOp("card_exhausted", EventLifetime.Combat, SsaRegion.WithParams([evCard],
-                    new GainBlockOp(Player, C(3), DamageProps.Powered))))),
+                    new ReadStateOp("amt", slotAmt),
+                    new GainBlockOp(Player, V(slotAmt), DamageProps.Powered)),
+                    Algebra: PowerAlgebraKind.AdditiveGroup,
+                    StateSlots: [new PowerStateSlot("amt", SsaType.Int, C(3), ExposedAsAmount: true)]))),
 
             // 34. FiendFire
             MakeStrike("FiendFire", "恶魔之焰", "Fiend Fire", 2, CardRarity.Rare, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
@@ -309,8 +346,7 @@ public static class IroncladCatalog
 
             // 40. Hellraiser
             MakePower("Hellraiser", "地狱狂徒", "Hellraiser", 2, CardRarity.Rare, () => SsaRegion.FromOps(
-                new OnEventOp("card_drawn", EventLifetime.Combat, SsaRegion.WithParams([evCard],
-                    new AutoPlayOp(evCard)), CardPredicateId: "strike"))),
+                GuardCardEvent("card_drawn", EventLifetime.Combat, "strike", [new AutoPlayOp(evCard)]))),
 
             // 41. Hemokinesis
             MakeStrike("Hemokinesis", "御血术", "Hemokinesis", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
@@ -330,15 +366,22 @@ public static class IroncladCatalog
 
             // 44. InfernalBlade
             MakeSkill("InfernalBlade", "地狱之刃", "Infernal Blade", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
-                new SamplePoolOp("ironclad_pool", C(1), "attack", gen),
+                new SamplePoolOp("current_character_pool", C(1), "attack", gen),
                 new ModifyCardOp(gen, CardModKind.SetCost, C(0, false), CardModLifetime.ThisTurn),
                 new MoveCardsOp(gen, ZoneId.Hand)), [CardKeyword.Exhaust]),
 
             // 45. Inferno
             MakePower("Inferno", "狱火", "Inferno", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
-                new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(new SpendResourceOp("hp", C(1)))),
+                new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
+                    new ReadStateOp("hp_amt", slotAmt),
+                    new SpendResourceOp("hp", V(slotAmt))),
+                    Algebra: PowerAlgebraKind.AdditiveGroup,
+                    StateSlots: [new PowerStateSlot("hp_amt", SsaType.Int, C(1, false))]),
                 new OnEventOp("owner_hp_lost_during_turn", EventLifetime.Combat, SsaRegion.FromOps(
-                    new DealDamageOp(AllEnemies, C(6), C(1), DamageProps.Powered))))),
+                    new ReadStateOp("dmg", slotAmt),
+                    new DealDamageOp(AllEnemies, V(slotAmt), C(1), DamageProps.Unpowered)),
+                    Algebra: PowerAlgebraKind.AdditiveGroup,
+                    StateSlots: [new PowerStateSlot("dmg", SsaType.Int, C(6), ExposedAsAmount: true)]))),
 
             // 46. Inflame
             MakePower("Inflame", "燃烧", "Inflame", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
@@ -356,9 +399,15 @@ public static class IroncladCatalog
 
             // 49. Juggling
             MakePower("Juggling", "杂耍", "Juggling", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
-                new OnEventOp("attack_played", EventLifetime.Combat, SsaRegion.WithParams([evCard],
-                    new CloneCardOp(evCard, C(1), cp),
-                    new MoveCardsOp(cp, ZoneId.Hand)), NthPerTurn: C(3)))),
+                GuardCardEvent("card_played", EventLifetime.Combat, "attack", [
+                    new QueryCounterOp("attacks_played_this_turn", cnt),
+                    new CompareIntOp(V(cnt), CompareOp.Equal, C(3, false), cond),
+                    new IfOp(cond, SsaRegion.FromOps(
+                        new ReadStateOp("copies", slotAmt),
+                        new CloneCardOp(evCard, V(slotAmt), cp),
+                        new MoveCardsOp(cp, ZoneId.Hand)))
+                ], algebra: PowerAlgebraKind.AdditiveGroup,
+                   stateSlots: [new PowerStateSlot("copies", SsaType.Int, C(1, false), ExposedAsAmount: true)]))),
 
             // 50. Mangle
             MakeStrike("Mangle", "凌虐", "Mangle", 3, CardRarity.Rare, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
@@ -383,8 +432,16 @@ public static class IroncladCatalog
 
             // 54. OneTwoPunch
             MakeSkill("OneTwoPunch", "连环拳", "One-Two Punch", 1, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
-                new OnEventOp("attack_played", EventLifetime.ThisTurn, SsaRegion.WithParams([evCard],
-                    new ReplayCardOp(evCard, C(1))), MaxTriggers: 1))),
+                GuardCardEvent("card_played", EventLifetime.ThisTurn, "attack", [
+                    new ReadStateOp("rem", rem),
+                    new AddIntOp(V(rem), C(-1, false), nextRem),
+                    new CompareIntOp(V(nextRem), CompareOp.LessOrEqual, C(0, false), doneCond),
+                    new IfOp(doneCond,
+                        Then: SsaRegion.FromOps(new RemoveSelfPowerOp()),
+                        Else: SsaRegion.FromOps(new WriteStateOp("rem", V(nextRem)))),
+                    new ReplayCardOp(evCard, C(1))
+                ], algebra: PowerAlgebraKind.AdditiveGroup,
+                   stateSlots: [new PowerStateSlot("rem", SsaType.Int, C(1), ExposedAsAmount: true)]))),
 
             // 55. PactsEnd
             MakeStrike("PactsEnd", "契约终结", "Pact's End", 0, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
@@ -418,12 +475,18 @@ public static class IroncladCatalog
             // 60. Pyre
             MakePower("Pyre", "薪火之源", "Pyre", 2, CardRarity.Rare, () => SsaRegion.FromOps(
                 new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
-                    new GainResourceOp("energy", C(1)))))),
+                    new ReadStateOp("amt", slotAmt),
+                    new GainResourceOp("energy", V(slotAmt))),
+                    Algebra: PowerAlgebraKind.AdditiveGroup,
+                    StateSlots: [new PowerStateSlot("amt", SsaType.Int, C(1), ExposedAsAmount: true)]))),
 
             // 61. Rage
             MakeSkill("Rage", "狂怒", "Rage", 0, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
-                new OnEventOp("attack_played", EventLifetime.ThisTurn, SsaRegion.WithParams([evCard],
-                    new GainBlockOp(Player, C(3), DamageProps.Powered))))),
+                GuardCardEvent("card_played", EventLifetime.ThisTurn, "attack", [
+                    new ReadStateOp("amt", slotAmt),
+                    new GainBlockOp(Player, V(slotAmt), DamageProps.Powered)
+                ], algebra: PowerAlgebraKind.AdditiveGroup,
+                   stateSlots: [new PowerStateSlot("amt", SsaType.Int, C(3), ExposedAsAmount: true)]))),
 
             // 62. Rampage
             MakeStrike("Rampage", "暴走", "Rampage", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
@@ -433,7 +496,10 @@ public static class IroncladCatalog
             // 63. Rupture
             MakePower("Rupture", "撕裂", "Rupture", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
                 new OnEventOp("owner_hp_lost_during_turn", EventLifetime.Combat, SsaRegion.FromOps(
-                    new ModifyPowerOp(Player, "strength", C(1)))))),
+                    new ReadStateOp("amt", slotAmt),
+                    new ModifyPowerOp(Player, "strength", V(slotAmt))),
+                    Algebra: PowerAlgebraKind.AdditiveGroup,
+                    StateSlots: [new PowerStateSlot("amt", SsaType.Int, C(1), ExposedAsAmount: true)]))),
 
             // 64. SecondWind
             MakeSkill("SecondWind", "重振精神", "Second Wind", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
@@ -479,17 +545,17 @@ public static class IroncladCatalog
             MakeSkill("Stoke", "添柴", "Stoke", 1, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
                 new FilterZoneOp(ZoneId.Hand, "any", bag),
                 new ExhaustCardsOp(bag, exh),
-                new ForEachOp(exh, SsaRegion.WithParams([item],
-                    new SamplePoolOp("ironclad_pool", C(1), "any", gen),
-                    new MoveCardsOp(gen, ZoneId.Hand))))),
+                new CountBagOp(exh, cnt),
+                new SamplePoolOp("current_character_pool", V(cnt), "any", gen),
+                new MoveCardsOp(gen, ZoneId.Hand))),
 
             // 70. Stomp
             MakeStrike("Stomp", "踩踏", "Stomp", 3, CardRarity.Uncommon, TargetMode.Other,
                 _ => SsaRegion.FromOps(new DealDamageOp(AllEnemies, C(12), C(1), DamageProps.Powered)),
                 passives: SsaRegion.FromOps(
-                    new OnEventOp("attack_played", EventLifetime.WhileInZone, SsaRegion.WithParams([evCard],
-                        new ModifyCardOp(SelfCard, CardModKind.CostDelta, C(-1), CardModLifetime.ThisTurn)),
-                        RequiredSelfZone: ZoneId.Hand))),
+                    GuardCardEvent("card_played", EventLifetime.Combat, "attack", [
+                        new ModifyCardOp(SelfCard, CardModKind.CostDelta, C(-1), CardModLifetime.ThisTurn)
+                    ]))),
 
             // 71. StoneArmor
             MakePower("StoneArmor", "岩石铠甲", "Stone Armor", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
@@ -560,7 +626,10 @@ public static class IroncladCatalog
             // 84. Vicious
             MakePower("Vicious", "凶恶", "Vicious", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
                 new OnEventOp("vulnerable_applied", EventLifetime.Combat, SsaRegion.FromOps(
-                    new DrawCardsOp(C(1)))))),
+                    new ReadStateOp("amt", slotAmt),
+                    new DrawCardsOp(V(slotAmt))),
+                    Algebra: PowerAlgebraKind.AdditiveGroup,
+                    StateSlots: [new PowerStateSlot("amt", SsaType.Int, C(1), ExposedAsAmount: true)]))),
 
             // 85. Whirlwind
             MakeStrike("Whirlwind", "旋风斩", "Whirlwind", -1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(

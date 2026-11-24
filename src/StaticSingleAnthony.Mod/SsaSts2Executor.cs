@@ -56,10 +56,14 @@ internal static class SsaSts2Executor
     public static int EvalStaticInt(IntExpr expr, Dictionary<string, object?> values) => expr switch
     {
         IntExpr.Const c => c.Value,
-        IntExpr.XParam x => Convert.ToInt32(values.GetValueOrDefault($"%x_{x.ResourceId}", 0)) + x.Offset,
+        IntExpr.XParam x => Convert.ToInt32(values.GetValueOrDefault($"%x_{x.ResourceId}", 0)),
         IntExpr.Var v when values.TryGetValue(v.Value.Name, out var raw) && raw is not null => Convert.ToInt32(raw),
         _ => 0
     };
+
+    private static bool HasCustomTag(CardModel card, CardTag tag, string keyword) =>
+        card.Tags.Contains(tag)
+        || (card is SsaCardModel sc && sc.CurrentSsaCard.Shell.CustomKeywords.Any(k => string.Equals(k, keyword, StringComparison.OrdinalIgnoreCase)));
 
     public static bool MatchesPredicate(CardModel card, string predicateId) => predicateId switch
     {
@@ -71,6 +75,13 @@ internal static class SsaSts2Executor
         "strike" => card.Tags.Contains(CardTag.Strike)
             || card.Title.Contains("Strike", StringComparison.OrdinalIgnoreCase)
             || card.Title.Contains("打击", StringComparison.Ordinal),
+        "shiv" => HasCustomTag(card, CardTag.Shiv, "shiv"),
+        "minion" => HasCustomTag(card, CardTag.Minion, "minion"),
+        "wah" => HasCustomTag(card, CardTag.Wah, "wah"),
+        "cho" => HasCustomTag(card, CardTag.Cho, "cho"),
+        "ki" => HasCustomTag(card, CardTag.Ki, "ki"),
+        "shoot" => HasCustomTag(card, CardTag.Shoot, "shoot") || card is TheShot,
+        "status" => card.Type == StsCardType.Status || card is Sadness,
         _ => true
     };
 
@@ -146,13 +157,9 @@ internal static class SsaSts2Executor
         foreach (var op in ssaCard.Passives.Operations.OfType<OnEventOp>())
         {
             if (!string.Equals(op.EventId, eventId, StringComparison.Ordinal)) continue;
+            if (op.ExcludeArmingPlay && eventId == "card_played" && eventCard == cardModel) continue;
             if (op.RequiredSelfZone is { } reqZone && cardModel.Pile?.Type != ToStsPileType(reqZone))
                 continue;
-            if (!string.IsNullOrEmpty(op.CardPredicateId))
-            {
-                if (eventCard is null || !MatchesPredicate(eventCard, op.CardPredicateId))
-                    continue;
-            }
 
             var captured = CreateBaseFrameValues(owner, cardModel, eventActor);
             await ExecuteTriggeredBodyAsync(cardModel, ssaCard, op.Body, captured, choiceContext, eventCard, eventActor);
@@ -166,7 +173,8 @@ internal static class SsaSts2Executor
         Dictionary<string, object?> capturedValues,
         PlayerChoiceContext choiceContext,
         CardModel? eventCard = null,
-        Creature? eventActor = null)
+        Creature? eventActor = null,
+        SsaEventPower? selfPower = null)
     {
         if (_triggerDepth >= MaximumTriggerDepth) return;
 
@@ -194,7 +202,8 @@ internal static class SsaSts2Executor
                 values, choiceContext, cardPlay: null,
                 suppressPreludeEnergySpend: false,
                 isAutoPlay: false,
-                isReplay: false);
+                isReplay: false,
+                selfPower: selfPower);
         }
         finally
         {
@@ -253,6 +262,11 @@ internal static class SsaSts2Executor
                     values[fz.Result.Name] = GetPileCards(owner, fz.Zone)
                         .Where(c => MatchesPredicate(c, fz.PredicateId))
                         .ToList();
+                    break;
+
+                case CheckCardOp chk:
+                    values[chk.Result.Name] = values.GetValueOrDefault(chk.Card.Name) is CardModel cm
+                        && MatchesPredicate(cm, chk.PredicateId);
                     break;
                 case CountBagOp cb:
                     values[cb.Result.Name] = AsCardList(values.GetValueOrDefault(cb.Bag.Name)).Count;
@@ -366,7 +380,8 @@ internal static class SsaSts2Executor
         CardPlay? cardPlay,
         bool suppressPreludeEnergySpend,
         bool isAutoPlay,
-        bool isReplay)
+        bool isReplay,
+        SsaEventPower? selfPower = null)
     {
         object? yielded = null;
 
@@ -494,6 +509,11 @@ internal static class SsaSts2Executor
                         .ToList();
                     break;
 
+                case CheckCardOp chk:
+                    values[chk.Result.Name] = values.GetValueOrDefault(chk.Card.Name) is CardModel cm
+                        && MatchesPredicate(cm, chk.PredicateId);
+                    break;
+
                 case SelectCardsOp sc:
                     values[sc.Result.Name] = await SelectCardsAsync(owner, sourceCard, sc, values, choiceContext);
                     break;
@@ -528,7 +548,7 @@ internal static class SsaSts2Executor
                 case SamplePoolOp sp:
                 {
                     var cnt = Math.Max(0, EvalStaticInt(sp.Count, values));
-                    var poolCards = ResolvePoolCandidates(sp.PoolId)
+                    var poolCards = ResolvePoolCandidates(owner, sp.PoolId)
                         .Where(c => MatchesPredicate(c, sp.PredicateId))
                         .ToList();
                     var generated = cnt == 0 || poolCards.Count == 0
@@ -666,7 +686,7 @@ internal static class SsaSts2Executor
                     break;
 
                 case GainResourceOp gr:
-                    await GainResourceDirectAsync(choiceContext, owner, gr.ResourceId, EvalStaticInt(gr.Amount, values));
+                    await GainResourceDirectAsync(choiceContext, owner, gr.ResourceId, EvalStaticInt(gr.Amount, values), sourceCard);
                     break;
 
                 case SpendResourceOp sr:
@@ -727,7 +747,7 @@ internal static class SsaSts2Executor
                     var lowered = sn.LowerToSsa(cs, (p, t) => new SsaValue($"%__rt_{_dynVarCounter++}_{p}", t), SsaRunManager.Registry);
                     yielded = await ExecuteRegionAsync(
                         owner, combatState, sourceCard, sourceSsaCard, new SsaRegion([], lowered),
-                        values, choiceContext, cardPlay, suppressPreludeEnergySpend, isAutoPlay, isReplay);
+                        values, choiceContext, cardPlay, suppressPreludeEnergySpend, isAutoPlay, isReplay, selfPower);
                     break;
                 }
 
@@ -740,7 +760,7 @@ internal static class SsaSts2Executor
                         var subValues = new Dictionary<string, object?>(values, StringComparer.Ordinal);
                         var res = await ExecuteRegionAsync(
                             owner, combatState, sourceCard, sourceSsaCard, branch,
-                            subValues, choiceContext, cardPlay, suppressPreludeEnergySpend, isAutoPlay, isReplay);
+                            subValues, choiceContext, cardPlay, suppressPreludeEnergySpend, isAutoPlay, isReplay, selfPower);
                         if (ifOp.Result is not null)
                             values[ifOp.Result.Name] = res;
                     }
@@ -755,7 +775,7 @@ internal static class SsaSts2Executor
                         var subValues = new Dictionary<string, object?>(values, StringComparer.Ordinal);
                         await ExecuteRegionAsync(
                             owner, combatState, sourceCard, sourceSsaCard, rep.Body,
-                            subValues, choiceContext, cardPlay, suppressPreludeEnergySpend, isAutoPlay, isReplay);
+                            subValues, choiceContext, cardPlay, suppressPreludeEnergySpend, isAutoPlay, isReplay, selfPower);
                     }
                     break;
                 }
@@ -772,17 +792,49 @@ internal static class SsaSts2Executor
                         };
                         await ExecuteRegionAsync(
                             owner, combatState, sourceCard, sourceSsaCard, fe.Body,
-                            subValues, choiceContext, cardPlay, suppressPreludeEnergySpend, isAutoPlay, isReplay);
+                            subValues, choiceContext, cardPlay, suppressPreludeEnergySpend, isAutoPlay, isReplay, selfPower);
                     }
                     break;
                 }
 
+                case ReadStateOp rs:
+                    values[rs.Result.Name] = selfPower is not null && selfPower.InstanceState.TryGetValue(rs.SlotName, out var slotVal)
+                        ? slotVal
+                        : 0;
+                    break;
+
+                case WriteStateOp ws:
+                    if (selfPower is not null)
+                    {
+                        selfPower.InstanceState[ws.SlotName] = EvalStaticInt(ws.Value, values);
+                        selfPower.SyncExposedAmount();
+                    }
+                    break;
+
+                case RemoveSelfPowerOp:
+                    if (selfPower is not null)
+                        await PowerCmd.Remove(selfPower);
+                    break;
+
                 case OnEventOp ev:
                 {
+                    if (ev.Algebra == PowerAlgebraKind.AdditiveGroup)
+                    {
+                        var existing = owner.Creature.Powers.OfType<SsaEventPower>().FirstOrDefault(p =>
+                            p.SourceCard?.Shell.Id == sourceSsaCard.Shell.Id
+                            && p.ListenerOp?.EventId == ev.EventId
+                            && p.RemoveAtTurnEnd == (ev.Lifetime == EventLifetime.ThisTurn));
+                        if (existing is not null)
+                        {
+                            existing.MergeAdditiveState(ev, values);
+                            break;
+                        }
+                    }
+
                     var evPower = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
                     var playHash = cardPlay is null ? -1 : sourceCard.GetHashCode();
-                    evPower.ConfigureEvent(sourceCard, sourceSsaCard, ev, values, playHash);
-                    await PowerCmd.Apply(choiceContext, evPower, owner.Creature, 1m, owner.Creature, sourceCard);
+                    var initialAmount = evPower.ConfigureEvent(sourceCard, sourceSsaCard, ev, values, playHash);
+                    await PowerCmd.Apply(choiceContext, evPower, owner.Creature, initialAmount, owner.Creature, sourceCard);
                     break;
                 }
 
@@ -954,9 +1006,24 @@ internal static class SsaSts2Executor
     {
         "shiv" => ModelDb.Card<Shiv>(),
         "soul" => ModelDb.Card<Soul>(),
-        "wound" => ModelDb.Card<Wound>(),
+        "sweeping_gaze" => ModelDb.Card<SweepingGaze>(),
         "giant_rock" => ModelDb.Card<GiantRock>(),
-        _ => ModelDb.Card<Shiv>()
+        "fuel" => ModelDb.Card<Fuel>(),
+        "luminesce" => ModelDb.Card<Luminesce>(),
+        "sovereign_blade" => ModelDb.Card<SovereignBlade>(),
+        "minion_strike" => ModelDb.Card<MinionStrike>(),
+        "minion_dive_bomb" => ModelDb.Card<MinionDiveBomb>(),
+        "minion_sacrifice" => ModelDb.Card<MinionSacrifice>(),
+        "joy" => ModelDb.Card<Joy>(),
+        "the_shot" => ModelDb.Card<TheShot>(),
+        "sadness" => ModelDb.Card<Sadness>(),
+        "wound" => ModelDb.Card<Wound>(),
+        "burn" => ModelDb.Card<Burn>(),
+        "dazed" => ModelDb.Card<Dazed>(),
+        "void" => ModelDb.Card<MegaCrit.Sts2.Core.Models.Cards.Void>(),
+        "slimed" => ModelDb.Card<Slimed>(),
+        "debris" => ModelDb.Card<Debris>(),
+        _ => ModelDb.Card<GiantRock>()
     };
 
     private static async Task ExecuteModifyPowerAsync(
@@ -978,10 +1045,10 @@ internal static class SsaSts2Executor
                     await PowerCmd.Apply<StrengthPower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
                 case "strength_this_turn":
-                    await PowerCmd.Apply<FlexPotionPower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    await PowerCmd.Apply<SetupStrikePower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
                 case "strength_loss_this_turn":
-                    await PowerCmd.Apply<StrengthPower>(choiceContext, target, -amt, owner.Creature, sourceCard);
+                    await PowerCmd.Apply<ManglePower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
                 case "dexterity":
                     await PowerCmd.Apply<DexterityPower>(choiceContext, target, amt, owner.Creature, sourceCard);
@@ -991,6 +1058,12 @@ internal static class SsaSts2Executor
                     break;
                 case "intangible":
                     await PowerCmd.Apply<IntangiblePower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    break;
+                case "focus":
+                    await PowerCmd.Apply<FocusPower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    break;
+                case "doom":
+                    await PowerCmd.Apply<DoomPower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
                 case "poison":
                     await PowerCmd.Apply<PoisonPower>(choiceContext, target, amt, owner.Creature, sourceCard);
@@ -1005,7 +1078,12 @@ internal static class SsaSts2Executor
         }
     }
 
-    private static async Task GainResourceDirectAsync(PlayerChoiceContext choiceContext, Player owner, string resourceId, int amount)
+    private static async Task GainResourceDirectAsync(
+        PlayerChoiceContext choiceContext,
+        Player owner,
+        string resourceId,
+        int amount,
+        CardModel? sourceCard = null)
     {
         if (amount <= 0) return;
         switch (resourceId)
@@ -1013,6 +1091,11 @@ internal static class SsaSts2Executor
             case "energy": await PlayerCmd.GainEnergy(amount, owner); break;
             case "star": await PlayerCmd.GainStars(amount, owner); break;
             case "gold": await PlayerCmd.GainGold(amount, owner); break;
+            case "forge": await ForgeCmd.Forge(amount, owner, sourceCard); break;
+            case "arrow_slot":
+                for (var k = 0; k < amount; k++)
+                    ArrowCmd.GainArrowSlot(owner);
+                break;
             case "max_hp": await CreatureCmd.GainMaxHp(owner.Creature, amount); break;
             case "hp": await CreatureCmd.Heal(owner.Creature, amount); break;
         }
@@ -1167,6 +1250,7 @@ internal static class SsaSts2Executor
         "energy" => owner.PlayerCombatState?.Energy ?? 0,
         "star" => owner.PlayerCombatState?.Stars ?? 0,
         "gold" => owner.Gold,
+        "arrow_slot" => owner.PlayerCombatState?.AvailableArrowCount ?? 0,
         "hp" => owner.Creature.CurrentHp,
         "max_hp" => owner.Creature.MaxHp,
         _ => 0
@@ -1179,6 +1263,8 @@ internal static class SsaSts2Executor
         "dexterity" => actor.GetPowerAmount<DexterityPower>(),
         "plating" => actor.GetPowerAmount<PlatingPower>(),
         "intangible" => actor.GetPowerAmount<IntangiblePower>(),
+        "focus" => actor.GetPowerAmount<FocusPower>(),
+        "doom" => actor.GetPowerAmount<DoomPower>(),
         "poison" => actor.GetPowerAmount<PoisonPower>(),
         "vulnerable" => actor.GetPowerAmount<VulnerablePower>(),
         "weak" => actor.GetPowerAmount<WeakPower>(),
@@ -1192,10 +1278,18 @@ internal static class SsaSts2Executor
         {
             "cards_exhausted_this_turn" => history.Entries.OfType<CardExhaustedEntry>()
                 .Count(e => e.HappenedThisTurn(combatState) && e.Card.Owner == owner),
+            "attacks_played_this_turn" => history.CardPlaysStarted
+                .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner && e.CardPlay.Card.Type == StsCardType.Attack),
             "hp_loss_events_this_turn" => history.Entries.OfType<DamageReceivedEntry>()
                 .Count(e => e.HappenedThisTurn(combatState) && e.Receiver == owner.Creature && e.Result.UnblockedDamage > 0),
             "hp_loss_events_combat" => history.Entries.OfType<DamageReceivedEntry>()
                 .Count(e => e.Receiver == owner.Creature && e.Result.UnblockedDamage > 0),
+            "melody_wah_played_this_turn" => history.CardPlaysFinished
+                .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner && e.CardPlay.Card.Tags.Contains(CardTag.Wah)),
+            "melody_cho_played_this_turn" => history.CardPlaysFinished
+                .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner && e.CardPlay.Card.Tags.Contains(CardTag.Cho)),
+            "melody_ki_played_this_turn" => history.CardPlaysFinished
+                .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner && e.CardPlay.Card.Tags.Contains(CardTag.Ki)),
             "cards_with_strike_tag_or_name" => CardPile.GetCards(owner, PileType.Hand, PileType.Draw, PileType.Discard, PileType.Play)
                 .Count(c => MatchesPredicate(c, "strike")),
             _ => 0
@@ -1216,10 +1310,12 @@ internal static class SsaSts2Executor
         };
     }
 
-    private static IReadOnlyList<CardModel> ResolvePoolCandidates(string poolId) => poolId switch
+    private static IReadOnlyList<CardModel> ResolvePoolCandidates(Player owner, string poolId) => poolId switch
     {
-        "colorless_pool" => ModelDb.CardPool<ColorlessCardPool>().AllCards.ToList(),
-        _ => ModelDb.CardPool<SsaIroncladCardPool>().AllCards.ToList()
+        "colorless_pool" => SsaRunManager.IsAnyRunActive
+            ? ModelDb.CardPool<SsaColorlessCardPool>().AllCards.ToList()
+            : ModelDb.CardPool<ColorlessCardPool>().AllCards.ToList(),
+        _ => owner.Character.CardPool.GetUnlockedCards(owner.UnlockState, owner.RunState.CardMultiplayerConstraint).ToList()
     };
 
     private static IReadOnlyList<CardModel> GetPileCards(Player owner, ZoneId zone) =>

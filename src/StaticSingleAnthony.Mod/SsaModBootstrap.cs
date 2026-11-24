@@ -33,6 +33,8 @@ public static class SsaModBootstrap
             }
         }
 
-        Log.Info($"[StaticSingleAnthony] Initialized SSA Ironclad runtime with {SsaCardRegistry.SlotCount} slots and {applied} Harmony patches.");
+        SsaPoolPatches.InstallDynamicCharacterPatches(harmony);
+
+        Log.Info($"[StaticSingleAnthony] Initialized SSA multi-character host ({SsaCardRegistry.TotalBuiltInSlots} built-in slots, {SsaRunManager.AllHosts.Count} pools, {applied} Harmony patch classes).");
     }
 }

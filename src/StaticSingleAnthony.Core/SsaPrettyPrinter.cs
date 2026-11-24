@@ -274,11 +274,33 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                 {
                     var cnt = FmtInt(sp.Count, exprs, chinese);
                     var isPl = sp.Count is not IntExpr.Const { Value: 1 };
-                    var pZh = sp.PoolId == "colorless_pool" ? "随机无色牌" : "随机牌";
-                    var pEn = sp.PoolId == "colorless_pool"
-                        ? (isPl ? "random Colorless cards" : "random Colorless card")
-                        : (isPl ? "random cards" : "random card");
+                    var pred = registry.Predicates.GetValueOrDefault(sp.PredicateId);
+                    var adjZh = string.IsNullOrEmpty(pred?.ChineseAdjective) ? "" : pred.ChineseAdjective;
+                    var adjEn = string.IsNullOrEmpty(pred?.EnglishAdjective) ? "" : pred.EnglishAdjective + " ";
+                    var pZh = sp.PoolId switch
+                    {
+                        "colorless_pool" => $"随机无色{adjZh}牌",
+                        "current_character_pool" => $"随机{adjZh}牌",
+                        _ => $"随机{adjZh}牌"
+                    };
+                    var pEn = sp.PoolId switch
+                    {
+                        "colorless_pool" => isPl ? $"random Colorless {adjEn}cards" : $"random Colorless {adjEn}card",
+                        _ => isPl ? $"random {adjEn}cards" : $"random {adjEn}card"
+                    };
                     exprs[sp.Result.Name] = new($"{cnt}张{pZh}", $"{cnt} {pEn}", IsPlural: isPl);
+                    break;
+                }
+
+                case CheckCardOp chk:
+                {
+                    var cTxt = exprs.GetValueOrDefault(chk.Card.Name, new("该牌", "that card"));
+                    var pred = registry.Predicates.GetValueOrDefault(chk.PredicateId);
+                    var adjZh = pred?.ChineseAdjective ?? chk.PredicateId;
+                    var adjEn = pred?.EnglishAdjective ?? chk.PredicateId;
+                    exprs[chk.Result.Name] = new(
+                        $"{cTxt.Zh}是{adjZh}牌",
+                        $"{cTxt.En} is a{(string.IsNullOrEmpty(adjEn) ? "" : " " + adjEn)} card");
                     break;
                 }
 
@@ -633,16 +655,6 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                 {
                     var ed = registry.Events.GetValueOrDefault(ev.EventId);
                     var head = chinese ? (ed?.ChineseClause ?? ev.EventId) : (ed?.EnglishClause ?? ev.EventId);
-                    if (ev.NthPerTurn is { } nth)
-                    {
-                        var nStr = FmtInt(nth, exprs, chinese);
-                        head = chinese ? $"每回合中，第{nStr}次{head.TrimStart('每')}" : $"The {nStr}th time {LowerFirst(head)} each turn";
-                    }
-                    else if (ev.Every is { } every)
-                    {
-                        var eStr = FmtInt(every, exprs, chinese);
-                        head = chinese ? $"每累计{eStr}次{head.TrimStart('每')}" : $"Every {eStr} times {LowerFirst(head)}";
-                    }
                     if (ev.Lifetime == EventLifetime.ThisTurn)
                     {
                         head = chinese ? $"打出此牌后，本回合{head.TrimStart('在')}" : $"This turn, {LowerFirst(head)}";
@@ -653,16 +665,59 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         var zEn = ZoneName(rz, false);
                         head += chinese ? $"，如果此牌在你的{zZh}中" : $", if this card is in your {zEn}";
                     }
-                    if (!string.IsNullOrEmpty(ev.CardPredicateId) && registry.Predicates.TryGetValue(ev.CardPredicateId, out var cpd))
+                    var eventExprs = new Dictionary<string, ExprText>(exprs, StringComparer.Ordinal);
+                    if (ev.StateSlots is { Count: > 0 } slots)
+                    {
+                        foreach (var slot in slots)
+                        {
+                            var initTxt = slot.InitialInt is null ? "0" : FmtInt(slot.InitialInt, eventExprs, chinese);
+                            eventExprs[$"__state_{slot.Name}"] = new(initTxt, initTxt);
+                        }
+                    }
+
+                    // Natural phrasing collapse: OnEvent("card_played"/"card_drawn") { CheckCard(%ev_card, pred); If(%chk) { ... } }
+                    var bodyRegion = ev.Body;
+                    if (ev.Body.Operations is [CheckCardOp chk, IfOp { Else: null } guardIf]
+                        && guardIf.Condition.Name == chk.Result.Name
+                        && registry.Predicates.TryGetValue(chk.PredicateId, out var cpd))
                     {
                         head = chinese
-                            ? $"{head.Replace("一张牌", $"一张{cpd.ChineseAdjective}牌", StringComparison.Ordinal)}"
-                            : $"{head.Replace("a card", $"a {cpd.EnglishAdjective} card", StringComparison.Ordinal)}";
+                            ? head.Replace("一张牌", $"一张{cpd.ChineseAdjective}牌", StringComparison.Ordinal)
+                            : head.Replace("a card", $"a {cpd.EnglishAdjective} card", StringComparison.Ordinal);
+                        bodyRegion = guardIf.Then;
                     }
-                    var body = JoinClauses(RenderRegion(ev.Body, exprs, chinese), chinese);
+
+                    var body = JoinClauses(RenderRegion(bodyRegion, eventExprs, chinese), chinese);
                     sentences.Add(chinese ? $"{head}，{body}" : $"{head}, {LowerFirst(body)}");
                     break;
                 }
+
+                case ReadStateOp rs:
+                {
+                    var val = exprs.GetValueOrDefault($"__state_{rs.SlotName}", new(rs.SlotName, rs.SlotName));
+                    exprs[rs.Result.Name] = val;
+                    break;
+                }
+
+                case WriteStateOp ws:
+                {
+                    var cur = exprs.GetValueOrDefault($"__state_{ws.SlotName}", new(ws.SlotName, ws.SlotName));
+                    if (ws.Value is IntExpr.Var wv && FindOpByResult(region, wv.Value.Name) is AddIntOp ai)
+                    {
+                        var dStr = FmtInt(ai.Right, exprs, chinese);
+                        sentences.Add(chinese ? $"使该数值+{dStr}（当前为{cur.Zh}）。" : $"Increase it by {dStr} (starts at {cur.En}).");
+                    }
+                    else
+                    {
+                        var valStr = FmtInt(ws.Value, exprs, chinese);
+                        sentences.Add(chinese ? $"将计数{ws.SlotName}设为{valStr}。" : $"Set {ws.SlotName} to {valStr}.");
+                    }
+                    break;
+                }
+
+                case RemoveSelfPowerOp:
+                    sentences.Add(chinese ? "触发后移除此效果。" : "Remove this effect after triggering.");
+                    break;
 
                 case RequireGateOp rg:
                 {
@@ -726,7 +781,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
     private static string FmtInt(IntExpr expr, IReadOnlyDictionary<string, ExprText> exprs, bool chinese) => expr switch
     {
         IntExpr.Const c => c.Value.ToString(CultureInfo.InvariantCulture),
-        IntExpr.XParam x => x.Offset == 0 ? "X" : $"X+{x.Offset}",
+        IntExpr.XParam => "X",
         IntExpr.Var v => exprs.TryGetValue(v.Value.Name, out var t) ? (chinese ? t.Zh : t.En) : v.Value.Name,
         _ => "?"
     };

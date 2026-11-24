@@ -35,7 +35,23 @@ public sealed class MockActor(string name, int hp, int maxHp)
     public int MaxHp { get; set; } = maxHp;
     public int Block { get; set; }
     public Dictionary<string, int> Powers { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, Dictionary<string, object?>> PowerExtraState { get; } = new(StringComparer.Ordinal);
     public bool IsAlive => Hp > 0;
+
+    public void SetPowerExtra(string powerId, string key, object? value)
+    {
+        if (!PowerExtraState.TryGetValue(powerId, out var dict))
+        {
+            dict = new Dictionary<string, object?>(StringComparer.Ordinal);
+            PowerExtraState[powerId] = dict;
+        }
+        dict[key] = value;
+    }
+
+    public object? GetPowerExtra(string powerId, string key) =>
+        PowerExtraState.TryGetValue(powerId, out var dict) && dict.TryGetValue(key, out var value)
+            ? value
+            : null;
 }
 
 public sealed class MockPlayer
@@ -45,7 +61,9 @@ public sealed class MockPlayer
     {
         ["energy"] = 3,
         ["star"] = 0,
-        ["gold"] = 100
+        ["gold"] = 100,
+        ["arrow_slot"] = 1,
+        ["forge"] = 0
     };
     public List<string> Orbs { get; } = [];
     public List<MockCardInstance> Hand { get; } = [];
@@ -114,11 +132,9 @@ public sealed class ArmedEventListener(
     MockCardInstance sourceCard,
     int armedByPlayId,
     bool excludeArmingPlay,
-    int every = 1,
-    int? nthPerTurn = null,
     ZoneId? requiredSelfZone = null,
-    int? maxTriggers = null,
-    string? cardPredicateId = null)
+    PowerAlgebraKind algebra = PowerAlgebraKind.InstancedStateful,
+    string groupKey = "")
 {
     public string EventId { get; } = eventId;
     public EventLifetime Lifetime { get; } = lifetime;
@@ -127,13 +143,10 @@ public sealed class ArmedEventListener(
     public MockCardInstance SourceCard { get; } = sourceCard;
     public int ArmedByPlayId { get; } = armedByPlayId;
     public bool ExcludeArmingPlay { get; } = excludeArmingPlay;
-    public int Every { get; } = Math.Max(1, every);
-    public int? NthPerTurn { get; } = nthPerTurn;
     public ZoneId? RequiredSelfZone { get; } = requiredSelfZone;
-    public int? MaxTriggers { get; } = maxTriggers;
-    public string? CardPredicateId { get; } = cardPredicateId;
-    public int TriggerCounter { get; set; }
-    public int TurnCounter { get; set; }
+    public PowerAlgebraKind Algebra { get; } = algebra;
+    public string GroupKey { get; } = groupKey;
+    public Dictionary<string, int> InstanceState { get; } = new(StringComparer.Ordinal);
 }
 
 /// <summary>
@@ -157,8 +170,12 @@ public sealed class MockCombatState
     public int TurnNumber { get; private set; } = 1;
     public int NextPlayId { get; internal set; } = 1;
     public int CardsExhaustedThisTurn { get; internal set; }
+    public int AttacksPlayedThisTurn { get; internal set; }
     public int HpLossEventsThisTurn { get; internal set; }
     public int HpLossEventsCombat { get; internal set; }
+    public int MelodyWahPlayedThisTurn { get; internal set; }
+    public int MelodyChoPlayedThisTurn { get; internal set; }
+    public int MelodyKiPlayedThisTurn { get; internal set; }
     public bool FirstCardBlockUsedThisTurn { get; internal set; }
     public Random CombatRng { get; } = new(42);
 
@@ -168,8 +185,12 @@ public sealed class MockCombatState
     public int GetCounter(string counterId) => counterId switch
     {
         "cards_exhausted_this_turn" => CardsExhaustedThisTurn,
+        "attacks_played_this_turn" => AttacksPlayedThisTurn,
         "hp_loss_events_this_turn" => HpLossEventsThisTurn,
         "hp_loss_events_combat" => HpLossEventsCombat,
+        "melody_wah_played_this_turn" => MelodyWahPlayedThisTurn,
+        "melody_cho_played_this_turn" => MelodyChoPlayedThisTurn,
+        "melody_ki_played_this_turn" => MelodyKiPlayedThisTurn,
         "cards_with_strike_tag_or_name" => AllDeckZones().Count(IsStrikeCard),
         _ => 0
     };
@@ -179,6 +200,10 @@ public sealed class MockCombatState
         || c.CurrentCardDefinition.Shell.EnglishTitle.Contains("Strike", StringComparison.OrdinalIgnoreCase)
         || c.CurrentCardDefinition.Shell.ChineseTitle.Contains("打击", StringComparison.Ordinal);
 
+    private static bool HasKeywordTag(MockCardInstance c, string tag) =>
+        c.CurrentCardDefinition.Shell.Id.Contains(tag, StringComparison.OrdinalIgnoreCase)
+        || c.CurrentCardDefinition.Shell.CustomKeywords.Any(k => string.Equals(k, tag, StringComparison.OrdinalIgnoreCase));
+
     public MockCombatState()
     {
         PredicateEvaluators["any"] = _ => true;
@@ -187,10 +212,16 @@ public sealed class MockCombatState
         PredicateEvaluators["power"] = c => c.CurrentCardDefinition.Shell.Type == CardType.Power;
         PredicateEvaluators["non_attack"] = c => c.CurrentCardDefinition.Shell.Type != CardType.Attack;
         PredicateEvaluators["strike"] = IsStrikeCard;
+        PredicateEvaluators["shiv"] = c => HasKeywordTag(c, "shiv");
+        PredicateEvaluators["minion"] = c => HasKeywordTag(c, "minion");
+        PredicateEvaluators["wah"] = c => HasKeywordTag(c, "wah");
+        PredicateEvaluators["cho"] = c => HasKeywordTag(c, "cho");
+        PredicateEvaluators["ki"] = c => HasKeywordTag(c, "ki");
+        PredicateEvaluators["shoot"] = c => HasKeywordTag(c, "shoot") || string.Equals(c.CurrentCardDefinition.Shell.Id, "tok_the_shot", StringComparison.Ordinal);
+        PredicateEvaluators["status"] = c =>
+            c.CurrentCardDefinition.Shell.Id is "tok_wound" or "tok_burn" or "tok_dazed" or "tok_void" or "tok_slimed" or "tok_debris" or "tok_sadness";
 
         EventDetectors["card_played"] = _ => true;
-        EventDetectors["attack_played"] = c => c.CurrentCardDefinition.Shell.Type == CardType.Attack;
-        EventDetectors["skill_played"] = c => c.CurrentCardDefinition.Shell.Type == CardType.Skill;
     }
 
     public void MoveCard(MockCardInstance card, ZoneId destination)

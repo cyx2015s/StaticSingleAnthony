@@ -128,6 +128,26 @@ public enum PrePlayCostKind
 }
 
 /// <summary>
+/// Algebraic stacking semantics of a Power / OnEventOp listener:
+/// AdditiveGroup merges multiple applications on (Z, +) (e.g. Strength, Poison, Doom, Focus);
+/// InstancedStateful keeps each application isolated with its own mutable StateSlots (e.g. RollingBoulder, TheBomb, Panache).
+/// </summary>
+public enum PowerAlgebraKind
+{
+    AdditiveGroup,
+    InstancedStateful
+}
+
+/// <summary>
+/// Typed mutable state variable declared on a Power / OnEventOp instance (readable via ReadStateOp, writable via WriteStateOp).
+/// </summary>
+public sealed record PowerStateSlot(
+    string Name,
+    SsaType Type,
+    IntExpr? InitialInt = null,
+    bool ExposedAsAmount = false);
+
+/// <summary>
 /// General-purpose, mod-extensible pre-play secondary cost commitment (e.g. optional Kicker, Ninjutsu N, Ninjutsu X).
 /// Resolves during play-commit before OnPlay effects run, binding Bool/Int SSA values into the play frame.
 /// </summary>
@@ -154,7 +174,7 @@ public sealed record SsaValue(string Name, SsaType Type);
 public abstract record IntExpr
 {
     public sealed record Const(int Value, bool Upgradable = true) : IntExpr;
-    public sealed record XParam(string ResourceId, int Offset = 0, bool Upgradable = true) : IntExpr;
+    public sealed record XParam(string ResourceId) : IntExpr;
     public sealed record Var(SsaValue Value) : IntExpr;
 }
 

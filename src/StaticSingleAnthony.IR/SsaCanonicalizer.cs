@@ -30,6 +30,14 @@ public static class SsaCanonicalizer
         return sb.ToString();
     }
 
+    public static string RegionSignature(SsaRegion region)
+    {
+        var sb = new StringBuilder();
+        var nextId = 0;
+        _ = WriteRegion(region, new Dictionary<string, string>(StringComparer.Ordinal), ref nextId, sb);
+        return sb.ToString();
+    }
+
     private static Dictionary<string, string> WriteRegion(
         SsaRegion region,
         Dictionary<string, string> rename,
@@ -64,7 +72,7 @@ public static class SsaCanonicalizer
         string Int(IntExpr e) => e switch
         {
             IntExpr.Const c => c.Value.ToString(CultureInfo.InvariantCulture),
-            IntExpr.XParam x => $"X({x.ResourceId})+{x.Offset}",
+            IntExpr.XParam x => $"X({x.ResourceId})",
             IntExpr.Var v => Val(v.Value),
             _ => "?"
         };
@@ -101,6 +109,7 @@ public static class SsaCanonicalizer
             case HasOrbOp h: sb.Append(Tgt(h.Player)).Append(',').Append(h.OrbId); break;
             case CompareIntOp c: sb.Append(Int(c.Left)).Append(',').Append(c.Op).Append(',').Append(Int(c.Right)); break;
             case FilterZoneOp f: sb.Append(f.Zone).Append(',').Append(f.PredicateId); break;
+            case CheckCardOp chk: sb.Append(Val(chk.Card)).Append(',').Append(chk.PredicateId); break;
             case SelectCardsOp s: sb.Append(s.Zone).Append(',').Append(s.Mode).Append(',').Append(Int(s.Count)).Append(',').Append(s.PredicateId); break;
             case SampleZoneOp sz: sb.Append(sz.Zone).Append(',').Append(Int(sz.Count)).Append(',').Append(sz.PredicateId); break;
             case PeekZoneOp pz: sb.Append(pz.Zone).Append(',').Append(pz.Edge).Append(',').Append(Int(pz.Count)); break;
@@ -133,7 +142,20 @@ public static class SsaCanonicalizer
             case IfOp ifOp: sb.Append(Val(ifOp.Condition)); break;
             case RepeatOp rep: sb.Append(Int(rep.Times)); break;
             case ForEachOp fe: sb.Append(Val(fe.Items)); break;
-            case OnEventOp ev: sb.Append(ev.EventId).Append(',').Append(ev.Lifetime).Append(',').Append(ev.RequiredSelfZone).Append(',').Append(ev.CardPredicateId ?? "-").Append(',').Append(ev.MaxTriggers?.ToString(CultureInfo.InvariantCulture) ?? "-"); break;
+            case ReadStateOp rs: sb.Append(rs.SlotName); break;
+            case WriteStateOp ws: sb.Append(ws.SlotName).Append(',').Append(Int(ws.Value)); break;
+            case RemoveSelfPowerOp: break;
+            case OnEventOp ev:
+                sb.Append(ev.EventId).Append(',').Append(ev.Lifetime).Append(',').Append(ev.Algebra).Append(',')
+                  .Append(ev.RequiredSelfZone);
+                if (ev.StateSlots is { Count: > 0 } slots)
+                {
+                    sb.Append(",states=[");
+                    foreach (var s in slots)
+                        sb.Append(s.Name).Append(':').Append(s.Type).Append('=').Append(s.InitialInt is null ? "-" : Int(s.InitialInt)).Append(',');
+                    sb.Append(']');
+                }
+                break;
             case CallSnippetOp cs:
                 sb.Append(cs.Namespace).Append(':').Append(cs.Opcode);
                 foreach (var kv in cs.IntArgs.OrderBy(k => k.Key, StringComparer.Ordinal))

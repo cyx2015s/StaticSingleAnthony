@@ -134,15 +134,22 @@ var envAll = new TargetExpr.AllEnemies(pAll);
     Console.WriteLine($"[Hailstorm] {printer.RenderChinese(hailstorm)}");
 
     var evCard = new SsaValue("%ev_card", SsaType.CardRef);
+    var isAtk = new SsaValue("%is_atk", SsaType.Bool);
+    var atkCnt = new SsaValue("%atk_cnt", SsaType.Int);
+    var is3rd = new SsaValue("%is_3rd", SsaType.Bool);
     var copyBag = new SsaValue("%copy", SsaType.CardBag);
     var juggling = new SsaCard(
         new CardShell("Ironclad/Juggling", "杂耍", "Juggling", 1, CardType.Power, TargetMode.Other, CardRarity.Uncommon, [], []),
         envPower,
-        SsaRegion.FromOps(new OnEventOp("attack_played", EventLifetime.Combat,
+        SsaRegion.FromOps(new OnEventOp("card_played", EventLifetime.Combat,
             SsaRegion.WithParams([evCard],
-                new CloneCardOp(evCard, new IntExpr.Const(1), copyBag),
-                new MoveCardsOp(copyBag, ZoneId.Hand)),
-            NthPerTurn: new IntExpr.Const(3))));
+                new CheckCardOp(evCard, "attack", isAtk),
+                new IfOp(isAtk, SsaRegion.FromOps(
+                    new QueryCounterOp("attacks_played_this_turn", atkCnt),
+                    new CompareIntOp(new IntExpr.Var(atkCnt), CompareOp.Equal, new IntExpr.Const(3, false), is3rd),
+                    new IfOp(is3rd, SsaRegion.FromOps(
+                        new CloneCardOp(evCard, new IntExpr.Const(1), copyBag),
+                        new MoveCardsOp(copyBag, ZoneId.Hand)))))))));
     AssertValid(juggling, "Juggling");
     Console.WriteLine($"[Juggling] {printer.RenderChinese(juggling)}");
 
@@ -199,8 +206,6 @@ Console.WriteLine("\n=== 3. Third-Party Mod Integration (LexNinja / 东尼蕾忍
     registry.RegisterToken(new("menggu_banana", "内蒙古区的大香蕉", "Inner Mongolian Banana", "Inner Mongolian Bananas", BaseValue: 1300, UpgradedValue: 1950));
     registry.RegisterPredicate(new("blade_school", "刀系忍术", "Bladejutsu", 0.30));
     registry.RegisterPredicate(new("hand_school", "手系忍术", "Handjutsu", 0.25));
-    registry.RegisterEvent(new("blade_played", "每当你打出一张刀系忍术时", "Whenever you play a Bladejutsu",
-        [new("%ev_card", SsaType.CardRef)], ExpectedTriggersPerCombat: 3.5, ExpectedTriggersThisTurn: 1.2));
     registry.RegisterEvent(new("ninjutsu_played", "每当你打出一张忍术牌时", "Whenever you play a Ninjutsu card",
         [new("%ev_card", SsaType.CardRef)], ExpectedTriggersPerCombat: 4.5, ExpectedTriggersThisTurn: 1.5));
     registry.RegisterCustomKeyword(new("lexninja:science", "科学忍具", "Science Tool", MinEnergyCost: 3, EfficiencyAdjustment: 150.0));
@@ -281,8 +286,9 @@ Console.WriteLine("\n=== 4. Full 60-Card Pool Generation (PCFG Prior + Budget Re
     Assert(report.Entries.Count == 60, $"Pool should generate 60 cards, got {report.Entries.Count}.");
     Assert(report.UniqueSignaturesCount == 60, $"All 60 pool cards must be structurally unique, got {report.UniqueSignaturesCount}.");
     Assert(report.InBudgetCount >= 45, $"Expected high budget compliance (>=45/60), got {report.InBudgetCount}/60.");
-    Assert(report.TokenProducerCounts.ContainsKey("lan_blade") || report.TokenProducerCounts.ContainsKey("menggu_banana") || report.TokenProducerCounts.ContainsKey("shiv"),
-        "Token slots should be sampled naturally across built-in and LexNinja tokens.");
+    Assert(report.TokenProducerCounts.Count >= 2
+        && report.TokenProducerCounts.Keys.All(k => registry.Tokens.ContainsKey(k)),
+        "Token slots should be sampled naturally across registered built-in and LexNinja tokens.");
     Console.WriteLine($"Pool 60/60 generated | InBudget: {report.InBudgetCount}/60 | Unique: {report.UniqueSignaturesCount}");
     Console.WriteLine("Patterns: " + string.Join(", ", report.PatternCounts.Select(kv => $"{kv.Key}={kv.Value}")));
     Console.WriteLine("Tokens: " + string.Join(", ", report.TokenProducerCounts.Select(kv => $"{kv.Key}={kv.Value}")));
@@ -350,20 +356,39 @@ Console.WriteLine("\n=== 5. MockCombatState Runtime Execution (Closures, Ninjuts
         interp.FireTurnEnd(combat);
         Assert(enemy.Hp == 34, $"With Frost orb, Hailstorm should deal 6, HP={enemy.Hp}.");
 
-        // Juggling: 3rd attack cloned to Hand
+        // Juggling: 3rd attack cloned to Hand (via unified card_played + CheckCardOp + IfOp)
         var evCard = new SsaValue("%ev_card", SsaType.CardRef);
+        var isAtk = new SsaValue("%is_atk", SsaType.Bool);
+        var atkCnt = new SsaValue("%atk_cnt", SsaType.Int);
+        var is3rd = new SsaValue("%is_3rd", SsaType.Bool);
         var copyBag = new SsaValue("%copy", SsaType.CardBag);
         var juggling = new SsaCard(
             new CardShell("Ironclad/Juggling", "杂耍", "Juggling", 1, CardType.Power, TargetMode.Other, CardRarity.Uncommon, [], []),
             envP,
-            SsaRegion.FromOps(new OnEventOp("attack_played", EventLifetime.Combat,
+            SsaRegion.FromOps(new OnEventOp("card_played", EventLifetime.Combat,
                 SsaRegion.WithParams([evCard],
-                    new CloneCardOp(evCard, new IntExpr.Const(1), copyBag),
-                    new MoveCardsOp(copyBag, ZoneId.Hand)),
-                NthPerTurn: new IntExpr.Const(3))));
+                    new CheckCardOp(evCard, "attack", isAtk),
+                    new IfOp(isAtk, SsaRegion.FromOps(
+                        new QueryCounterOp("attacks_played_this_turn", atkCnt),
+                        new CompareIntOp(new IntExpr.Var(atkCnt), CompareOp.Equal, new IntExpr.Const(3, false), is3rd),
+                        new IfOp(is3rd, SsaRegion.FromOps(
+                            new CloneCardOp(evCard, new IntExpr.Const(1), copyBag),
+                            new MoveCardsOp(copyBag, ZoneId.Hand)))))))));
         var jugInst = new MockCardInstance(juggling);
         combat.Player.Hand.Add(jugInst);
         interp.PlayCard(combat, jugInst);
+
+        // Playing Skills must NOT count as Attacks for Juggling
+        var nopSkill = new SsaCard(
+            new CardShell("Test/NopSkill", "技能", "Skill", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+            envP, SsaRegion.FromOps(new GainBlockOp(envPlayer, new IntExpr.Const(1), DamageProps.Powered)));
+        for (var sIdx = 0; sIdx < 2; sIdx++)
+        {
+            var sk = new MockCardInstance(nopSkill);
+            combat.Player.Hand.Add(sk);
+            interp.PlayCard(combat, sk);
+        }
+        Assert(combat.Player.Hand.Count == 0, "Skills played must not advance Juggling's 3-Attack counter.");
 
         var envA = SsaCard.DefaultEnvironment(TargetMode.SingleEnemy);
         var strikeDef = new SsaCard(
@@ -584,13 +609,17 @@ Console.WriteLine("\n=== 6. Prelude ABI, Ordered Body Snippets & 9 New Ironclad 
         combat.Player.Resources["energy"] = 3;
         var stompEnv = SsaCard.DefaultEnvironment(TargetMode.Other);
         var stompSelf = stompEnv.First(v => v.Name == "%self");
+        var stompEv = new SsaValue("%stomp_ev", SsaType.CardRef);
+        var stompChk = new SsaValue("%stomp_atk", SsaType.Bool);
         var stomp = new SsaCard(
             new CardShell("Ironclad/Stomp", "踩踏", "Stomp", 3, CardType.Attack, TargetMode.Other, CardRarity.Uncommon, [], []),
             stompEnv,
             SsaRegion.FromOps(
                 new DealDamageOp(envAll, new IntExpr.Const(12), new IntExpr.Const(1), DamageProps.Powered),
-                new OnEventOp("attack_played", EventLifetime.Combat, SsaRegion.FromOps(
-                    new ModifyCardOp(stompSelf, CardModKind.CostDelta, new IntExpr.Const(-1), CardModLifetime.Combat)))));
+                new OnEventOp("card_played", EventLifetime.Combat, SsaRegion.WithParams([stompEv],
+                    new CheckCardOp(stompEv, "attack", stompChk),
+                    new IfOp(stompChk, SsaRegion.FromOps(
+                        new ModifyCardOp(stompSelf, CardModKind.CostDelta, new IntExpr.Const(-1), CardModLifetime.Combat)))))));
         AssertValid(stomp, "Stomp");
         var stompInst = new MockCardInstance(stomp);
         combat.Player.Hand.Add(stompInst);
@@ -827,20 +856,40 @@ Console.WriteLine("\n=== 6. Prelude ABI, Ordered Body Snippets & 9 New Ironclad 
 
         var otpEnv = SsaCard.DefaultEnvironment(TargetMode.Other);
         var otpEv = new SsaValue("%ev_atk", SsaType.CardRef);
+        var otpChk = new SsaValue("%otp_atk", SsaType.Bool);
+        var otpRem = new SsaValue("%otp_rem", SsaType.Int);
+        var otpNext = new SsaValue("%otp_next", SsaType.Int);
+        var otpDone = new SsaValue("%otp_done", SsaType.Bool);
         var oneTwoPunch = new SsaCard(
             new CardShell("Ironclad/OneTwoPunch", "连环拳", "One-Two Punch", 0, CardType.Skill, TargetMode.Other, CardRarity.Rare, [], []),
             otpEnv,
             SsaRegion.FromOps(
-                new OnEventOp("attack_played", EventLifetime.ThisTurn,
-                    SsaRegion.WithParams([otpEv], new ReplayCardOp(otpEv, new IntExpr.Const(1))),
-                    MaxTriggers: 1)));
+                new OnEventOp("card_played", EventLifetime.ThisTurn,
+                    SsaRegion.WithParams([otpEv],
+                        new CheckCardOp(otpEv, "attack", otpChk),
+                        new IfOp(otpChk, SsaRegion.FromOps(
+                            new ReadStateOp("rem", otpRem),
+                            new AddIntOp(new IntExpr.Var(otpRem), new IntExpr.Const(-1, false), otpNext),
+                            new CompareIntOp(new IntExpr.Var(otpNext), CompareOp.LessOrEqual, new IntExpr.Const(0, false), otpDone),
+                            new IfOp(otpDone,
+                                Then: SsaRegion.FromOps(new RemoveSelfPowerOp()),
+                                Else: SsaRegion.FromOps(new WriteStateOp("rem", new IntExpr.Var(otpNext)))),
+                            new ReplayCardOp(otpEv, new IntExpr.Const(1))))),
+                    Algebra: PowerAlgebraKind.AdditiveGroup,
+                    StateSlots: [new PowerStateSlot("rem", SsaType.Int, new IntExpr.Const(1), ExposedAsAmount: true)])));
         AssertValid(oneTwoPunch, "OneTwoPunch");
         interp.PlayCard(combat, new MockCardInstance(oneTwoPunch));
+        // Playing a Skill must NOT consume One-Two Punch!
+        interp.PlayCard(combat, new MockCardInstance(new SsaCard(
+            new CardShell("Test/GuardSkill", "防御试", "Guard Skill", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+            otpEnv, SsaRegion.FromOps(new GainBlockOp(envPlayer, new IntExpr.Const(2), DamageProps.Powered)))));
         var atk2 = new MockCardInstance(sampleAtk); // 10 base * 1.5 = 15 dmg
         combat.Player.Hand.Add(atk2);
         combat.Player.Resources["energy"] = 3;
         interp.PlayCard(combat, atk2); // Normal play (15) + OneTwoPunch Replay (15) = 30 dmg -> 86 - 30 = 56!
         Assert(dummy.Hp == 56, $"OneTwoPunch replay expected HP 56, got {dummy.Hp}.");
+        Assert(!combat.Listeners.Any(l => l.SourceCard.CurrentCardDefinition.Shell.Id == "Ironclad/OneTwoPunch"),
+            "OneTwoPunch should remove itself after replaying 1 Attack.");
     }
 }
 
@@ -1022,6 +1071,42 @@ Console.WriteLine("\n=== 7. Full 85-Card Ironclad Catalog + Watcher/Silent/Void 
         interp.PlayCard(combat, new MockCardInstance(map["Feed"]), enemy);
         Assert(!enemy.IsAlive && combat.Player.Actor.MaxHp == maxBefore + 3,
             $"Feed fatal should grant +3 MaxHP (before={maxBefore}, after={combat.Player.Actor.MaxHp}).");
+
+        // Verify Stoke uses current_character_pool + UpgradeCards before MoveCards on Stoke+!
+        var stokeCard = map["Stoke"];
+        var stokeUpg = upgrader.GenerateCandidates(stokeCard).FirstOrDefault(u => u.RewriteKind == "UpgradeSampledCards");
+        Assert(stokeUpg is not null, "Stoke should offer UpgradeSampledCards (insert UpgradeCards after SamplePool before MoveCards).");
+        if (stokeUpg is not null)
+        {
+            var stCombat = new MockCombatState();
+            stCombat.Player.Hand.Add(new MockCardInstance(map["StrikeIronclad"]));
+            stCombat.Player.Hand.Add(new MockCardInstance(map["DefendIronclad"]));
+            stCombat.Player.Resources["energy"] = 3;
+            interp.PlayCard(stCombat, new MockCardInstance(stokeUpg.UpgradedCard));
+            Assert(stCombat.Player.Exhaust.Count == 2 && stCombat.Player.Hand.Count == 2 && stCombat.Player.Hand.All(c => c.Upgraded),
+                $"Stoke+ should exhaust 2 cards and add 2 upgraded generated cards to Hand (hand={stCombat.Player.Hand.Count}, upg={stCombat.Player.Hand.Count(c => c.Upgraded)}).");
+        }
+
+        // Verify Cascade+ upgrades X -> X+1 via AddIntOp (unified addition, no XParam.Offset)
+        var cascadeCard = map["Cascade"];
+        var cascadeUpg = upgrader.GenerateCandidates(cascadeCard).FirstOrDefault(u => u.RewriteKind == "BoostPeekXAdd");
+        Assert(cascadeUpg is not null && cascadeUpg.UpgradedCard.Body.Operations.OfType<AddIntOp>().Any(),
+            "Cascade+ should upgrade X to X+1 explicitly via AddIntOp.");
+
+        // Verify PrimalForce+ upgrades transformed Giant Rocks via TransformCards -> UpgradeCards
+        var primalCard = map["PrimalForce"];
+        var primalUpg = upgrader.GenerateCandidates(primalCard).FirstOrDefault(u => u.RewriteKind == "UpgradeTransformedCards");
+        Assert(primalUpg is not null, "PrimalForce+ should offer UpgradeTransformedCards.");
+
+        // Verify Inferno deals Unpowered damage (unaffected by Strength)
+        var infCombat = new MockCombatState();
+        var infEnemy = new MockActor("Sentry", 40, 40);
+        infCombat.Enemies.Add(infEnemy);
+        infCombat.Player.Actor.Powers["strength"] = 5;
+        infCombat.Player.Resources["energy"] = 5;
+        interp.PlayCard(infCombat, new MockCardInstance(map["Inferno"]));
+        interp.FireTurnStart(infCombat);
+        Assert(infEnemy.Hp == 34, $"Inferno damage must be Unpowered (6, ignoring +5 Strength): expected HP 34, got {infEnemy.Hp}.");
     }
 
     // 7.3 Ironclad-calibrated 60-card synthesized pool driven directly by IroncladCatalog ASTs!
@@ -1040,6 +1125,399 @@ Console.WriteLine("\n=== 7. Full 85-Card Ironclad Catalog + Watcher/Silent/Void 
             $"Ironclad-prior pool quality gate failed: count={icReport.Entries.Count}, uniq={icReport.UniqueSignaturesCount}, budget={icReport.InBudgetCount}.");
         Console.WriteLine($"Ironclad-Driven Pool 60/60 | InBudget: {icReport.InBudgetCount}/60 | Patterns: {string.Join(", ", icReport.PatternCounts.Select(kv => $"{kv.Key}={kv.Value}"))}");
     }
+}
+
+Console.WriteLine("\n=== 8. Exact Singleplayer 6-Character + Colorless Rarity Distributions & Sampling ===");
+{
+    var charReg = SsaExtensionRegistry.CreateWithBuiltIns();
+    var charCost = new SsaCostModel(charReg);
+    var expectedCounts = new Dictionary<string, int>(StringComparer.Ordinal)
+    {
+        ["ironclad"] = 82,
+        ["silent"] = 82,
+        ["defect"] = 82,
+        ["necrobinder"] = 81,
+        ["regent"] = 82,
+        ["fool"] = 81,
+        ["colorless"] = 54
+    };
+
+    Assert(CharacterPoolProfile.AllPlayableCharacters.Count == 6 && CharacterPoolProfile.AllBuiltIns.Count == 7,
+        "Expected 6 playable characters plus colorless pool (7 built-in pools).");
+
+    // 8.1 Verify exact vanilla singleplayer non-Basic rarity x type totals for all 6 characters + Colorless
+    foreach (var profile in CharacterPoolProfile.AllBuiltIns)
+    {
+        var expectedCount = expectedCounts[profile.CharacterId];
+        Assert(profile.TotalCards == expectedCount, $"{profile.CharacterId} profile total expected {expectedCount}, got {profile.TotalCards}.");
+        var plan = profile.BuildShellPlan(20261124);
+        Assert(plan.Count == expectedCount, $"{profile.CharacterId} shell plan count expected {expectedCount}, got {plan.Count}.");
+        Assert(!plan.Any(x => x.Rarity == CardRarity.Common && x.Type == CardType.Power),
+            $"{profile.CharacterId} must have zero Power cards at Common rarity.");
+    }
+
+    static IEnumerable<SsaOp> CollectAllOps(SsaRegion region)
+    {
+        foreach (var op in region.Operations)
+        {
+            yield return op;
+            foreach (var (_, child) in op.ChildRegions())
+            {
+                foreach (var inner in CollectAllOps(child))
+                    yield return inner;
+            }
+        }
+    }
+
+    foreach (var profile in CharacterPoolProfile.AllBuiltIns)
+    {
+        var synth = new SsaSynthesizer(charReg, charCost, seed: 20261124, characterId: profile.CharacterId);
+        var refs = profile.CharacterId == "ironclad" ? IroncladCatalog.BuildAll() : null;
+        var report = synth.GenerateCharacterPool(profile, refs, balanced: true);
+        Assert(report.Entries.Count == profile.TotalCards && report.UniqueSignaturesCount == profile.TotalCards,
+            $"{profile.CharacterId} failed {profile.TotalCards}-card pool generation: count={report.Entries.Count}, unique={report.UniqueSignaturesCount}.");
+        Assert(report.InBudgetCount >= Math.Max(1, (int)(profile.TotalCards * 0.85)),
+            $"{profile.CharacterId} budget pass rate too low: {report.InBudgetCount}/{profile.TotalCards}.");
+
+        var allOps = report.Entries.SelectMany(e => CollectAllOps(e.BaseCard.Body).Concat(CollectAllOps(e.BaseCard.Passives))).ToList();
+        var tokens = allOps.OfType<InstantiateTokenOp>().Select(t => t.TokenId)
+            .Concat(allOps.OfType<TransformCardsOp>().Select(t => t.TokenId))
+            .ToList();
+        var powers = allOps.OfType<ModifyPowerOp>().Select(p => p.PowerId).ToList();
+        var resources = allOps.OfType<GainResourceOp>().Select(r => r.ResourceId)
+            .Concat(allOps.OfType<QueryResourceOp>().Select(r => r.ResourceId))
+            .ToList();
+        var orbs = allOps.OfType<ChannelOrbOp>().Select(o => o.OrbId).ToList();
+        var statefulPowers = allOps.OfType<OnEventOp>().Where(ev => ev.Algebra == PowerAlgebraKind.InstancedStateful && ev.StateSlots is { Count: > 0 }).ToList();
+
+        switch (profile.CharacterId)
+        {
+            case "ironclad":
+                Assert(tokens.Contains("giant_rock") && tokens.All(t => t is "giant_rock"),
+                    $"Ironclad tokens must stay scoped to giant_rock, got [{string.Join(',', tokens.Distinct())}].");
+                Assert(!powers.Contains("poison") && !powers.Contains("focus") && !powers.Contains("doom") && !resources.Contains("star") && !resources.Contains("arrow_slot") && orbs.Count == 0,
+                    "Ironclad leaked another character's exclusive mechanics.");
+                break;
+            case "silent":
+                Assert(tokens.Contains("shiv") && tokens.All(t => t is "shiv"),
+                    $"Silent tokens must stay scoped to shiv, got [{string.Join(',', tokens.Distinct())}].");
+                Assert(powers.Contains("poison") && !resources.Contains("star") && !resources.Contains("arrow_slot") && orbs.Count == 0,
+                    "Silent missing poison or leaked Regent/Fool/Defect mechanics.");
+                break;
+            case "defect":
+                Assert(orbs.Count > 0, "Defect must generate Orb channeling cards.");
+                Assert(tokens.Any(t => t is "fuel" or "burn" or "dazed" or "void" or "slimed" or "wound")
+                    && tokens.All(t => t is "fuel" or "burn" or "dazed" or "void" or "slimed" or "wound"),
+                    $"Defect derived cards must stay in Fuel/Status system, got [{string.Join(',', tokens.Distinct())}].");
+                Assert(powers.Contains("focus"), "Defect must generate Focus power cards.");
+                Assert(!powers.Contains("poison") && !powers.Contains("doom") && !resources.Contains("star") && !resources.Contains("arrow_slot"),
+                    "Defect leaked Silent/Necrobinder/Regent/Fool mechanics.");
+                break;
+            case "necrobinder":
+                Assert(tokens.Contains("sweeping_gaze") && tokens.Contains("soul")
+                    && tokens.All(t => t is "sweeping_gaze" or "soul"),
+                    $"Necrobinder tokens must be sweeping_gaze/soul, got [{string.Join(',', tokens.Distinct())}].");
+                Assert(powers.Contains("doom"), "Necrobinder must generate Doom power cards.");
+                Assert(!powers.Contains("poison") && !powers.Contains("focus") && !resources.Contains("star") && !resources.Contains("arrow_slot") && orbs.Count == 0,
+                    "Necrobinder leaked Silent/Defect/Regent/Fool mechanics.");
+                break;
+            case "regent":
+                Assert(tokens.Any(t => t is "minion_strike" or "minion_dive_bomb" or "minion_sacrifice"),
+                    "Regent must generate Minion system cards.");
+                Assert(tokens.All(t => t is "minion_strike" or "minion_dive_bomb" or "minion_sacrifice" or "sovereign_blade" or "luminesce" or "debris"),
+                    $"Regent derived cards must stay in Minion/Blade/Luminesce/Debris, got [{string.Join(',', tokens.Distinct())}].");
+                Assert(resources.Contains("star") && resources.Contains("forge") && !powers.Contains("poison") && !resources.Contains("arrow_slot") && orbs.Count == 0,
+                    "Regent missing Star/Forge resource or leaked Silent/Fool/Defect mechanics.");
+                break;
+            case "fool":
+                Assert(tokens.All(t => t is "joy" or "the_shot" or "sadness"),
+                    $"Fool derived cards must stay in Joy/TheShot/Sadness, got [{string.Join(',', tokens.Distinct())}].");
+                Assert(tokens.Contains("joy") && resources.Contains("arrow_slot"),
+                    $"Fool missing Joy token or ArrowSlot resource (tokens=[{string.Join(',', tokens.Distinct())}], res=[{string.Join(',', resources.Distinct())}]).");
+                Assert(!powers.Contains("poison") && !powers.Contains("focus") && !powers.Contains("doom") && !resources.Contains("star") && orbs.Count == 0,
+                    "Fool leaked another character's exclusive mechanics.");
+                break;
+            case "colorless":
+                Assert(statefulPowers.Count > 0, "Colorless pool must synthesize InstancedStateful growing/counter Powers.");
+                Assert(!powers.Contains("poison") && !powers.Contains("doom") && !resources.Contains("star") && !resources.Contains("arrow_slot") && orbs.Count == 0,
+                    "Colorless leaked character-exclusive resources/orbs.");
+                break;
+        }
+
+        var skillEntries = report.Entries.Where(e => e.BaseCard.Shell.Type == CardType.Skill).ToList();
+        var skillEventCount = skillEntries.Count(e => e.Pattern == SsaPatternKind.EventTrigger);
+        var skillDirectCount = skillEntries.Count(e => e.Pattern == SsaPatternKind.Direct);
+        Assert(skillEventCount <= Math.Max(3, (int)Math.Ceiling(skillEntries.Count * 0.22)),
+            $"{profile.CharacterId} Skills have too many EventTriggers: {skillEventCount}/{skillEntries.Count}.");
+        Assert(skillDirectCount >= (int)(skillEntries.Count * 0.55),
+            $"{profile.CharacterId} Skills must be mostly Direct: {skillDirectCount}/{skillEntries.Count}.");
+
+        Console.WriteLine($"[{profile.CharacterId,-11}] {report.Entries.Count}/{profile.TotalCards} | InBudget: {report.InBudgetCount}/{profile.TotalCards} | Skill(Direct={skillDirectCount},Evt={skillEventCount})/{skillEntries.Count} | Derived: {string.Join(", ", report.TokenProducerCounts.Select(kv => $"{kv.Key}={kv.Value}"))} | StatefulPwr={statefulPowers.Count} | Orbs={orbs.Count}");
+
+        // Sample 3 representative cards per pool (an Attack/Common, a signature mechanic/Skill, and a Rare/Power)
+        var samples = new List<SynthesizedPoolEntry>();
+        var firstAtk = report.Entries.FirstOrDefault(e => e.BaseCard.Shell.Type == CardType.Attack);
+        var mechSkill = report.Entries.FirstOrDefault(e =>
+            e != firstAtk && e.BaseCard.Shell.Type == CardType.Skill
+            && CollectAllOps(e.BaseCard.Body).Any(o => o is InstantiateTokenOp or ChannelOrbOp or GainResourceOp or SamplePoolOp or ModifyPowerOp))
+            ?? report.Entries.FirstOrDefault(e => e != firstAtk && e.BaseCard.Shell.Type == CardType.Skill);
+        var rareOrPower = report.Entries.FirstOrDefault(e =>
+            e != firstAtk && e != mechSkill && e.BaseCard.Shell.Type == CardType.Power
+            && CollectAllOps(e.BaseCard.Body).OfType<OnEventOp>().Any(ev => ev.StateSlots is { Count: > 0 }))
+            ?? report.Entries.FirstOrDefault(e => e != firstAtk && e != mechSkill && e.BaseCard.Shell.Rarity == CardRarity.Rare);
+
+        foreach (var s in new[] { firstAtk, mechSkill, rareOrPower })
+        {
+            if (s is not null) samples.Add(s);
+        }
+        foreach (var sample in samples)
+        {
+            var sh = sample.BaseCard.Shell;
+            var costTxt = SsaPrelude.GetDisplayEnergyCost(sample.BaseCard);
+            var descCn = printer.RenderChinese(sample.BaseCard).Replace("\n", " / ");
+            Console.WriteLine($"    sample ({sh.Rarity} {sh.Type}, Cost={costTxt}, Val={sample.BaseEvaluation.EffectValue:F0}): {descCn}");
+        }
+    }
+
+    // 8.2 Third-party mod derived-card classification + character-scoping parity check
+    var modReg = SsaExtensionRegistry.CreateWithBuiltIns();
+    modReg.RegisterToken(new("ninja_minion", "影分身", "Shadow Clone", "Shadow Clones",
+        BaseValue: 680, UpgradedValue: 880, IsAttack: true, CanTargetEnemy: true,
+        AllowInRandomTokenSlot: true, Category: DerivedCardCategory.Minion, AllowedCharacters: ["lex_ninja"]));
+    modReg.RegisterToken(new("ninja_burn_scroll", "火遁反噬", "Scorched Scroll", "Scorched Scrolls",
+        BaseValue: -320, UpgradedValue: -320, CanBeEnchanted: false,
+        AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Status, AllowedCharacters: ["lex_ninja"]));
+
+    var modCost = new SsaCostModel(modReg);
+    var icLeakCheck = new SsaSynthesizer(modReg, modCost, seed: 777, characterId: "ironclad")
+        .GenerateCharacterPool(CharacterPoolProfile.Ironclad, balanced: true);
+    Assert(icLeakCheck.Entries.All(e => !CollectAllOps(e.BaseCard.Body).OfType<InstantiateTokenOp>().Any(t => t.TokenId == "ninja_minion")),
+        "LexNinja-scoped minion leaked into Ironclad pool!");
+
+    var ninjaAllowed = modReg.GetAllowedTokens("lex_ninja", DerivedCardCategory.Minion).Select(t => t.Id).ToArray();
+    var ninjaStatuses = modReg.GetAllowedTokens("lex_ninja", DerivedCardCategory.Status).Select(t => t.Id).ToArray();
+    Assert(ninjaAllowed.SequenceEqual(["ninja_minion"]) && ninjaStatuses.SequenceEqual(["ninja_burn_scroll"]),
+        "Third-party mod must classify and filter Minion & Status tokens cleanly via TokenDescriptor.");
+
+    var ninjaFreq = new CharacterFrequencyConfig
+    {
+        SkillPatternWeights = new Dictionary<SsaPatternKind, double>
+        {
+            [SsaPatternKind.Direct] = 84.0,
+            [SsaPatternKind.ResourceIfElse] = 10.0,
+            [SsaPatternKind.EventTrigger] = 3.0,
+            [SsaPatternKind.ExhaustForEach] = 2.0,
+            [SsaPatternKind.RepeatOrRatio] = 1.0
+        },
+        TokenWeights = new Dictionary<string, double>(StringComparer.Ordinal) { ["ninja_minion"] = 6.0 }
+    };
+    var ninjaPool = new SsaSynthesizer(modReg, modCost, seed: 777, characterId: "lex_ninja")
+        .GenerateCharacterPool(CharacterPoolProfile.Silent with { CharacterId = "lex_ninja", Frequency = ninjaFreq }, balanced: true);
+    Assert(ninjaPool.TokenProducerCounts.ContainsKey("ninja_minion") && !ninjaPool.TokenProducerCounts.ContainsKey("shiv"),
+        "LexNinja character-scoped pool must produce ninja_minion without leaking Silent's shiv.");
+    var ninjaSkillEvents = ninjaPool.Entries.Count(e => e.BaseCard.Shell.Type == CardType.Skill && e.Pattern == SsaPatternKind.EventTrigger);
+    Assert(ninjaSkillEvents <= 4, $"LexNinja custom frequency config should cap Skill EventTriggers cleanly, got {ninjaSkillEvents}.");
+
+    var zeroMinionFreq = ninjaFreq with
+    {
+        TokenWeights = new Dictionary<string, double>(StringComparer.Ordinal) { ["ninja_minion"] = 0.0 }
+    };
+    var noMinionPool = new SsaSynthesizer(modReg, modCost, seed: 777, characterId: "lex_ninja")
+        .GenerateCharacterPool(CharacterPoolProfile.Silent with { CharacterId = "lex_ninja", Frequency = zeroMinionFreq }, balanced: true);
+    Assert(!noMinionPool.TokenProducerCounts.ContainsKey("ninja_minion"),
+        "Setting TokenWeights[ninja_minion]=0 must suppress ninja_minion synthesis cleanly.");
+}
+
+Console.WriteLine("\n=== 9. Algebraic Group Powers vs Instanced Stateful Powers & Power Extra Variables ===");
+{
+    var pReg = SsaExtensionRegistry.CreateWithBuiltIns();
+    var pCost = new SsaCostModel(pReg);
+    var pInterp = new SsaInterpreter(pReg);
+    var pPrint = new SsaPrettyPrinter(pReg);
+    var pUpg = new SsaUpgradeRewriter(pReg, pCost);
+
+    // 9.1 Registry algebra classification & PowerExtraState support on all Powers
+    Assert(pReg.Powers["strength"].Algebra == PowerAlgebraKind.AdditiveGroup
+        && pReg.Powers["focus"].Algebra == PowerAlgebraKind.AdditiveGroup
+        && pReg.Powers["doom"].Algebra == PowerAlgebraKind.AdditiveGroup,
+        "Group-summable powers (Strength, Focus, Doom) must use PowerAlgebraKind.AdditiveGroup.");
+
+    var extraActor = new MockActor("Player", 80, 80);
+    extraActor.Powers["strength"] = 4;
+    extraActor.SetPowerExtra("strength", "source_tag", "DemonForm");
+    extraActor.SetPowerExtra("strength", "max_gained_turn", 12);
+    extraActor.SetPowerExtra("doom", "bound_turn", 3);
+    Assert((string?)extraActor.GetPowerExtra("strength", "source_tag") == "DemonForm"
+        && (int?)extraActor.GetPowerExtra("strength", "max_gained_turn") == 12
+        && (int?)extraActor.GetPowerExtra("doom", "bound_turn") == 3,
+        "All Powers (including stackable AdditiveGroup powers) must support storing and reading extra variables.");
+
+    var pEnv = SsaCard.DefaultEnvironment(TargetMode.Other);
+    var pAllEnv = new TargetExpr.AllEnemies(pEnv.First(v => v.Name == "%all_enemies"));
+    var pSelfEnv = new TargetExpr.PlayerSelf();
+
+    // 9.2 Rolling Boulder (InstancedStateful, non-stackable self-mutating counter across turns)
+    var curDmg = new SsaValue("%rb_amt", SsaType.Int);
+    var nextDmg = new SsaValue("%rb_next", SsaType.Int);
+    var rollingBoulder = new SsaCard(
+        new CardShell("test_rolling_boulder", "滚石测试", "Test Rolling Boulder", 3, CardType.Power, TargetMode.Other, CardRarity.Rare, [], []),
+        pEnv,
+        SsaRegion.FromOps(
+            new OnEventOp(
+                "turn_start",
+                EventLifetime.Combat,
+                new SsaRegion([], [
+                    new ReadStateOp("amt", curDmg),
+                    new DealDamageOp(pAllEnv, new IntExpr.Var(curDmg), new IntExpr.Const(1), DamageProps.Unpowered),
+                    new AddIntOp(new IntExpr.Var(curDmg), new IntExpr.Const(5), nextDmg),
+                    new WriteStateOp("amt", new IntExpr.Var(nextDmg))
+                ]),
+                Algebra: PowerAlgebraKind.InstancedStateful,
+                StateSlots: [new PowerStateSlot("amt", SsaType.Int, new IntExpr.Const(5), ExposedAsAmount: true)])));
+
+    AssertValid(rollingBoulder, "Rolling Boulder stateful SSA IR");
+    Assert(pCost.Evaluate(rollingBoulder).EffectValue > 1200, "Growing Rolling Boulder should receive positive multi-turn growth value.");
+    var rbUpgrades = pUpg.GenerateCandidates(rollingBoulder);
+    Assert(rbUpgrades.Any(u => u.RewriteKind == "BoostPowerState"),
+        "Upgrade rewriter must offer BoostPowerState for upgradable PowerStateSlot.");
+    Console.WriteLine($"    RollingBoulder CN: {pPrint.RenderChinese(rollingBoulder).Replace("\n", " / ")}");
+
+    var st1 = new MockCombatState { Enemies = { new MockActor("JawWorm", 100, 100) } };
+    st1.Player.Resources["energy"] = 10;
+    var rb1 = new MockCardInstance(rollingBoulder, ZoneId.Hand);
+    var rb2 = new MockCardInstance(rollingBoulder, ZoneId.Hand);
+    st1.Player.Hand.Add(rb1);
+    st1.Player.Hand.Add(rb2);
+    pInterp.PlayCard(st1, rb1);
+    pInterp.PlayCard(st1, rb2);
+
+    Assert(st1.Listeners.Count == 2,
+        $"InstancedStateful Rolling Boulder played twice must remain 2 independent listeners, got {st1.Listeners.Count}.");
+    pInterp.FireTurnStart(st1);
+    Assert(st1.Enemies[0].Hp == 90, $"Turn 2: 2 copies x 5 dmg = 10 dmg (HP expected 90, got {st1.Enemies[0].Hp}).");
+    pInterp.FireTurnStart(st1);
+    Assert(st1.Enemies[0].Hp == 70, $"Turn 3: 2 copies x 10 dmg = 20 dmg (HP expected 70, got {st1.Enemies[0].Hp}).");
+
+    // 9.3 The Bomb (InstancedStateful countdown + RemoveSelfPowerOp self-removal)
+    var bombT = new SsaValue("%b_t", SsaType.Int);
+    var bombRem = new SsaValue("%b_rem", SsaType.Int);
+    var bombDone = new SsaValue("%b_done", SsaType.Bool);
+    var theBomb = new SsaCard(
+        new CardShell("test_the_bomb", "炸弹测试", "Test The Bomb", 2, CardType.Skill, TargetMode.Other, CardRarity.Rare, [], []),
+        pEnv,
+        SsaRegion.FromOps(
+            new OnEventOp(
+                "turn_end",
+                EventLifetime.Combat,
+                new SsaRegion([], [
+                    new ReadStateOp("ticks", bombT),
+                    new AddIntOp(new IntExpr.Var(bombT), new IntExpr.Const(-1), bombRem),
+                    new WriteStateOp("ticks", new IntExpr.Var(bombRem)),
+                    new CompareIntOp(new IntExpr.Var(bombRem), CompareOp.LessOrEqual, new IntExpr.Const(0), bombDone),
+                    new IfOp(bombDone, new SsaRegion([], [
+                        new DealDamageOp(pAllEnv, new IntExpr.Const(40), new IntExpr.Const(1), DamageProps.Unpowered),
+                        new RemoveSelfPowerOp()
+                    ]))
+                ]),
+                Algebra: PowerAlgebraKind.InstancedStateful,
+                StateSlots: [new PowerStateSlot("ticks", SsaType.Int, new IntExpr.Const(3), ExposedAsAmount: true)])));
+
+    AssertValid(theBomb, "The Bomb countdown SSA IR");
+    var st2 = new MockCombatState { Enemies = { new MockActor("Louse", 100, 100) } };
+    var bombInst = new MockCardInstance(theBomb, ZoneId.Hand);
+    st2.Player.Hand.Add(bombInst);
+    pInterp.PlayCard(st2, bombInst);
+    pInterp.FireTurnEnd(st2);
+    Assert(st2.Enemies[0].Hp == 100 && st2.Listeners.Count == 1, "Bomb T1 end: 0 dmg, 2 ticks left.");
+    pInterp.FireTurnEnd(st2);
+    Assert(st2.Enemies[0].Hp == 100 && st2.Listeners.Count == 1, "Bomb T2 end: 0 dmg, 1 tick left.");
+    pInterp.FireTurnEnd(st2);
+    Assert(st2.Enemies[0].Hp == 60 && st2.Listeners.Count == 0,
+        $"Bomb T3 end: expected 40 dmg (HP=60) and self-removal (Listeners=0), got HP={st2.Enemies[0].Hp}, Listeners={st2.Listeners.Count}.");
+
+    // 9.4 Panache (InstancedStateful 5-card counter resetting after detonation)
+    var pCardParam = new SsaValue("%pc", SsaType.CardRef);
+    var panCur = new SsaValue("%pan_c", SsaType.Int);
+    var panNext = new SsaValue("%pan_n", SsaType.Int);
+    var panZero = new SsaValue("%pan_z", SsaType.Bool);
+    var panache = new SsaCard(
+        new CardShell("test_panache", "神气制胜测试", "Test Panache", 0, CardType.Power, TargetMode.Other, CardRarity.Rare, [], []),
+        pEnv,
+        SsaRegion.FromOps(
+            new OnEventOp(
+                "card_played",
+                EventLifetime.Combat,
+                new SsaRegion([pCardParam], [
+                    new ReadStateOp("cards_left", panCur),
+                    new AddIntOp(new IntExpr.Var(panCur), new IntExpr.Const(-1), panNext),
+                    new CompareIntOp(new IntExpr.Var(panNext), CompareOp.LessOrEqual, new IntExpr.Const(0), panZero),
+                    new IfOp(panZero,
+                        Then: new SsaRegion([], [
+                            new DealDamageOp(pAllEnv, new IntExpr.Const(10), new IntExpr.Const(1), DamageProps.Unpowered),
+                            new WriteStateOp("cards_left", new IntExpr.Const(5))
+                        ]),
+                        Else: new SsaRegion([], [
+                            new WriteStateOp("cards_left", new IntExpr.Var(panNext))
+                        ]))
+                ]),
+                ExcludeArmingPlay: true,
+                Algebra: PowerAlgebraKind.InstancedStateful,
+                StateSlots: [new PowerStateSlot("cards_left", SsaType.Int, new IntExpr.Const(5), ExposedAsAmount: true)])));
+
+    AssertValid(panache, "Panache stateful SSA IR");
+    var zeroSkill = new SsaCard(
+        new CardShell("test_zero_skill", "零费测试牌", "Zero Skill", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        pEnv,
+        SsaRegion.FromOps(new GainBlockOp(pSelfEnv, new IntExpr.Const(1), DamageProps.Powered)));
+    var st3 = new MockCombatState { Enemies = { new MockActor("Gremlin", 50, 50) } };
+    var panInst = new MockCardInstance(panache, ZoneId.Hand);
+    st3.Player.Hand.Add(panInst);
+    pInterp.PlayCard(st3, panInst);
+    for (var playIdx = 1; playIdx <= 5; playIdx++)
+    {
+        var sk = new MockCardInstance(zeroSkill, ZoneId.Hand);
+        st3.Player.Hand.Add(sk);
+        pInterp.PlayCard(st3, sk);
+        if (playIdx < 5) Assert(st3.Enemies[0].Hp == 50, $"Panache must not fire before 5th card (play #{playIdx}).");
+    }
+    Assert(st3.Enemies[0].Hp == 40 && st3.Listeners[0].InstanceState["cards_left"] == 5,
+        $"Panache must deal 10 dmg on 5th card and reset counter to 5 (HP={st3.Enemies[0].Hp}, rem={st3.Listeners[0].InstanceState["cards_left"]}).");
+
+    // 9.5 AdditiveGroup Power stacking (two copies fold into single listener on Z+)
+    var grpAmt = new SsaValue("%grp_amt", SsaType.Int);
+    var groupPowerCard = new SsaCard(
+        new CardShell("test_group_armor", "可叠加金属化", "Stackable Plating", 1, CardType.Power, TargetMode.Other, CardRarity.Uncommon, [], []),
+        pEnv,
+        SsaRegion.FromOps(
+            new OnEventOp(
+                "turn_start",
+                EventLifetime.Combat,
+                new SsaRegion([], [
+                    new ReadStateOp("amt", grpAmt),
+                    new GainBlockOp(pSelfEnv, new IntExpr.Var(grpAmt), DamageProps.Unpowered)
+                ]),
+                Algebra: PowerAlgebraKind.AdditiveGroup,
+                StateSlots: [new PowerStateSlot("amt", SsaType.Int, new IntExpr.Const(3), ExposedAsAmount: true)])));
+
+    var st4 = new MockCombatState { Enemies = { new MockActor("Dummy", 50, 50) } };
+    st4.Player.Resources["energy"] = 5;
+    var g1 = new MockCardInstance(groupPowerCard, ZoneId.Hand);
+    var g2 = new MockCardInstance(groupPowerCard, ZoneId.Hand);
+    st4.Player.Hand.Add(g1);
+    st4.Player.Hand.Add(g2);
+    pInterp.PlayCard(st4, g1);
+    pInterp.PlayCard(st4, g2);
+    Assert(st4.Listeners.Count == 1 && st4.Listeners[0].InstanceState["amt"] == 6,
+        $"AdditiveGroup power played twice must merge on Z+ into 1 listener with amt=6 (count={st4.Listeners.Count}).");
+    pInterp.FireTurnStart(st4);
+    Assert(st4.Player.Actor.Block == 6, $"Merged AdditiveGroup power must grant 6 Block, got {st4.Player.Actor.Block}.");
+
+    // 9.6 Validator rejects undeclared state slot access
+    var badStateCard = new SsaCard(
+        new CardShell("test_bad_state", "非法状态", "Bad State", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        pEnv,
+        SsaRegion.FromOps(new ReadStateOp("undeclared", new SsaValue("%bad", SsaType.Int))));
+    Assert(!SsaValidator.Validate(badStateCard).IsValid, "Validator must reject ReadStateOp outside declared OnEventOp StateSlots.");
 }
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");

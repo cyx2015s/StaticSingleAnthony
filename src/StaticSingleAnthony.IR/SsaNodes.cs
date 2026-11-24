@@ -91,6 +91,17 @@ public sealed record FilterZoneOp(ZoneId Zone, string PredicateId, SsaValue Resu
     public override bool IsPure => true;
 }
 
+/// <summary>
+/// Evaluates a registered card predicate (e.g. "attack", "skill", "strike", "blade_school")
+/// against a single CardRef SSA value, producing a Bool usable inside IfOp.
+/// </summary>
+public sealed record CheckCardOp(SsaValue Card, string PredicateId, SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues() { yield return Card; }
+}
+
 public sealed record SelectCardsOp(
     ZoneId Zone,
     SelectionMode Mode,
@@ -428,20 +439,37 @@ public sealed record ForEachOp(
     }
 }
 
+/// <summary>
+/// Reads the current value of a named Power instance state slot into an immutable SSA register.
+/// </summary>
+public sealed record ReadStateOp(string SlotName, SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+}
+
+/// <summary>
+/// Updates a named Power instance state slot for subsequent triggers.
+/// </summary>
+public sealed record WriteStateOp(string SlotName, IntExpr Value) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Value);
+}
+
+/// <summary>
+/// Removes the currently executing instanced Power / event listener from its owner (e.g. expiring countdowns like The Bomb).
+/// </summary>
+public sealed record RemoveSelfPowerOp : SsaOp;
+
 public sealed record OnEventOp(
     string EventId,
     EventLifetime Lifetime,
     SsaRegion Body,
-    IntExpr? Every = null,
-    IntExpr? NthPerTurn = null,
     ZoneId? RequiredSelfZone = null,
     bool ExcludeArmingPlay = true,
-    int? MaxTriggers = null,
-    string? CardPredicateId = null) : SsaOp
+    PowerAlgebraKind Algebra = PowerAlgebraKind.InstancedStateful,
+    IReadOnlyList<PowerStateSlot>? StateSlots = null) : SsaOp
 {
-    public override IEnumerable<SsaValue> ReferencedValues() =>
-        (Every is null ? [] : Ref(Every)).Concat(NthPerTurn is null ? [] : Ref(NthPerTurn));
-
     public override IEnumerable<(string Name, SsaRegion Region)> ChildRegions()
     {
         yield return ("body", Body);
