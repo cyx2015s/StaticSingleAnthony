@@ -139,6 +139,21 @@ public static class SsaCanonicalizer
             case AutoPlayOp au: sb.Append(Val(au.CardOrBag)); break;
             case ReplayCardOp rc: sb.Append(Val(rc.CardOrBag)).Append(',').Append(Int(rc.ExtraTimes)); break;
             case ApplyRuleOp ar: sb.Append(ar.RuleId).Append(',').Append(ar.Amount is null ? "-" : Int(ar.Amount)); break;
+            case ModifyCardCostRuleOp mcRule:
+                sb.Append(mcRule.PredicateId).Append(',').Append(Int(mcRule.NewCost)).Append(',').Append(mcRule.Lifetime)
+                  .Append(',').Append(mcRule.MaxCount is null ? "-" : Int(mcRule.MaxCount));
+                break;
+            case DamageMultiplierRuleOp dmgRule:
+                sb.Append(dmgRule.Side).Append(',').Append(dmgRule.ActorConditionId).Append(',').Append(Int(dmgRule.PercentDelta))
+                  .Append(',').Append(dmgRule.Lifetime);
+                break;
+            case TurnActionLimitOp limRule:
+                sb.Append(limRule.Action).Append(',').Append(Int(limRule.MaxRemaining)).Append(',').Append(limRule.Lifetime);
+                break;
+            case TurnCardMultiplierOp ordRule:
+                sb.Append(ordRule.Stat).Append(',').Append(ordRule.PredicateId).Append(',').Append(Int(ordRule.PercentDelta))
+                  .Append(',').Append(Int(ordRule.MaxCardsPerTurn)).Append(',').Append(ordRule.Lifetime);
+                break;
             case IfOp ifOp: sb.Append(Val(ifOp.Condition)); break;
             case RepeatOp rep: sb.Append(Int(rep.Times)); break;
             case ForEachOp fe: sb.Append(Val(fe.Items)); break;

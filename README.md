@@ -1,13 +1,25 @@
 # StaticSingleAnthony (SSA)
 
-**StaticSingleAnthony** is a clean-slate, compiler-inspired card pool synthesizer and IR architecture for Slay the Spire 2 modding:
+**StaticSingleAnthony** 是一个面向《杀戮尖塔 2》Modding 的编译器风格强类型 Region-SSA 卡池合成与运行时执行架构：
 
-- **`StaticSingleAnthony.IR`**: MLIR-style region-scoped Typed SSA intermediate representation, strict Def-Use & lifetime validator, and alpha-renamed structural canonicalizer.
-- **`StaticSingleAnthony.Core`**: Open extension registry (Tokens, Resources, Predicates, Events, Powers, Rules, Custom Keywords/Ops), abstract-interpretation cost model, local SSA rewrite upgrader, bilingual pretty-printer with pure-expression inlining, and constrained synthesizer.
-- **`StaticSingleAnthony.Tests`**: Zero-dependency verification suite covering native STS2 card lowering, ratio/structural upgrades, static error rejection, and third-party (`LexNinja` / 东尼蕾忍) extension synthesis.
+- **`StaticSingleAnthony.IR`**：词法作用域 Region-SSA 中间表示、Def-Use 与跨回合捕获静态校验器，以及结构规范化/去重引擎。
+- **`StaticSingleAnthony.Core`**：开放式扩展注册表（资源、衍生牌、能力、充能球、牌面谓词、事件、规则、自定义关键字与宏代码段）、抽象解释估价模型、局部重写自动升级器、内联双语渲染器，以及基于 `CharacterFrequencyConfig` 闭环反馈的约束卡池合成器。
+- **`StaticSingleAnthony.Runtime`**：内置无头战斗状态机与 SSA 解释执行器。
+- **`StaticSingleAnthony.Mod`**：覆盖全部 6 个原版角色 + 无色牌的统一主体接管层，并向第三方 Mod 开放 `SsaCharacterModApi`。
+- **`StaticSingleAnthony.Tests`**：独立自动化验证套件（原生卡降级、静态负例拦截、第三方扩展与全角色稀有度/机制分布校准）。
 
-## Run
+## 支持的语句与文档说明
+
+- 完整 SSA IR 语句、控制流原语（**明确包含 `IfOp` 条件分支 `if / else` 及 `ResourceIfElse` 生成模式**）、角色频率权重及 `SsaCharacterModApi` 接入指南，请见 [SSA IR 与语句规范](file:///F:/AnthonyLexNinja/StaticSingleAnthony/docs/ssa-ir-and-ops.md)。
+- 注：原版常规角色卡池预设默认将假想的 `ResourceIfElse` 权重设为 `0.0` 以贴合《杀戮尖塔 2》原版设计；`IfOp` / `ResourceIfElse` 在 IR 与执行器层完整支持，可在第三方 Mod、自定义配置或后续高变化模式中按需启用。
+
+## 构建、测试与部署
 
 ```powershell
-dotnet run --project .\tests\StaticSingleAnthony.Tests\StaticSingleAnthony.Tests.csproj -c Release
+# 构建与全量测试
+dotnet build .\StaticSingleAnthony.slnx -c Release
+dotnet run --project .\tests\StaticSingleAnthony.Tests\StaticSingleAnthony.Tests.csproj -c Release --no-build
+
+# 部署 Mod 至游戏目录
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\deploy_mod.ps1
 ```

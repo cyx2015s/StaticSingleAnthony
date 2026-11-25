@@ -482,6 +482,18 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     var nameZh = pd?.ChineseName ?? pw.PowerId;
                     var nameEn = pd?.EnglishName ?? pw.PowerId;
                     var unitZh = pd?.ChineseUnit ?? "层";
+                    if (pw.Target is TargetExpr.PlayerSelf && pw.PowerId is "energy_next_turn" or "draw_next_turn" or "block_next_turn")
+                    {
+                        var plural = amt != "1";
+                        sentences.Add(pw.PowerId switch
+                        {
+                            "energy_next_turn" => chinese ? $"下回合获得{amt}点能量。" : $"Gain {amt} Energy next turn.",
+                            "draw_next_turn" => chinese ? $"下回合多抽{amt}张牌。" : $"Draw {amt} additional {(plural ? "cards" : "card")} next turn.",
+                            "block_next_turn" => chinese ? $"下回合获得{amt}点格挡。" : $"Next turn, gain {amt} Block.",
+                            _ => chinese ? $"获得{amt}{unitZh}{nameZh}。" : $"Gain {amt} {nameEn}."
+                        });
+                        break;
+                    }
                     if (pw.Target is TargetExpr.PlayerSelf)
                         sentences.Add(chinese ? $"获得{amt}{unitZh}{nameZh}。" : $"Gain {amt} {nameEn}.");
                     else if (pw.Target is TargetExpr.AllEnemies)
@@ -495,6 +507,18 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                 {
                     var rd = registry.Resources.GetValueOrDefault(gr.ResourceId);
                     var amt = FmtInt(gr.Amount, exprs, chinese);
+                    if (gr.ResourceId == "osty_summon")
+                    {
+                        sentences.Add(chinese ? $"召唤{amt}点奥斯提。" : $"Summon {amt} Osty.");
+                        break;
+                    }
+                    if (gr.ResourceId == "orb_slot")
+                    {
+                        sentences.Add(chinese
+                            ? $"获得{amt}个充能球栏位。"
+                            : $"Gain {amt} Orb {(amt == "1" ? "Slot" : "Slots")}.");
+                        break;
+                    }
                     sentences.Add(chinese
                         ? $"获得{amt}点{rd?.ChineseName ?? gr.ResourceId}。"
                         : $"Gain {amt} {rd?.EnglishName ?? gr.ResourceId}.");
@@ -584,6 +608,94 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         sentences.Add(string.Format(CultureInfo.InvariantCulture,
                             chinese ? rule.ChineseTemplate : rule.EnglishTemplate, amt));
                     }
+                    break;
+                }
+
+                case ModifyCardCostRuleOp mcRule:
+                {
+                    var cost = FmtInt(mcRule.NewCost, exprs, chinese);
+                    var pred = registry.Predicates.GetValueOrDefault(mcRule.PredicateId);
+                    var adjZh = string.IsNullOrEmpty(pred?.ChineseAdjective) ? "" : pred.ChineseAdjective;
+                    var adjEn = string.IsNullOrEmpty(pred?.EnglishAdjective) ? "" : pred.EnglishAdjective + " ";
+                    var scopeZh = mcRule.Lifetime == EventLifetime.ThisTurn ? "本回合" : "";
+                    var scopeEn = mcRule.Lifetime == EventLifetime.ThisTurn ? " this turn" : "";
+                    if (mcRule.MaxCount is not null)
+                    {
+                        var max = FmtInt(mcRule.MaxCount, exprs, chinese);
+                        sentences.Add(chinese
+                            ? $"{scopeZh}你打出的下{max}张{adjZh}牌耗能变为{cost}。"
+                            : $"Your next {max} {adjEn}{(max == "1" ? "card" : "cards")} cost {cost}{scopeEn}.");
+                    }
+                    else
+                    {
+                        sentences.Add(chinese
+                            ? $"{scopeZh}{adjZh}牌的耗能变为{cost}。"
+                            : $"{(string.IsNullOrEmpty(adjEn) ? "All " : adjEn)}cards cost {cost}{scopeEn}.");
+                    }
+                    break;
+                }
+
+                case DamageMultiplierRuleOp dmgRule:
+                {
+                    var scopeZh = dmgRule.Lifetime switch
+                    {
+                        EventLifetime.UntilEnemyTurnEnd => "在敌方回合结束前，",
+                        EventLifetime.ThisTurn => "在本回合中，",
+                        _ => ""
+                    };
+                    var scopeEn = dmgRule.Lifetime switch
+                    {
+                        EventLifetime.UntilEnemyTurnEnd => " until the end of the enemy turn",
+                        EventLifetime.ThisTurn => " this turn",
+                        _ => ""
+                    };
+                    var rawPct = dmgRule.PercentDelta;
+                    var isNeg = rawPct is IntExpr.Const { Value: < 0 };
+                    var pctStr = isNeg
+                        ? (-((IntExpr.Const)rawPct).Value).ToString(CultureInfo.InvariantCulture)
+                        : FmtInt(rawPct, exprs, chinese);
+                    var verbZh = isNeg ? "降低" : "增加";
+                    var verbEn = isNeg ? "less" : "more";
+                    var condPow = registry.Powers.GetValueOrDefault(dmgRule.ActorConditionId);
+                    var condZh = dmgRule.ActorConditionId == "any"
+                        ? (dmgRule.Side == DamageSide.Incoming ? "敌人" : "所有敌人")
+                        : $"拥有{condPow?.ChineseName ?? dmgRule.ActorConditionId}状态的敌人";
+                    var condEn = dmgRule.ActorConditionId == "any"
+                        ? (dmgRule.Side == DamageSide.Incoming ? "Enemies" : "ALL enemies")
+                        : $"{condPow?.EnglishName ?? dmgRule.ActorConditionId} enemies";
+                    sentences.Add(dmgRule.Side == DamageSide.Outgoing
+                        ? (chinese ? $"{scopeZh}{condZh}受到的伤害{verbZh}{pctStr}%。" : $"{condEn} take {pctStr}% {verbEn} damage{scopeEn}.")
+                        : (chinese ? $"{scopeZh}{condZh}对你造成的伤害{verbZh}{pctStr}%。" : $"{condEn} deal {pctStr}% {verbEn} damage to you{scopeEn}."));
+                    break;
+                }
+
+                case TurnActionLimitOp limRule:
+                {
+                    var max = FmtInt(limRule.MaxRemaining, exprs, chinese);
+                    var scopeZh = limRule.Lifetime == EventLifetime.ThisTurn ? "本回合" : "每回合";
+                    var scopeEn = limRule.Lifetime == EventLifetime.ThisTurn ? " this turn" : " per turn";
+                    var verbZh = limRule.Action == TurnActionKind.CardDraw ? "抽" : "打出";
+                    var verbEn = limRule.Action == TurnActionKind.CardDraw ? "draw" : "play";
+                    sentences.Add(chinese
+                        ? $"{scopeZh}还能再{verbZh}{max}张牌。"
+                        : $"You may {verbEn} at most {max} more {(max == "1" ? "card" : "cards")}{scopeEn}.");
+                    break;
+                }
+
+                case TurnCardMultiplierOp ordRule:
+                {
+                    var pct = FmtInt(ordRule.PercentDelta, exprs, chinese);
+                    var max = FmtInt(ordRule.MaxCardsPerTurn, exprs, chinese);
+                    var pred = registry.Predicates.GetValueOrDefault(ordRule.PredicateId);
+                    var adjZh = string.IsNullOrEmpty(pred?.ChineseAdjective) ? "" : pred.ChineseAdjective;
+                    var adjEn = string.IsNullOrEmpty(pred?.EnglishAdjective) ? "" : pred.EnglishAdjective + " ";
+                    var statZh = ordRule.Stat == CombatStatKind.Block ? "格挡" : "伤害";
+                    var statEn = ordRule.Stat == CombatStatKind.Block ? "Block" : "damage";
+                    var ordZh = max == "1" ? "第1张" : $"前{max}张";
+                    var ordEn = max == "1" ? "first" : $"first {max}";
+                    sentences.Add(chinese
+                        ? $"每回合打出的{ordZh}{adjZh}牌造成的{statZh}增加{pct}%。"
+                        : $"The {ordEn} {adjEn}{(max == "1" ? "card" : "cards")} you play each turn gain +{pct}% {statEn}.");
                     break;
                 }
 

@@ -164,6 +164,8 @@ public sealed class SsaExtensionRegistry
         reg.RegisterResource(new("star", "蓝星", "Star", ValuePerPoint: 240, ExpectedPoolAmount: 3.0, IsSpendableCost: true, AllowedCharacters: ["regent"]));
         reg.RegisterResource(new("forge", "锻造", "Forge", ValuePerPoint: 165, ExpectedPoolAmount: 10.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["regent"]));
         reg.RegisterResource(new("arrow_slot", "箭矢槽位", "Arrow Slot", ValuePerPoint: 650, ExpectedPoolAmount: 1.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["fool"]));
+        reg.RegisterResource(new("orb_slot", "充能球栏位", "Orb Slot", ValuePerPoint: 580, ExpectedPoolAmount: 3.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["defect"]));
+        reg.RegisterResource(new("osty_summon", "奥斯提", "Osty", ValuePerPoint: 230, ExpectedPoolAmount: 5.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["necrobinder"]));
         reg.RegisterResource(new("gold", "金币", "Gold", ValuePerPoint: 50, ExpectedPoolAmount: 150.0, AllowRandomGain: false));
         reg.RegisterResource(new("hp", "生命", "HP", ValuePerPoint: 220, ExpectedPoolAmount: 65.0, AllowRandomGain: false, AllowRandomThreshold: false));
         reg.RegisterResource(new("max_hp", "最大生命", "Max HP", ValuePerPoint: 450, ExpectedPoolAmount: 80.0, AllowRandomGain: false, AllowRandomThreshold: false));
@@ -173,6 +175,7 @@ public sealed class SsaExtensionRegistry
         reg.RegisterCounter(new("hp_loss_events_this_turn", "本回合失去生命次数", "times you lost HP this turn", ExpectedValue: 0.45, AllowedCharacters: ["ironclad"]));
         reg.RegisterCounter(new("hp_loss_events_combat", "本场战斗失去生命次数", "times you lost HP this combat", ExpectedValue: 2.2, AllowedCharacters: ["ironclad"]));
         reg.RegisterCounter(new("cards_with_strike_tag_or_name", "牌组中“打击”牌数量", "cards containing Strike", ExpectedValue: 4.5, AllowedCharacters: ["ironclad"]));
+        reg.RegisterCounter(new("cards_played_this_turn", "本回合已打出牌数", "cards played this turn", ExpectedValue: 2.5));
         reg.RegisterCounter(new("attacks_played_this_turn", "本回合已打出攻击牌数", "Attacks played this turn", ExpectedValue: 1.55));
         reg.RegisterCounter(new("melody_wah_played_this_turn", "本回合已打出“哇”牌数", "Wah cards played this turn", ExpectedValue: 0.6, AllowedCharacters: ["fool"]));
         reg.RegisterCounter(new("melody_cho_played_this_turn", "本回合已打出“乔”牌数", "Cho cards played this turn", ExpectedValue: 0.6, AllowedCharacters: ["fool"]));
@@ -208,7 +211,7 @@ public sealed class SsaExtensionRegistry
 
         // Status cards (StatusCardPool, Defect Status archetype, Regent Debris, Fool Sadness)
         reg.RegisterToken(new("wound", "伤口", "Wound", "Wounds", BaseValue: -350, UpgradedValue: -350,
-            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Status, AllowedCharacters: ["ironclad", "defect"]));
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Status, AllowedCharacters: ["ironclad"]));
         reg.RegisterToken(new("burn", "灼伤", "Burn", "Burns", BaseValue: -360, UpgradedValue: -360,
             CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Status, AllowedCharacters: ["defect", "ironclad"]));
         reg.RegisterToken(new("dazed", "晕眩", "Dazed", "Dazeds", BaseValue: -280, UpgradedValue: -280,
@@ -235,12 +238,21 @@ public sealed class SsaExtensionRegistry
         reg.RegisterPower(new("strength_this_turn", "本回合力量", "Strength this turn", ValuePerStack: 210, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("strength_gain", "获得力量", "Strength Gain", ValuePerStack: 525, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("strength_loss_this_turn", "失去力量", "Strength loss this turn", ValuePerStack: 180, IsDebuff: true, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("vigor", "活力", "Vigor", ValuePerStack: 185, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("dexterity", "敏捷", "Dexterity", ValuePerStack: 525, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("thorns", "荆棘", "Thorns", ValuePerStack: 420, ChineseUnit: "点", AllowedCharacters: ["silent", "fool", "ironclad"], Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("artifact", "人工制品", "Artifact", ValuePerStack: 520, ChineseUnit: "层", Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("focus", "集中", "Focus", ValuePerStack: 620, ChineseUnit: "点", AllowedCharacters: ["defect"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("plating", "覆甲", "Plating", ValuePerStack: 320, ChineseUnit: "层", Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("intangible", "无实体", "Intangible", ValuePerStack: 1050, ChineseUnit: "层", Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("energy_next_turn", "下回合能量", "Energy next turn", ValuePerStack: 480, ChineseUnit: "点", AllowedCharacters: ["defect", "necrobinder", "regent", "fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("draw_next_turn", "下回合抽牌", "Draw Next Turn", ValuePerStack: 380, ChineseUnit: "张", AllowedCharacters: ["silent", "regent", "colorless"], Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("block_next_turn", "下回合格挡", "Block Next Turn", ValuePerStack: 170, ChineseUnit: "点", AllowedCharacters: ["silent", "colorless"], Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("stretch", "伸展", "Stretch", ValuePerStack: 190, ChineseUnit: "点", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("aim", "瞄准", "Aim", ValuePerStack: 210, ChineseUnit: "点", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("poison", "中毒", "Poison", ValuePerStack: 200, IsDebuff: true, AllowedCharacters: ["silent"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("doom", "末日", "Doom", ValuePerStack: 145, IsDebuff: true, ChineseUnit: "层", AllowedCharacters: ["necrobinder"], Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("impaled", "穿刺", "Impaled", ValuePerStack: 180, IsDebuff: true, ChineseUnit: "层", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("vulnerable", "易伤", "Vulnerable", ValuePerStack: 550, IsDebuff: true, DiminishingDuration: true, Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("weak", "虚弱", "Weak", ValuePerStack: 470, IsDebuff: true, DiminishingDuration: true, Algebra: PowerAlgebraKind.AdditiveGroup));
 
@@ -249,6 +261,7 @@ public sealed class SsaExtensionRegistry
         reg.RegisterOrb(new("frost", "冰霜", "Frost", ChannelValue: 520, AllowedCharacters: ["defect"]));
         reg.RegisterOrb(new("dark", "黑暗", "Dark", ChannelValue: 600, AllowedCharacters: ["defect"]));
         reg.RegisterOrb(new("plasma", "等离子", "Plasma", ChannelValue: 900, AllowedCharacters: ["defect"]));
+        reg.RegisterOrb(new("glass", "玻璃", "Glass", ChannelValue: 540, AllowedCharacters: ["defect"]));
 
         // Built-in Predicates
         reg.RegisterPredicate(new("any", "", "", 1.0));
@@ -256,6 +269,7 @@ public sealed class SsaExtensionRegistry
         reg.RegisterPredicate(new("skill", "技能", "Skill", 0.40));
         reg.RegisterPredicate(new("power", "能力", "Power", 0.15));
         reg.RegisterPredicate(new("non_attack", "非攻击", "non-Attack", 0.55));
+        reg.RegisterPredicate(new("gains_block", "提供格挡的", "Block", 0.40));
         reg.RegisterPredicate(new("strike", "名称含“打击”的", "containing \"Strike\"", 0.25, AllowedCharacters: ["ironclad"]));
         reg.RegisterPredicate(new("shiv", "小刀", "Shiv", 0.25, AllowedCharacters: ["silent"]));
         reg.RegisterPredicate(new("status", "状态", "Status", 0.20, AllowedCharacters: ["defect", "ironclad", "regent", "fool"]));
@@ -293,7 +307,7 @@ public sealed class SsaExtensionRegistry
         reg.RegisterEvent(new("fatal", "斩杀时", "If Fatal",
             [], ExpectedTriggersPerCombat: 0.55, ExpectedTriggersThisTurn: 0.55, AllowInRandomEventSlot: false));
 
-        // Built-in Rules
+        // Built-in Rules (only truly special-case global flags that cannot be decomposed further)
         reg.RegisterRule(new("keep_block_next_turn",
             "你的下一回合开始时格挡不会消失。",
             "Block is not removed at the start of your next turn.",
@@ -302,38 +316,6 @@ public sealed class SsaExtensionRegistry
             "格挡不再在你的回合开始时消失。",
             "Block is no longer removed at the start of your turn.",
             BaseValue: 1850));
-        reg.RegisterRule(new("prevent_draw_this_turn",
-            "本回合不能再抽牌。",
-            "You cannot draw additional cards this turn.",
-            BaseValue: -620));
-        reg.RegisterRule(new("skills_cost_zero",
-            "技能牌的耗能变为0。",
-            "Skills cost 0.",
-            BaseValue: 2600));
-        reg.RegisterRule(new("vulnerable_enemy_damage_reduction_this_turn",
-            "在本回合中，有易伤状态的敌人对你造成的伤害降低{0}%。",
-            "Vulnerable enemies deal {0}% less damage this turn.",
-            BaseValue: 650, ValuePerStack: 0));
-        reg.RegisterRule(new("vulnerable_enemy_damage_bonus",
-            "拥有易伤的敌人受到的伤害增加{0}%。",
-            "Vulnerable enemies take {0}% more damage.",
-            BaseValue: 0, ValuePerStack: 35));
-        reg.RegisterRule(new("first_card_block_doubled_each_turn",
-            "每回合第一次通过卡牌获得的格挡翻倍。",
-            "The first time you gain Block from a card each turn is doubled.",
-            BaseValue: 1750));
-        reg.RegisterRule(new("next_attack_free",
-            "你打出的下{0}张攻击牌耗能变为0。",
-            "Your next {0} Attack(s) cost 0.",
-            BaseValue: 0, ValuePerStack: 900));
-        reg.RegisterRule(new("sovereign_blade_replay",
-            "君王之剑获得重放{0}。",
-            "Sovereign Blade gains Replay {0}.",
-            BaseValue: 0, ValuePerStack: 2000));
-        reg.RegisterRule(new("vulnerable_damage_bonus",
-            "拥有易伤的敌人受到的伤害增加{0}%。",
-            "Vulnerable enemies take {0}% more damage.",
-            BaseValue: 0, ValuePerStack: 60));
 
         return reg;
     }

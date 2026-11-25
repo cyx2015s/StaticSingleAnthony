@@ -24,6 +24,7 @@ public sealed class SsaEventPower : PowerModel
     public OnEventOp? ListenerOp { get; private set; }
     public string? ActiveRuleId { get; private set; }
     public int RuleAmount { get; private set; }
+    public EventLifetime RuleLifetime { get; private set; } = EventLifetime.Combat;
     public bool RemoveAtTurnEnd { get; private set; }
     public int ArmingPlayId { get; private set; } = -1;
     public int TriggerCount { get; private set; }
@@ -33,9 +34,24 @@ public sealed class SsaEventPower : PowerModel
     public Dictionary<string, object?> ExtraData { get; private set; } = new(StringComparer.Ordinal);
     public SsaCardModel? SourceCardModel { get; private set; }
 
+    private string? _costRulePredicateId;
+    private int _costRuleNewCost;
+    private bool _costRuleHasLimit;
+
+    private DamageSide? _dmgRuleSide;
+    private string? _dmgRuleActorConditionId;
+
+    private TurnActionKind? _actionLimitKind;
+    private readonly List<CardModel> _cardsBeingPlayed = [];
+
+    private CombatStatKind? _cardStatKind;
+    private string? _cardStatPredicateId;
+    private int _cardStatMaxCardsPerTurn;
+
     public override PowerType Type => PowerType.Buff;
     public override PowerStackType StackType => PowerStackType.Counter;
     public override PowerInstanceType InstanceType => PowerInstanceType.Instanced;
+    public override int DisplayAmount => _actionLimitKind is not null ? Math.Max(0, RuleAmount) : base.DisplayAmount;
 
     public int ConfigureEvent(
         SsaCardModel cardModel,
@@ -94,13 +110,87 @@ public sealed class SsaEventPower : PowerModel
         SsaCard sourceCard,
         string ruleId,
         int amount,
-        bool removeAtTurnEnd)
+        EventLifetime lifetime)
     {
         SourceCardModel = cardModel;
         SourceCard = sourceCard;
         ActiveRuleId = ruleId;
         RuleAmount = amount;
-        RemoveAtTurnEnd = removeAtTurnEnd;
+        RuleLifetime = lifetime;
+        RemoveAtTurnEnd = lifetime == EventLifetime.ThisTurn;
+    }
+
+    public int ConfigureCostRule(
+        SsaCardModel cardModel,
+        SsaCard sourceCard,
+        string predicateId,
+        int newCost,
+        EventLifetime lifetime,
+        int? maxCount)
+    {
+        SourceCardModel = cardModel;
+        SourceCard = sourceCard;
+        _costRulePredicateId = predicateId;
+        _costRuleNewCost = Math.Max(0, newCost);
+        _costRuleHasLimit = maxCount is not null;
+        RuleAmount = maxCount ?? 1;
+        RuleLifetime = lifetime;
+        RemoveAtTurnEnd = lifetime == EventLifetime.ThisTurn;
+        return Math.Max(1, RuleAmount);
+    }
+
+    public int ConfigureDamageRule(
+        SsaCardModel cardModel,
+        SsaCard sourceCard,
+        DamageSide side,
+        string actorConditionId,
+        int percentDelta,
+        EventLifetime lifetime)
+    {
+        SourceCardModel = cardModel;
+        SourceCard = sourceCard;
+        _dmgRuleSide = side;
+        _dmgRuleActorConditionId = actorConditionId;
+        RuleAmount = percentDelta;
+        RuleLifetime = lifetime;
+        RemoveAtTurnEnd = lifetime == EventLifetime.ThisTurn;
+        return Math.Max(1, Math.Abs(percentDelta));
+    }
+
+    public int ConfigureTurnActionLimit(
+        SsaCardModel cardModel,
+        SsaCard sourceCard,
+        TurnActionKind action,
+        int maxRemaining,
+        EventLifetime lifetime)
+    {
+        SourceCardModel = cardModel;
+        SourceCard = sourceCard;
+        _actionLimitKind = action;
+        RuleAmount = Math.Max(0, maxRemaining);
+        RuleLifetime = lifetime;
+        RemoveAtTurnEnd = lifetime == EventLifetime.ThisTurn;
+        return Math.Max(1, RuleAmount);
+    }
+
+    public int ConfigureTurnCardMultiplier(
+        SsaCardModel cardModel,
+        SsaCard sourceCard,
+        CombatStatKind stat,
+        string predicateId,
+        int percentDelta,
+        int maxCardsPerTurn,
+        EventLifetime lifetime)
+    {
+        SourceCardModel = cardModel;
+        SourceCard = sourceCard;
+        _cardStatKind = stat;
+        _cardStatPredicateId = predicateId;
+        RuleAmount = percentDelta;
+        _cardStatMaxCardsPerTurn = Math.Max(1, maxCardsPerTurn);
+        RuleLifetime = lifetime;
+        RemoveAtTurnEnd = lifetime == EventLifetime.ThisTurn;
+        return Math.Max(1, _cardStatMaxCardsPerTurn);
     }
 
     public override LocString Title
@@ -145,19 +235,30 @@ public sealed class SsaEventPower : PowerModel
     public override bool ShouldClearBlock(Creature creature) =>
         !(ActiveRuleId == "retain_block_between_turns" && creature == Owner);
 
-    public override bool ShouldDraw(Player player, bool fromHandDraw) =>
-        !(ActiveRuleId == "prevent_draw_this_turn" && player == Owner.Player);
+    public override bool ShouldDraw(Player player, bool fromHandDraw)
+    {
+        if (fromHandDraw || player != Owner.Player) return true;
+        if (_actionLimitKind == TurnActionKind.CardDraw)
+            return RuleAmount > 0;
+        return true;
+    }
+
+    public override bool ShouldPlay(CardModel card, AutoPlayType _)
+    {
+        if (card.Owner != Owner.Player) return true;
+        if (_actionLimitKind == TurnActionKind.CardPlay)
+            return RuleAmount > _cardsBeingPlayed.Count;
+        return true;
+    }
 
     public override bool TryModifyEnergyCostInCombat(CardModel card, decimal originalCost, out decimal modifiedCost)
     {
-        if (card.Owner == Owner.Player && ActiveRuleId == "skills_cost_zero" && card.Type == MegaCrit.Sts2.Core.Entities.Cards.CardType.Skill)
+        if (card.Owner == Owner.Player
+            && _costRulePredicateId is not null
+            && (!_costRuleHasLimit || RuleAmount > 0)
+            && SsaSts2Executor.MatchesPredicate(card, _costRulePredicateId))
         {
-            modifiedCost = 0m;
-            return true;
-        }
-        if (card.Owner == Owner.Player && ActiveRuleId == "next_attack_free" && RuleAmount > 0 && card.Type == MegaCrit.Sts2.Core.Entities.Cards.CardType.Attack)
-        {
-            modifiedCost = 0m;
+            modifiedCost = _costRuleNewCost;
             return true;
         }
         modifiedCost = originalCost;
@@ -166,19 +267,67 @@ public sealed class SsaEventPower : PowerModel
 
     public override decimal ModifyDamageMultiplicative(Creature? target, decimal amount, ValueProp props, Creature? dealer, CardModel? cardSource, CardPlay? cardPlay)
     {
-        if (ActiveRuleId == "vulnerable_enemy_damage_bonus"
+        var mult = 1.0m;
+        if (_dmgRuleSide == DamageSide.Outgoing
             && dealer == Owner
             && target is not null
-            && target.HasPower<VulnerablePower>())
+            && props.IsPoweredAttack()
+            && MatchesActorCondition(target, _dmgRuleActorConditionId))
         {
-            return 1.0m + RuleAmount / 100m;
+            mult += RuleAmount / 100m;
         }
-        if (ActiveRuleId == "vulnerable_enemy_damage_reduction_this_turn"
+        else if (_dmgRuleSide == DamageSide.Incoming
             && target == Owner
             && dealer is not null
-            && dealer.HasPower<VulnerablePower>())
+            && props.IsPoweredAttack()
+            && MatchesActorCondition(dealer, _dmgRuleActorConditionId))
         {
-            return Math.Max(0m, 1.0m - RuleAmount / 100m);
+            mult += RuleAmount / 100m;
+        }
+
+        if (_cardStatKind == CombatStatKind.Damage
+            && props.IsPoweredAttack()
+            && cardSource is not null
+            && cardSource.Owner == Owner.Player
+            && !(cardSource.Pile?.Type == PileType.Play && cardSource.CurrentPlayIndex > 0)
+            && _cardStatPredicateId is not null
+            && SsaSts2Executor.MatchesPredicate(cardSource, _cardStatPredicateId))
+        {
+            var priorMatches = CombatManager.Instance.History.CardPlaysStarted
+                .Where(e => e.HappenedThisTurn(CombatState)
+                    && e.CardPlay.Player == Owner.Player
+                    && SsaSts2Executor.MatchesPredicate(e.CardPlay.Card, _cardStatPredicateId)
+                    && (cardPlay == null || e.CardPlay != cardPlay))
+                .Select(e => e.CardPlay)
+                .Distinct()
+                .Count();
+            if (priorMatches < _cardStatMaxCardsPerTurn)
+                mult += RuleAmount / 100m;
+        }
+
+        return Math.Max(0m, mult);
+    }
+
+    public override decimal ModifyBlockMultiplicative(Creature target, decimal block, ValueProp props, CardModel? cardSource, CardPlay? cardPlay)
+    {
+        if (target == Owner
+            && _cardStatKind == CombatStatKind.Block
+            && props.IsCardOrMonsterMove()
+            && cardSource is not null
+            && cardSource.Owner == Owner.Player
+            && _cardStatPredicateId is not null
+            && SsaSts2Executor.MatchesPredicate(cardSource, _cardStatPredicateId))
+        {
+            var priorMatches = CombatManager.Instance.History.CardPlaysStarted
+                .Where(e => e.HappenedThisTurn(CombatState)
+                    && e.CardPlay.Player == Owner.Player
+                    && SsaSts2Executor.MatchesPredicate(e.CardPlay.Card, _cardStatPredicateId)
+                    && (cardPlay == null || e.CardPlay != cardPlay))
+                .Select(e => e.CardPlay)
+                .Distinct()
+                .Count();
+            if (priorMatches < _cardStatMaxCardsPerTurn)
+                return Math.Max(0m, 1.0m + RuleAmount / 100m);
         }
         return 1.0m;
     }
@@ -198,7 +347,7 @@ public sealed class SsaEventPower : PowerModel
 
     public override async Task AfterSideTurnEnd(PlayerChoiceContext choiceContext, CombatSide side, IEnumerable<Creature> participants)
     {
-        if (ActiveRuleId == "vulnerable_enemy_damage_reduction_this_turn")
+        if (RuleLifetime == EventLifetime.UntilEnemyTurnEnd)
         {
             if (side == CombatSide.Enemy)
                 await PowerCmd.Remove(this);
@@ -208,14 +357,36 @@ public sealed class SsaEventPower : PowerModel
             await PowerCmd.Remove(this);
     }
 
+    public override Task BeforeCardPlayed(CardPlay cardPlay)
+    {
+        if (_actionLimitKind == TurnActionKind.CardPlay
+            && cardPlay.Card.Owner == Owner.Player
+            && cardPlay.Card != SourceCardModel)
+        {
+            _cardsBeingPlayed.Add(cardPlay.Card);
+        }
+        return Task.CompletedTask;
+    }
+
     public override async Task AfterCardPlayed(PlayerChoiceContext choiceContext, CardPlay cardPlay)
     {
         if (cardPlay.Card.Owner != Owner.Player) return;
-        if (ActiveRuleId == "next_attack_free" && cardPlay.Card.Type == MegaCrit.Sts2.Core.Entities.Cards.CardType.Attack && RuleAmount > 0)
+        if (_costRuleHasLimit
+            && _costRulePredicateId is not null
+            && cardPlay.Card != SourceCardModel
+            && SsaSts2Executor.MatchesPredicate(cardPlay.Card, _costRulePredicateId)
+            && RuleAmount > 0)
         {
             RuleAmount--;
+            SetAmount(Math.Max(0, RuleAmount), silent: true);
             if (RuleAmount <= 0)
                 await PowerCmd.Remove(this);
+        }
+        if (_actionLimitKind == TurnActionKind.CardPlay && _cardsBeingPlayed.Remove(cardPlay.Card))
+        {
+            RuleAmount = Math.Max(0, RuleAmount - 1);
+            SetAmount(Math.Max(0, RuleAmount), silent: true);
+            InvokeDisplayAmountChanged();
         }
         await TryFireAsync("card_played", choiceContext, eventCard: cardPlay.Card, playId: cardPlay.Card.GetHashCode());
     }
@@ -223,8 +394,25 @@ public sealed class SsaEventPower : PowerModel
     public override async Task AfterCardDrawn(PlayerChoiceContext choiceContext, CardModel card, bool fromHandDraw)
     {
         if (card.Owner != Owner.Player) return;
+        if (_actionLimitKind == TurnActionKind.CardDraw && !fromHandDraw && RuleAmount > 0)
+        {
+            RuleAmount = Math.Max(0, RuleAmount - 1);
+            SetAmount(Math.Max(0, RuleAmount), silent: true);
+            InvokeDisplayAmountChanged();
+        }
         await TryFireAsync("card_drawn", choiceContext, eventCard: card);
     }
+
+    private static bool MatchesActorCondition(Creature actor, string? conditionId) => conditionId switch
+    {
+        null or "" or "any" => true,
+        "vulnerable" => actor.HasPower<VulnerablePower>(),
+        "weak" => actor.HasPower<WeakPower>(),
+        "poison" => actor.HasPower<PoisonPower>(),
+        "doom" => actor.HasPower<DoomPower>(),
+        "impaled" => actor.HasPower<ImpaledPower>(),
+        _ => false
+    };
 
     public override async Task AfterCardExhausted(PlayerChoiceContext choiceContext, CardModel card, bool causedByEthereal)
     {

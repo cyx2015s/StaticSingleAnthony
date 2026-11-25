@@ -1,0 +1,47 @@
+# StaticSingleAnthony SSA IR 与语句规范（Public Reference）
+
+本文档说明 `StaticSingleAnthony.IR` 对外提供的 Typed Region-SSA 指令集、结构化生成句式（含条件分支 `if / else`）、角色频率配置与 Mod 接管 API。
+
+---
+
+## 1. 控制流与区域结构（包含 `if / else` 条件分支）
+
+`StaticSingleAnthony.IR` 基于词法作用域 `SsaRegion` 与显式 SSA Def-Use 值流构建，对外提供以下完整控制流与事件原语（详见 [SsaNodes.cs](file:///F:/AnthonyLexNinja/StaticSingleAnthony/src/StaticSingleAnthony.IR/SsaNodes.cs)）：
+
+| 控制流语句 | 类型定义 | 语义说明 |
+| :--- | :--- | :--- |
+| **`if / else` 条件分支** | `IfOp(Condition, Then, Else?, Result?)` | 根据 `Bool` 类型 SSA 寄存器执行 `Then`（成立）与可选 `Else`（反之）子区域；可选通过 `YieldOp` 返回条件结果值，并由抽象解释估价器按分支概率加权定价。 |
+| 固定/表达式次数循环 | `RepeatOp(Times, Body)` | 重复执行 `Body` 子区域指定次数（常量或运行时 SSA `IntExpr`）。 |
+| 集合遍历 | `ForEachOp(Items, Body)` | 遍历 `CardBag` 中的每张牌（如消耗牌堆/手牌集合），对绑定的 `CardRef` 执行 `Body`。 |
+| 延迟事件监听 / 能力状态机 | `OnEventOp(EventId, Lifetime, Body, ...)` | 在回合/战斗周期监听事件，支持 `Algebra`（可加群能力 `AdditiveGroup` vs 独立实例化 `InstancedStateful`）及每实例持久化状态槽 `StateSlots`（配合 `ReadStateOp` / `WriteStateOp` / `RemoveSelfPowerOp`）。 |
+| 出牌前置条件与开销 | `RequireGateOp` / `SpendAllResourceOp` / `TrySpendResourceOp` | 在 `Prelude` 区域声明打出条件（例如空抽牌堆限制、X 费/可选资源门控、自动打出旁路判定）。 |
+| 可复用代码片段与自定义指令 | `CallSnippetOp` / `CustomOp` | 第三方 Mod 声明式宏指令与非降级原语扩展点。 |
+
+### 关于生成句式中的 `ResourceIfElse`（假想 `if / else`）
+
+- **`ResourceIfElse` 与 `IfOp` 始终作为一等能力保留在 IR、校验器、估价器、双语渲染器与游戏内执行器中**：任何第三方 Mod 卡牌、手动构建的原生还原卡或显式调高权重的 `CharacterFrequencyConfig`（如未来高随机混沌模式、Mod 自定义机械资源阈值判断）均可直接使用 `IfOp` 与 `SsaPatternKind.ResourceIfElse`。
+- **原版默认部署行为**：由于《杀戮尖塔 2》原版基础卡池并不以“若某资源大于阈值则 A，否则 B”的通用假想 `if / else` 句式作为常规卡池主体，所有 7 个内置原版预设池（`Ironclad`、`Silent`、`Defect`、`Necrobinder`、`Regent`、`Fool`、`Colorless`）及 `CharacterFrequencyConfig.Default` 默认将 `ResourceIfElse` 权重设为 `0.0`，常规原版卡池生成不会主动产出该句式；需要开启时只需在传入的 `CharacterFrequencyConfig` 中提高 `AttackPatternWeights[SsaPatternKind.ResourceIfElse]` / `SkillPatternWeights[SsaPatternKind.ResourceIfElse]` 即可。
+
+---
+
+## 2. 内置 SSA 原语分类总览
+
+### 纯值查询与计算（`IsPure == true`，支持文本内联）
+- **数值与状态查询**：`QueryStatOp`、`QueryResourceOp`、`QueryPowerOp`、`QueryCounterOp`、`QueryPlayFlagOp`、`HasOrbOp`、`RatioScaleOp`、`AddIntOp`、`CompareIntOp`、`RequireResourceOp`、`BoolConstOp`、`BoolCombineOp`
+- **区域与卡牌操作数生成**：`FilterZoneOp`、`SelectCardsOp`、`SampleZoneOp`、`PeekZoneOp`、`SamplePoolOp`、`InstantiateTokenOp`、`CloneCardOp`、`CheckCardOp`、`CountBagOp`
+
+### 副作用执行语句（`Effect Ops`）
+- **战斗结算**：`DealDamageOp`（含 `FatalCountResult`）、`GainBlockOp`、`ModifyPowerOp`、`ChannelOrbOp`
+- **牌堆与卡牌修改**：`DrawCardsOp`、`DrawUntilOp`、`DiscardCardsOp`、`ExhaustCardsOp`、`MoveCardsOp`、`UpgradeCardsOp`、`TransformCardsOp`、`ModifyCardOp`、`AutoPlayOp`、`ReplayCardOp`
+- **资源与规则**：`GainResourceOp`、`SpendResourceOp`、`ApplyRuleOp`（保留用于 `keep_block_next_turn`、`retain_block_between_turns` 等全局特例规则）、`ModifyCardCostRuleOp`（按卡牌谓词/次数/生命周期改写耗能）、`DamageMultiplierRuleOp`（按受击/施伤双方、目标/攻击者谓词及生命周期修正伤害倍率）、`TurnActionLimitOp`（限制本回合/每回合可继续抽牌或打出的张数）、`TurnCardMultiplierOp`（每回合前 N 张匹配牌的伤害或格挡倍率加成）
+
+---
+
+## 3. 角色频率配置（`CharacterFrequencyConfig`）与第三方 Mod 接管 API（`SsaCharacterModApi`）
+
+- **频率配置**（[CharacterFrequencyConfig.cs](file:///F:/AnthonyLexNinja/StaticSingleAnthony/src/StaticSingleAnthony.Core/CharacterFrequencyConfig.cs) / [CharacterPoolProfile.cs](file:///F:/AnthonyLexNinja/StaticSingleAnthony/src/StaticSingleAnthony.Core/CharacterPoolProfile.cs)）：
+  - `AttackPatternWeights` / `SkillPatternWeights` / `PowerPatternWeights`：按卡牌类型分别控制 `Direct`、`RepeatOrRatio`、`ResourceIfElse`、`EventTrigger`、`ExhaustForEach` 出现比例（未来混沌模式本质即替换此权重配置）。
+  - `ActionFamilyWeights`：`damage`、`block`、`token`、`power_buff`、`power_debuff`、`resource`、`orb`、`status_draw`、`draw`、`discard`、`sample_pool`、`clone`。
+  - 按 ID 细粒度倍率/禁用表：`TokenWeights`、`PowerWeights`、`ResourceWeights`、`OrbWeights`、`EventWeights`、`PredicateWeights`、`KeywordWeights`（任一项设为 `0.0` 即从随机候选中彻底抑制）。
+- **第三方角色接管**（[SsaCharacterModApi.cs](file:///F:/AnthonyLexNinja/StaticSingleAnthony/src/StaticSingleAnthony.Mod/SsaCharacterModApi.cs)）：
+  - 第三方角色 Mod 仅需在初始化阶段向 `SsaCharacterModApi.ExtensionRegistry` 注册专属词条，并调用 `SsaCharacterModApi.RegisterCharacter(...)`，即可由主体 Mod 全权接管卡池生成、初始卡组、选牌池与图鉴筛选，无需自行编写槽位或 Harmony 补丁。

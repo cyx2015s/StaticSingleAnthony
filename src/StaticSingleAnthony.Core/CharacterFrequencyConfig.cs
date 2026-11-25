@@ -14,9 +14,9 @@ public sealed record CharacterFrequencyConfig
     public IReadOnlyDictionary<SsaPatternKind, double> AttackPatternWeights { get; init; } =
         new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 72.0,
-            [SsaPatternKind.RepeatOrRatio] = 14.0,
-            [SsaPatternKind.ResourceIfElse] = 9.0,
+            [SsaPatternKind.Direct] = 80.0,
+            [SsaPatternKind.RepeatOrRatio] = 15.0,
+            [SsaPatternKind.ResourceIfElse] = 0.0,
             [SsaPatternKind.ExhaustForEach] = 3.0,
             [SsaPatternKind.EventTrigger] = 2.0
         };
@@ -24,11 +24,11 @@ public sealed record CharacterFrequencyConfig
     public IReadOnlyDictionary<SsaPatternKind, double> SkillPatternWeights { get; init; } =
         new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 74.0,
-            [SsaPatternKind.ResourceIfElse] = 10.0,
+            [SsaPatternKind.Direct] = 82.0,
+            [SsaPatternKind.ResourceIfElse] = 0.0,
             [SsaPatternKind.EventTrigger] = 8.0,
-            [SsaPatternKind.ExhaustForEach] = 4.0,
-            [SsaPatternKind.RepeatOrRatio] = 4.0
+            [SsaPatternKind.ExhaustForEach] = 5.0,
+            [SsaPatternKind.RepeatOrRatio] = 5.0
         };
 
     public IReadOnlyDictionary<SsaPatternKind, double> PowerPatternWeights { get; init; } =
@@ -50,6 +50,7 @@ public sealed record CharacterFrequencyConfig
             ["orb"] = 1.0,
             ["status_draw"] = 0.65,
             ["draw"] = 0.85,
+            ["discard"] = 0.0,
             ["sample_pool"] = 0.8,
             ["clone"] = 0.55
         };

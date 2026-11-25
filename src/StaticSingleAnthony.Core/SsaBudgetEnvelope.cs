@@ -107,6 +107,12 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
                 gr with { Amount = r with { Value = ScaleConst(r.Value, 1, 4) } },
             AddIntOp { Left: IntExpr.Const { Upgradable: true, Value: > 0 } lc } ai =>
                 ai with { Left = lc with { Value = ScaleConst(lc.Value, 2, 35) } },
+            ModifyCardCostRuleOp { MaxCount: IntExpr.Const { Upgradable: true } mc } mr =>
+                mr with { MaxCount = mc with { Value = ScaleConst(mc.Value, 1, 3) } },
+            DamageMultiplierRuleOp { PercentDelta: IntExpr.Const { Upgradable: true, Value: > 0 } dp } dr =>
+                dr with { PercentDelta = dp with { Value = ScaleConst(dp.Value, 10, 100) } },
+            TurnCardMultiplierOp { PercentDelta: IntExpr.Const { Upgradable: true, Value: > 0 } ordPct } ordRule =>
+                ordRule with { PercentDelta = ordPct with { Value = ScaleConst(ordPct.Value, 25, 200) } },
             IfOp ifOp => ifOp with
             {
                 Then = ScaleRegion(ifOp.Then, factor),

@@ -45,6 +45,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
     /// </summary>
     public bool CanPlay(MockCombatState state, MockCardInstance card, PlayMode mode = PlayMode.Normal)
     {
+        if (mode == PlayMode.Normal && state.TurnPlayLimitRemaining is <= 0)
+            return false;
         RegisterCard(state, card);
         var def = card.CurrentCardDefinition;
         var frame = new SsaRuntimeFrame(new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -56,9 +58,24 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         return CheckPreludeGuards(state, def, def.Prelude, frame);
     }
 
-    private static bool IsEnergyCostZeroByRule(MockCombatState state, CardShell shell) =>
-        (shell.Type == CardType.Skill && state.ActiveRules.Contains("skills_cost_zero"))
-        || (shell.Type == CardType.Attack && state.RuleAmounts.GetValueOrDefault("next_attack_free") > 0);
+    private static bool TryGetOverrideCost(MockCombatState state, MockCardInstance card, out int newCost)
+    {
+        newCost = card.CurrentCardDefinition.Shell.Cost;
+        var matched = false;
+        foreach (var rule in state.CardCostRules)
+        {
+            if (rule.RemainingCount is <= 0) continue;
+            var pred = state.PredicateEvaluators.GetValueOrDefault(rule.PredicateId, _ => false);
+            if (!pred(card)) continue;
+            if (!matched || rule.NewCost < newCost)
+                newCost = rule.NewCost;
+            matched = true;
+        }
+        return matched;
+    }
+
+    private static bool IsEnergyCostZeroByRule(MockCombatState state, MockCardInstance card) =>
+        TryGetOverrideCost(state, card, out var overridden) && overridden == 0;
 
     private bool CheckPreludeGuards(MockCombatState state, SsaCard def, SsaRegion region, SsaRuntimeFrame frame)
     {
@@ -142,8 +159,9 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 }
                 case RequireResourceOp rr:
                 {
-                    var req = rr.ResourceId == "energy" && IsEnergyCostZeroByRule(state, def.Shell)
-                        ? 0
+                    var cardInst = frame.Values.GetValueOrDefault("%self") as MockCardInstance;
+                    var req = rr.ResourceId == "energy" && cardInst is not null && TryGetOverrideCost(state, cardInst, out var ovCost)
+                        ? Math.Max(0, ovCost)
                         : EvalInt(rr.Amount, frame);
                     frame.Values[rr.Result.Name] = state.Player.GetResource(rr.ResourceId) >= req;
                     break;
@@ -199,9 +217,18 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         foreach (var kv in commit.IntBindings) frame.Values[kv.Key] = kv.Value;
 
         // 3. Execute SSA Prelude (handles Energy Cost A / X-cost energy spend / Unplayable gate via SSA!)
-        var freeByRule = mode == PlayMode.Normal && IsEnergyCostZeroByRule(state, def.Shell);
-        if (freeByRule && def.Shell.Type == CardType.Attack && state.RuleAmounts.GetValueOrDefault("next_attack_free") > 0)
-            state.RuleAmounts["next_attack_free"] = Math.Max(0, state.RuleAmounts["next_attack_free"] - 1);
+        var freeByRule = mode == PlayMode.Normal && IsEnergyCostZeroByRule(state, card);
+        var hadOverrideCost = mode == PlayMode.Normal && TryGetOverrideCost(state, card, out _);
+        var playLimitAtStart = state.TurnPlayLimitRemaining;
+        if (hadOverrideCost)
+        {
+            foreach (var cr in state.CardCostRules)
+            {
+                if (cr.RemainingCount is > 0 && state.PredicateEvaluators.GetValueOrDefault(cr.PredicateId, _ => false)(card))
+                    cr.RemainingCount--;
+            }
+            state.CardCostRules.RemoveAll(cr => cr.RemainingCount is <= 0);
+        }
 
         _ = ExecuteRegion(state, card, def.Prelude, frame, suppressEnergyCost: freeByRule);
         if (spentEnergyX > 0 && SsaPrelude.HasEnergyCostX(def.Prelude))
@@ -209,6 +236,9 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
 
         // 4. Execute SSA Body
         _ = ExecuteRegion(state, card, def.Body, frame);
+
+        if (playLimitAtStart is > 0 && mode == PlayMode.Normal && state.TurnPlayLimitRemaining is > 0)
+            state.TurnPlayLimitRemaining = Math.Max(0, state.TurnPlayLimitRemaining.Value - 1);
 
         // 5. Destination after play (Exhaust / Power / Discard)
         if (def.Shell.Type == CardType.Power)
@@ -228,7 +258,12 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         }
 
         // 6. Track turn play counters & Fool Melody tags + Post-play lifecycle hooks
-        if (def.Shell.Type == CardType.Attack) state.AttacksPlayedThisTurn++;
+        if (mode != PlayMode.Replay)
+        {
+            state.PlayedCardsThisTurn.Add(card);
+            state.CardsPlayedThisTurn++;
+            if (def.Shell.Type == CardType.Attack) state.AttacksPlayedThisTurn++;
+        }
         if (state.PredicateEvaluators["wah"](card)) state.MelodyWahPlayedThisTurn++;
         if (state.PredicateEvaluators["cho"](card)) state.MelodyChoPlayedThisTurn++;
         if (state.PredicateEvaluators["ki"](card)) state.MelodyKiPlayedThisTurn++;
@@ -257,21 +292,35 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             }
         }
         state.Listeners.RemoveAll(l => l.Lifetime == EventLifetime.ThisTurn);
+        state.CardCostRules.RemoveAll(r => r.Lifetime == EventLifetime.ThisTurn);
+        state.DamageMultiplierRules.RemoveAll(r => r.Lifetime == EventLifetime.ThisTurn);
+        state.TurnCardMultiplierRules.RemoveAll(r => r.Lifetime == EventLifetime.ThisTurn);
+        state.TurnDrawLimitRemaining = null;
+        state.TurnPlayLimitRemaining = null;
         foreach (var c in state.AllDeckZones().Concat(state.Player.Exhaust))
             c.TurnOverrideDefinition = null;
+    }
+
+    public void FireEnemyTurnEnd(MockCombatState state)
+    {
+        state.DamageMultiplierRules.RemoveAll(r => r.Lifetime == EventLifetime.UntilEnemyTurnEnd);
+        state.CardCostRules.RemoveAll(r => r.Lifetime == EventLifetime.UntilEnemyTurnEnd);
     }
 
     public void FireTurnStart(MockCombatState state)
     {
         state.AdvanceTurnCounter();
         state.CardsExhaustedThisTurn = 0;
+        state.CardsPlayedThisTurn = 0;
         state.AttacksPlayedThisTurn = 0;
         state.HpLossEventsThisTurn = 0;
         state.MelodyWahPlayedThisTurn = 0;
         state.MelodyChoPlayedThisTurn = 0;
         state.MelodyKiPlayedThisTurn = 0;
-        state.FirstCardBlockUsedThisTurn = false;
-        state.ActiveRules.Remove("prevent_draw_this_turn");
+        state.PlayedCardsThisTurn.Clear();
+        state.TurnDrawLimitRemaining = null;
+        state.TurnPlayLimitRemaining = null;
+        state.DamageMultiplierRules.RemoveAll(r => r.Lifetime == EventLifetime.UntilEnemyTurnEnd);
         if (!state.ActiveRules.Contains("retain_block_between_turns"))
             state.Player.Actor.Block = 0;
         state.EventLog.Add($"TurnStart(T{state.TurnNumber})");
@@ -620,6 +669,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 {
                     var amt = EvalInt(d.Amount, frame);
                     var hits = EvalInt(d.Hits, frame);
+                    var sourceCardInst = frame.Values.GetValueOrDefault("%self") as MockCardInstance;
                     var totalDealt = 0;
                     var fatalCount = 0;
                     for (var h = 0; h < hits; h++)
@@ -628,7 +678,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                         foreach (var enemy in targets)
                         {
                             if (!enemy.IsAlive) continue;
-                            var dmg = ComputeDamage(state, state.Player.Actor, enemy, amt, d.Props);
+                            var dmg = ComputeDamage(state, state.Player.Actor, enemy, amt, d.Props, sourceCardInst);
                             var blocked = Math.Min(enemy.Block, dmg);
                             enemy.Block -= blocked;
                             var hpDmg = dmg - blocked;
@@ -652,14 +702,25 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 case GainBlockOp b:
                 {
                     var amt = EvalInt(b.Amount, frame);
-                    var gained = b.Props == DamageProps.Powered
+                    var sourceCardInst = frame.Values.GetValueOrDefault("%self") as MockCardInstance;
+                    double rawBlock = b.Props == DamageProps.Powered
                         ? Math.Max(0, amt + state.Player.Actor.Powers.GetValueOrDefault("dexterity"))
                         : Math.Max(0, amt);
-                    if (gained > 0 && state.ActiveRules.Contains("first_card_block_doubled_each_turn") && !state.FirstCardBlockUsedThisTurn)
+                    if (rawBlock > 0 && b.Props != DamageProps.Unpowered && sourceCardInst is not null)
                     {
-                        gained *= 2;
-                        state.FirstCardBlockUsedThisTurn = true;
+                        double mult = 1.0;
+                        foreach (var r in state.TurnCardMultiplierRules)
+                        {
+                            if (r.Stat != CombatStatKind.Block) continue;
+                            var pred = state.PredicateEvaluators.GetValueOrDefault(r.PredicateId, _ => false);
+                            if (!pred(sourceCardInst)) continue;
+                            var priorCount = state.PlayedCardsThisTurn.Count(pred);
+                            if (priorCount < r.MaxCardsPerTurn)
+                                mult += r.PercentDelta / 100.0;
+                        }
+                        rawBlock *= Math.Max(0.0, mult);
                     }
+                    var gained = Math.Max(0, (int)Math.Floor(rawBlock));
                     state.Player.Actor.Block += gained;
                     if (b.GainedResult is not null)
                         frame.Values[b.GainedResult.Name] = gained;
@@ -794,6 +855,41 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     state.ActiveRules.Add(ar.RuleId);
                     var amt = ar.Amount is null ? 1 : EvalInt(ar.Amount, frame);
                     state.RuleAmounts[ar.RuleId] = state.RuleAmounts.GetValueOrDefault(ar.RuleId) + amt;
+                    break;
+                }
+
+                case ModifyCardCostRuleOp mcRule:
+                {
+                    var newCost = Math.Max(0, EvalInt(mcRule.NewCost, frame));
+                    int? maxCnt = mcRule.MaxCount is null ? null : Math.Max(0, EvalInt(mcRule.MaxCount, frame));
+                    state.CardCostRules.Add(new ActiveCardCostRule(mcRule.PredicateId, newCost, mcRule.Lifetime, maxCnt));
+                    break;
+                }
+
+                case DamageMultiplierRuleOp dmgRule:
+                {
+                    var pct = EvalInt(dmgRule.PercentDelta, frame);
+                    state.DamageMultiplierRules.Add(new ActiveDamageMultiplierRule(
+                        dmgRule.Side, dmgRule.ActorConditionId, pct, dmgRule.Lifetime));
+                    break;
+                }
+
+                case TurnActionLimitOp limRule:
+                {
+                    var max = Math.Max(0, EvalInt(limRule.MaxRemaining, frame));
+                    if (limRule.Action == TurnActionKind.CardDraw)
+                        state.TurnDrawLimitRemaining = state.TurnDrawLimitRemaining is { } curD ? Math.Min(curD, max) : max;
+                    else if (limRule.Action == TurnActionKind.CardPlay)
+                        state.TurnPlayLimitRemaining = state.TurnPlayLimitRemaining is { } curP ? Math.Min(curP, max) : max;
+                    break;
+                }
+
+                case TurnCardMultiplierOp ordRule:
+                {
+                    var pct = EvalInt(ordRule.PercentDelta, frame);
+                    var maxCards = Math.Max(1, EvalInt(ordRule.MaxCardsPerTurn, frame));
+                    state.TurnCardMultiplierRules.Add(new ActiveTurnCardMultiplierRule(
+                        ordRule.Stat, ordRule.PredicateId, pct, maxCards, ordRule.Lifetime));
                     break;
                 }
 
@@ -1005,13 +1101,13 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
 
     private List<MockCardInstance> DrawCardsInternal(MockCombatState state, int count, int playId)
     {
-        if (state.ActiveRules.Contains("prevent_draw_this_turn"))
+        if (state.TurnDrawLimitRemaining is <= 0)
             return [];
 
         var drawn = new List<MockCardInstance>();
         for (var k = 0; k < count; k++)
         {
-            if (state.ActiveRules.Contains("prevent_draw_this_turn"))
+            if (state.TurnDrawLimitRemaining is <= 0)
                 break;
             if (state.Player.Draw.Count == 0 && state.Player.Discard.Count > 0)
             {
@@ -1023,6 +1119,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             RegisterCard(state, top);
             state.MoveCard(top, ZoneId.Hand);
             drawn.Add(top);
+            if (state.TurnDrawLimitRemaining is > 0)
+                state.TurnDrawLimitRemaining--;
             DispatchEvent(state, "self_drawn", top, null, playId);
             DispatchEvent(state, "card_drawn", top, null, playId);
         }
@@ -1124,16 +1222,57 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         _ => []
     };
 
-    private static int ComputeDamage(MockCombatState state, MockActor source, MockActor target, int baseDamage, DamageProps props)
+    private static bool MatchesActorCondition(MockActor actor, string conditionId) =>
+        conditionId == "any" || actor.Powers.GetValueOrDefault(conditionId) > 0;
+
+    public int SimulateEnemyAttackDamage(MockCombatState state, MockActor attacker, int baseDamage)
+    {
+        double d = Math.Max(0, baseDamage);
+        if (attacker.Powers.GetValueOrDefault("weak") > 0) d *= 0.75;
+        if (state.Player.Actor.Powers.GetValueOrDefault("vulnerable") > 0) d *= 1.5;
+        double incomingMult = 1.0;
+        foreach (var r in state.DamageMultiplierRules)
+        {
+            if (r.Side == DamageSide.Incoming && MatchesActorCondition(attacker, r.ActorConditionId))
+                incomingMult += r.PercentDelta / 100.0;
+        }
+        d *= Math.Max(0.0, incomingMult);
+        return Math.Max(0, (int)Math.Floor(d));
+    }
+
+    private static int ComputeDamage(
+        MockCombatState state,
+        MockActor source,
+        MockActor target,
+        int baseDamage,
+        DamageProps props,
+        MockCardInstance? sourceCard = null)
     {
         if (props != DamageProps.Powered) return Math.Max(0, baseDamage);
         double d = baseDamage + source.Powers.GetValueOrDefault("strength") + source.Powers.GetValueOrDefault("strength_this_turn");
-        if (target.Powers.GetValueOrDefault("vulnerable") > 0)
+
+        if (sourceCard is not null)
         {
-            var bonusPct = state.RuleAmounts.GetValueOrDefault("vulnerable_enemy_damage_bonus")
-                + state.RuleAmounts.GetValueOrDefault("vulnerable_damage_bonus");
-            d *= 1.5 + bonusPct / 100.0;
+            double cardMult = 1.0;
+            foreach (var r in state.TurnCardMultiplierRules)
+            {
+                if (r.Stat != CombatStatKind.Damage) continue;
+                var pred = state.PredicateEvaluators.GetValueOrDefault(r.PredicateId, _ => false);
+                if (!pred(sourceCard)) continue;
+                if (state.PlayedCardsThisTurn.Count(pred) < r.MaxCardsPerTurn)
+                    cardMult += r.PercentDelta / 100.0;
+            }
+            d *= Math.Max(0.0, cardMult);
         }
+
+        double outMult = target.Powers.GetValueOrDefault("vulnerable") > 0 ? 1.5 : 1.0;
+        foreach (var r in state.DamageMultiplierRules)
+        {
+            if (r.Side == DamageSide.Outgoing && MatchesActorCondition(target, r.ActorConditionId))
+                outMult += r.PercentDelta / 100.0;
+        }
+        d *= Math.Max(0.0, outMult);
+
         if (source.Powers.GetValueOrDefault("weak") > 0) d *= 0.75;
         return Math.Max(0, (int)Math.Floor(d));
     }

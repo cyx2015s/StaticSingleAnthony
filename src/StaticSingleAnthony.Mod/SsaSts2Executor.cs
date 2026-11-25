@@ -72,6 +72,7 @@ internal static class SsaSts2Executor
         "skill" => card.Type == StsCardType.Skill,
         "power" => card.Type == StsCardType.Power,
         "non_attack" => card.Type != StsCardType.Attack,
+        "gains_block" => card.GainsBlock,
         "strike" => card.Tags.Contains(CardTag.Strike)
             || card.Title.Contains("Strike", StringComparison.OrdinalIgnoreCase)
             || card.Title.Contains("打击", StringComparison.Ordinal),
@@ -708,9 +709,47 @@ internal static class SsaSts2Executor
                 {
                     var rulePower = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
                     var amt = ar.Amount is null ? 1 : EvalStaticInt(ar.Amount, values);
-                    var turnOnly = ar.RuleId is "keep_block_next_turn" or "prevent_draw_this_turn" or "vulnerable_enemy_damage_reduction_this_turn";
-                    rulePower.ConfigureRule(sourceCard, sourceSsaCard, ar.RuleId, amt, turnOnly);
+                    var lifetime = ar.RuleId == "keep_block_next_turn" ? EventLifetime.ThisTurn : EventLifetime.Combat;
+                    rulePower.ConfigureRule(sourceCard, sourceSsaCard, ar.RuleId, amt, lifetime);
                     await PowerCmd.Apply(choiceContext, rulePower, owner.Creature, 1m, owner.Creature, sourceCard);
+                    break;
+                }
+
+                case ModifyCardCostRuleOp mcRule:
+                {
+                    var pwr = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
+                    var newCost = EvalStaticInt(mcRule.NewCost, values);
+                    int? maxCnt = mcRule.MaxCount is null ? null : Math.Max(0, EvalStaticInt(mcRule.MaxCount, values));
+                    var displayAmt = pwr.ConfigureCostRule(sourceCard, sourceSsaCard, mcRule.PredicateId, newCost, mcRule.Lifetime, maxCnt);
+                    await PowerCmd.Apply(choiceContext, pwr, owner.Creature, displayAmt, owner.Creature, sourceCard);
+                    break;
+                }
+
+                case DamageMultiplierRuleOp dmgRule:
+                {
+                    var pwr = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
+                    var pct = EvalStaticInt(dmgRule.PercentDelta, values);
+                    var displayAmt = pwr.ConfigureDamageRule(sourceCard, sourceSsaCard, dmgRule.Side, dmgRule.ActorConditionId, pct, dmgRule.Lifetime);
+                    await PowerCmd.Apply(choiceContext, pwr, owner.Creature, displayAmt, owner.Creature, sourceCard);
+                    break;
+                }
+
+                case TurnActionLimitOp limRule:
+                {
+                    var pwr = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
+                    var max = Math.Max(0, EvalStaticInt(limRule.MaxRemaining, values));
+                    var displayAmt = pwr.ConfigureTurnActionLimit(sourceCard, sourceSsaCard, limRule.Action, max, limRule.Lifetime);
+                    await PowerCmd.Apply(choiceContext, pwr, owner.Creature, displayAmt, owner.Creature, sourceCard);
+                    break;
+                }
+
+                case TurnCardMultiplierOp ordRule:
+                {
+                    var pwr = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
+                    var pct = EvalStaticInt(ordRule.PercentDelta, values);
+                    var maxCards = Math.Max(1, EvalStaticInt(ordRule.MaxCardsPerTurn, values));
+                    var displayAmt = pwr.ConfigureTurnCardMultiplier(sourceCard, sourceSsaCard, ordRule.Stat, ordRule.PredicateId, pct, maxCards, ordRule.Lifetime);
+                    await PowerCmd.Apply(choiceContext, pwr, owner.Creature, displayAmt, owner.Creature, sourceCard);
                     break;
                 }
 
@@ -1050,8 +1089,17 @@ internal static class SsaSts2Executor
                 case "strength_loss_this_turn":
                     await PowerCmd.Apply<ManglePower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
+                case "vigor":
+                    await PowerCmd.Apply<VigorPower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    break;
                 case "dexterity":
                     await PowerCmd.Apply<DexterityPower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    break;
+                case "thorns":
+                    await PowerCmd.Apply<ThornsPower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    break;
+                case "artifact":
+                    await PowerCmd.Apply<ArtifactPower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
                 case "plating":
                     await PowerCmd.Apply<PlatingPower>(choiceContext, target, amt, owner.Creature, sourceCard);
@@ -1059,11 +1107,29 @@ internal static class SsaSts2Executor
                 case "intangible":
                     await PowerCmd.Apply<IntangiblePower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
+                case "energy_next_turn":
+                    await PowerCmd.Apply<EnergyNextTurnPower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    break;
+                case "draw_next_turn":
+                    await PowerCmd.Apply<DrawCardsNextTurnPower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    break;
+                case "block_next_turn":
+                    await PowerCmd.Apply<BlockNextTurnPower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    break;
+                case "stretch":
+                    await PowerCmd.Apply<StretchPower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    break;
+                case "aim":
+                    await PowerCmd.Apply<AimPower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    break;
                 case "focus":
                     await PowerCmd.Apply<FocusPower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
                 case "doom":
                     await PowerCmd.Apply<DoomPower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    break;
+                case "impaled":
+                    await PowerCmd.Apply<ImpaledPower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
                 case "poison":
                     await PowerCmd.Apply<PoisonPower>(choiceContext, target, amt, owner.Creature, sourceCard);
@@ -1092,6 +1158,14 @@ internal static class SsaSts2Executor
             case "star": await PlayerCmd.GainStars(amount, owner); break;
             case "gold": await PlayerCmd.GainGold(amount, owner); break;
             case "forge": await ForgeCmd.Forge(amount, owner, sourceCard); break;
+            case "orb_slot": await OrbCmd.AddSlots(owner, amount); break;
+            case "osty_summon":
+                await CreatureCmd.TriggerAnim(
+                    owner.Creature,
+                    MegaCrit.Sts2.Core.Models.Characters.Necrobinder.GetSummonAnimIfApplicable(owner.Character),
+                    MegaCrit.Sts2.Core.Models.Characters.Necrobinder.GetSummonDelayIfApplicable(owner.Character));
+                await OstyCmd.Summon(choiceContext, owner, amount, sourceCard);
+                break;
             case "arrow_slot":
                 for (var k = 0; k < amount; k++)
                     ArrowCmd.GainArrowSlot(owner);
@@ -1157,6 +1231,7 @@ internal static class SsaSts2Executor
                 case "frost": await OrbCmd.Channel<FrostOrb>(choiceContext, owner); break;
                 case "dark": await OrbCmd.Channel<DarkOrb>(choiceContext, owner); break;
                 case "plasma": await OrbCmd.Channel<PlasmaOrb>(choiceContext, owner); break;
+                case "glass": await OrbCmd.Channel<GlassOrb>(choiceContext, owner); break;
             }
         }
     }
@@ -1260,11 +1335,20 @@ internal static class SsaSts2Executor
     {
         "strength" or "strength_gain" => actor.GetPowerAmount<StrengthPower>(),
         "strength_this_turn" => actor.Powers.OfType<TemporaryStrengthPower>().Sum(p => p.Amount),
+        "vigor" => actor.GetPowerAmount<VigorPower>(),
         "dexterity" => actor.GetPowerAmount<DexterityPower>(),
+        "thorns" => actor.GetPowerAmount<ThornsPower>(),
+        "artifact" => actor.GetPowerAmount<ArtifactPower>(),
         "plating" => actor.GetPowerAmount<PlatingPower>(),
         "intangible" => actor.GetPowerAmount<IntangiblePower>(),
+        "energy_next_turn" => actor.GetPowerAmount<EnergyNextTurnPower>(),
+        "draw_next_turn" => actor.GetPowerAmount<DrawCardsNextTurnPower>(),
+        "block_next_turn" => actor.GetPowerAmount<BlockNextTurnPower>(),
+        "stretch" => actor.GetPowerAmount<StretchPower>(),
+        "aim" => actor.GetPowerAmount<AimPower>(),
         "focus" => actor.GetPowerAmount<FocusPower>(),
         "doom" => actor.GetPowerAmount<DoomPower>(),
+        "impaled" => actor.GetPowerAmount<ImpaledPower>(),
         "poison" => actor.GetPowerAmount<PoisonPower>(),
         "vulnerable" => actor.GetPowerAmount<VulnerablePower>(),
         "weak" => actor.GetPowerAmount<WeakPower>(),
@@ -1278,6 +1362,8 @@ internal static class SsaSts2Executor
         {
             "cards_exhausted_this_turn" => history.Entries.OfType<CardExhaustedEntry>()
                 .Count(e => e.HappenedThisTurn(combatState) && e.Card.Owner == owner),
+            "cards_played_this_turn" => history.CardPlaysStarted
+                .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner),
             "attacks_played_this_turn" => history.CardPlaysStarted
                 .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner && e.CardPlay.Card.Type == StsCardType.Attack),
             "hp_loss_events_this_turn" => history.Entries.OfType<DamageReceivedEntry>()
@@ -1306,6 +1392,7 @@ internal static class SsaSts2Executor
             "frost" => orbs.Any(o => o is FrostOrb),
             "dark" => orbs.Any(o => o is DarkOrb),
             "plasma" => orbs.Any(o => o is PlasmaOrb),
+            "glass" => orbs.Any(o => o is GlassOrb),
             _ => false
         };
     }

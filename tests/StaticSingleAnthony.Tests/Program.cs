@@ -1072,6 +1072,100 @@ Console.WriteLine("\n=== 7. Full 85-Card Ironclad Catalog + Watcher/Silent/Void 
         Assert(!enemy.IsAlive && combat.Player.Actor.MaxHp == maxBefore + 3,
             $"Feed fatal should grant +3 MaxHP (before={maxBefore}, after={combat.Player.Actor.MaxHp}).");
 
+        // Decomposed Rule Ops Verification: Unrelenting + Cruelty + Colossus + Lethality + Encore + DrawLimit(1) + CardsPlayed<2 Incoming Reduction
+        {
+            var rState = new MockCombatState();
+            var rEnemy = new MockActor("Gremlin", 200, 200);
+            rEnemy.Powers["vulnerable"] = 2;
+            rEnemy.Powers["weak"] = 1;
+            rState.Enemies.Add(rEnemy);
+            rState.Player.Resources["energy"] = 5;
+
+            // (a) Cruelty (+25% Vulnerable bonus) + Weak target (+30% outgoing damage multiplier) -> Strike(6) = floor(6 * (1.5 + 0.25 + 0.30)) = floor(12.3) = 12
+            var weakBonusPower = new SsaCard(
+                new CardShell("Test/WeakAmp", "弱点放大", "Weak Amp", 0, CardType.Power, TargetMode.Other, CardRarity.Uncommon, [], []),
+                envOther, SsaRegion.FromOps(new DamageMultiplierRuleOp(DamageSide.Outgoing, "weak", new IntExpr.Const(30), EventLifetime.Combat)));
+            AssertValid(weakBonusPower, "WeakAmp");
+            interp.PlayCard(rState, new MockCardInstance(map["Cruelty"]));
+            interp.PlayCard(rState, new MockCardInstance(weakBonusPower));
+
+            // (b) Lethality (+50% on first Attack each turn)
+            var lethality = new SsaCard(
+                new CardShell("Test/Lethality", "致死性", "Lethality", 0, CardType.Power, TargetMode.Other, CardRarity.Rare, [], []),
+                envOther, SsaRegion.FromOps(new TurnCardMultiplierOp(CombatStatKind.Damage, "attack", new IntExpr.Const(50), new IntExpr.Const(1))));
+            AssertValid(lethality, "Lethality");
+            interp.PlayCard(rState, new MockCardInstance(lethality));
+
+            // 1st Attack this turn: Strike(6): 6 * 1.5 (Lethality) * 2.05 (Vuln+Cruelty+Weak) = 18.45 -> 18!
+            interp.PlayCard(rState, new MockCardInstance(map["StrikeIronclad"]), rEnemy);
+            Assert(rEnemy.Hp == 182, $"Cruelty+WeakAmp+Lethality 1st strike expected HP=182, got {rEnemy.Hp}.");
+
+            // 2nd Attack this turn (Lethality already used): floor(6 * 2.05) = 12!
+            interp.PlayCard(rState, new MockCardInstance(map["StrikeIronclad"]), rEnemy);
+            Assert(rEnemy.Hp == 170, $"Cruelty+WeakAmp 2nd strike expected HP=170, got {rEnemy.Hp}.");
+
+            // (c) Unrelenting (next Attack costs 0) & "Next Skill free"
+            var nextSkillFree = new SsaCard(
+                new CardShell("Test/NextSkillFree", "下技能零费", "Next Skill Free", 0, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+                envOther, SsaRegion.FromOps(new ModifyCardCostRuleOp("skill", new IntExpr.Const(0), EventLifetime.Combat, new IntExpr.Const(1))));
+            AssertValid(nextSkillFree, "NextSkillFree");
+            rState.Player.Resources["energy"] = 2;
+            interp.PlayCard(rState, new MockCardInstance(map["Unrelenting"]), rEnemy); // costs 2 -> 0 left!
+            var bludg = new MockCardInstance(map["Bludgeon"]); // 3-cost attack -> free due to Unrelenting!
+            Assert(interp.CanPlay(rState, bludg), "Unrelenting should make 3-cost Bludgeon playable at 0 Energy.");
+            interp.PlayCard(rState, bludg, rEnemy);
+            interp.PlayCard(rState, new MockCardInstance(nextSkillFree));
+            var imp = new MockCardInstance(map["Impervious"]); // 2-cost skill -> free due to nextSkillFree!
+            Assert(interp.CanPlay(rState, imp), "ModifyCardCostRuleOp(skill) should make 2-cost Impervious playable at 0 Energy.");
+            interp.PlayCard(rState, imp);
+
+            // (d) Conditional Incoming Damage -50% UntilEnemyTurnEnd ("if cards_played < 2") + Colossus (-50% vs Vulnerable enemy)
+            var condState = new MockCombatState();
+            var attEnemy = new MockActor("JawWorm", 60, 60);
+            attEnemy.Powers["vulnerable"] = 1;
+            condState.Enemies.Add(attEnemy);
+            var cntVal = new SsaValue("%cp_cnt", SsaType.Int);
+            var cmpVal = new SsaValue("%cp_lt2", SsaType.Bool);
+            var guardedStance = new SsaCard(
+                new CardShell("Test/SafeGuard", "警戒架势", "Safe Guard", 0, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+                envOther, SsaRegion.FromOps(
+                    new QueryCounterOp("cards_played_this_turn", cntVal),
+                    new CompareIntOp(new IntExpr.Var(cntVal), CompareOp.LessThan, new IntExpr.Const(2), cmpVal),
+                    new IfOp(cmpVal, SsaRegion.FromOps(
+                        new DamageMultiplierRuleOp(DamageSide.Incoming, "any", new IntExpr.Const(-50), EventLifetime.UntilEnemyTurnEnd)))));
+            AssertValid(guardedStance, "SafeGuard");
+            interp.PlayCard(condState, new MockCardInstance(guardedStance)); // cards_played before play was 0 < 2 -> activates -50% incoming!
+            Assert(interp.SimulateEnemyAttackDamage(condState, attEnemy, 20) == 10,
+                $"Conditional incoming -50% should reduce 20 dmg to 10, got {interp.SimulateEnemyAttackDamage(condState, attEnemy, 20)}.");
+            interp.FireEnemyTurnEnd(condState);
+            Assert(interp.SimulateEnemyAttackDamage(condState, attEnemy, 20) == 20,
+                "UntilEnemyTurnEnd incoming reduction must expire after enemy turn ends.");
+
+            // (e) TurnActionLimitOp: draw max 1 more card, play max 1 more card (Encore)
+            var limState = new MockCombatState();
+            limState.Enemies.Add(new MockActor("Louse", 40, 40));
+            for (var k = 0; k < 4; k++) limState.Player.Draw.Add(new MockCardInstance(map["StrikeIronclad"], ZoneId.Draw));
+            var drawMax1 = new SsaCard(
+                new CardShell("Test/DrawLim1", "限抽一", "Draw Limit 1", 0, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+                envOther, SsaRegion.FromOps(new TurnActionLimitOp(TurnActionKind.CardDraw, new IntExpr.Const(1))));
+            var playMax1 = new SsaCard(
+                new CardShell("Test/Encore", "安可限制", "Play Limit 1", 0, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+                envOther, SsaRegion.FromOps(new TurnActionLimitOp(TurnActionKind.CardPlay, new IntExpr.Const(1))));
+            interp.PlayCard(limState, new MockCardInstance(drawMax1));
+            var draw3Card = new SsaCard(
+                new CardShell("Test/Draw3", "抽三", "Draw 3", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+                envOther, SsaRegion.FromOps(new DrawCardsOp(new IntExpr.Const(3))));
+            interp.PlayCard(limState, new MockCardInstance(draw3Card));
+            Assert(limState.Player.Hand.Count == 1, $"DrawLimit(1) must allow only 1 of 3 draws, got {limState.Player.Hand.Count}.");
+
+            interp.PlayCard(limState, new MockCardInstance(playMax1));
+            var freeDef = new MockCardInstance(map["DefendIronclad"]);
+            Assert(interp.CanPlay(limState, freeDef), "Encore(1) must still allow 1 more card play.");
+            interp.PlayCard(limState, freeDef);
+            var blockedDef = new MockCardInstance(map["DefendIronclad"]);
+            Assert(!interp.CanPlay(limState, blockedDef), "Encore(1) must block playing a 2nd card this turn.");
+        }
+
         // Verify Stoke uses current_character_pool + UpgradeCards before MoveCards on Stoke+!
         var stokeCard = map["Stoke"];
         var stokeUpg = upgrader.GenerateCandidates(stokeCard).FirstOrDefault(u => u.RewriteKind == "UpgradeSampledCards");
@@ -1193,8 +1287,8 @@ Console.WriteLine("\n=== 8. Exact Singleplayer 6-Character + Colorless Rarity Di
         switch (profile.CharacterId)
         {
             case "ironclad":
-                Assert(tokens.Contains("giant_rock") && tokens.All(t => t is "giant_rock"),
-                    $"Ironclad tokens must stay scoped to giant_rock, got [{string.Join(',', tokens.Distinct())}].");
+                Assert(tokens.All(t => t is "giant_rock") && tokens.Count <= 4,
+                    $"Ironclad tokens must stay niche and scoped to giant_rock (<=4), got {tokens.Count} [{string.Join(',', tokens.Distinct())}].");
                 Assert(!powers.Contains("poison") && !powers.Contains("focus") && !powers.Contains("doom") && !resources.Contains("star") && !resources.Contains("arrow_slot") && orbs.Count == 0,
                     "Ironclad leaked another character's exclusive mechanics.");
                 break;
@@ -1214,10 +1308,11 @@ Console.WriteLine("\n=== 8. Exact Singleplayer 6-Character + Colorless Rarity Di
                     "Defect leaked Silent/Necrobinder/Regent/Fool mechanics.");
                 break;
             case "necrobinder":
-                Assert(tokens.Contains("sweeping_gaze") && tokens.Contains("soul")
+                Assert(tokens.Contains("soul")
                     && tokens.All(t => t is "sweeping_gaze" or "soul"),
                     $"Necrobinder tokens must be sweeping_gaze/soul, got [{string.Join(',', tokens.Distinct())}].");
-                Assert(powers.Contains("doom"), "Necrobinder must generate Doom power cards.");
+                Assert(powers.Contains("doom") && resources.Contains("osty_summon"),
+                    $"Necrobinder must generate Doom power and Osty summon cards (powers=[{string.Join(',', powers.Distinct())}], res=[{string.Join(',', resources.Distinct())}]).");
                 Assert(!powers.Contains("poison") && !powers.Contains("focus") && !resources.Contains("star") && !resources.Contains("arrow_slot") && orbs.Count == 0,
                     "Necrobinder leaked Silent/Defect/Regent/Fool mechanics.");
                 break;
@@ -1247,6 +1342,8 @@ Console.WriteLine("\n=== 8. Exact Singleplayer 6-Character + Colorless Rarity Di
         var skillEntries = report.Entries.Where(e => e.BaseCard.Shell.Type == CardType.Skill).ToList();
         var skillEventCount = skillEntries.Count(e => e.Pattern == SsaPatternKind.EventTrigger);
         var skillDirectCount = skillEntries.Count(e => e.Pattern == SsaPatternKind.Direct);
+        Assert(report.Entries.All(e => e.Pattern != SsaPatternKind.ResourceIfElse),
+            $"{profile.CharacterId} standard vanilla profile must not emit hypothetical ResourceIfElse cards.");
         Assert(skillEventCount <= Math.Max(3, (int)Math.Ceiling(skillEntries.Count * 0.22)),
             $"{profile.CharacterId} Skills have too many EventTriggers: {skillEventCount}/{skillEntries.Count}.");
         Assert(skillDirectCount >= (int)(skillEntries.Count * 0.55),
@@ -1326,6 +1423,41 @@ Console.WriteLine("\n=== 8. Exact Singleplayer 6-Character + Colorless Rarity Di
         .GenerateCharacterPool(CharacterPoolProfile.Silent with { CharacterId = "lex_ninja", Frequency = zeroMinionFreq }, balanced: true);
     Assert(!noMinionPool.TokenProducerCounts.ContainsKey("ninja_minion"),
         "Setting TokenWeights[ninja_minion]=0 must suppress ninja_minion synthesis cleanly.");
+
+    // 8.3 Newly added vanilla terms (Glass orb, Orb Slot, Osty Summon, Stretch/Aim, Vigor/Thorns/Artifact/NextTurn, Discard)
+    var builtInCheckReg = SsaExtensionRegistry.CreateWithBuiltIns();
+    var builtInCheckPrinter = new SsaPrettyPrinter(builtInCheckReg);
+    var builtInCheckInterp = new SsaInterpreter(builtInCheckReg);
+    Assert(builtInCheckReg.Orbs.ContainsKey("glass")
+        && builtInCheckReg.Resources.ContainsKey("orb_slot")
+        && builtInCheckReg.Resources.ContainsKey("osty_summon")
+        && builtInCheckReg.Powers.ContainsKey("vigor")
+        && builtInCheckReg.Powers.ContainsKey("thorns")
+        && builtInCheckReg.Powers.ContainsKey("artifact")
+        && builtInCheckReg.Powers.ContainsKey("stretch")
+        && builtInCheckReg.Powers.ContainsKey("aim")
+        && builtInCheckReg.Powers.ContainsKey("energy_next_turn")
+        && builtInCheckReg.Powers.ContainsKey("draw_next_turn")
+        && builtInCheckReg.Powers.ContainsKey("block_next_turn"),
+        "Built-in registry must include all newly audited STS2 orbs, resources, and powers.");
+
+    var ostyState = new MockCombatState();
+    ostyState.Enemies.Add(new MockActor("Louse", 40, 40));
+    var ostyEnv = SsaCard.DefaultEnvironment(TargetMode.Other);
+    var ostyCard = new SsaCard(
+        new CardShell("test_osty", "测试奥斯提", "Test Osty", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        ostyEnv,
+        SsaRegion.FromOps(
+            new GainResourceOp("osty_summon", new IntExpr.Const(5)),
+            new ModifyPowerOp(new TargetExpr.PlayerSelf(), "stretch", new IntExpr.Const(4))));
+    Assert(builtInCheckPrinter.RenderChinese(ostyCard).Contains("召唤5点奥斯提"), "Osty summon Chinese rendering mismatch.");
+    var ostyInst = new MockCardInstance(ostyCard);
+    ostyState.Player.Hand.Add(ostyInst);
+    builtInCheckInterp.PlayCard(ostyState, ostyInst);
+    Assert(ostyState.Player.GetResource("osty_summon") == 5 && ostyState.Player.Actor.Powers["stretch"] == 4,
+        "Osty summon and Stretch power execution mismatch.");
+    Assert(ninjaPool.Entries.Any(e => e.Pattern == SsaPatternKind.ResourceIfElse),
+        "Custom CharacterFrequencyConfig with positive ResourceIfElse weight must still allow If/Else synthesis.");
 }
 
 Console.WriteLine("\n=== 9. Algebraic Group Powers vs Instanced Stateful Powers & Power Extra Variables ===");

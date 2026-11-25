@@ -140,7 +140,7 @@ public static class IroncladCatalog
             // 07. BattleTrance
             MakeSkill("BattleTrance", "战斗专注", "Battle Trance", 0, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new DrawCardsOp(C(3)),
-                new ApplyRuleOp("prevent_draw_this_turn"))),
+                new TurnActionLimitOp(TurnActionKind.CardDraw, C(0, false), EventLifetime.ThisTurn))),
 
             // 08. BloodWall
             MakeSkill("BloodWall", "血墙", "Blood Wall", 2, CardRarity.Common, TargetMode.Other, _ => SsaRegion.FromOps(
@@ -205,7 +205,7 @@ public static class IroncladCatalog
             // 19. Colossus
             MakeSkill("Colossus", "巨像", "Colossus", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(4), DamageProps.Powered),
-                new ApplyRuleOp("vulnerable_enemy_damage_reduction_this_turn", C(50)))),
+                new DamageMultiplierRuleOp(DamageSide.Incoming, "vulnerable", C(-50, false), EventLifetime.UntilEnemyTurnEnd))),
 
             // 20. Conflagration
             MakeStrike("Conflagration", "焚烧", "Conflagration", 1, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
@@ -213,7 +213,7 @@ public static class IroncladCatalog
 
             // 21. Corruption
             MakePower("Corruption", "腐化", "Corruption", 3, CardRarity.Ancient, () => SsaRegion.FromOps(
-                new ApplyRuleOp("skills_cost_zero"),
+                new ModifyCardCostRuleOp("skill", C(0, false), EventLifetime.Combat),
                 GuardCardEvent("card_played", EventLifetime.Combat, "skill", [new ExhaustCardsOp(evCard)]))),
 
             // 22. CrimsonMantle
@@ -227,7 +227,7 @@ public static class IroncladCatalog
 
             // 23. Cruelty
             MakePower("Cruelty", "残酷", "Cruelty", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
-                new ApplyRuleOp("vulnerable_enemy_damage_bonus", C(25)))),
+                new DamageMultiplierRuleOp(DamageSide.Outgoing, "vulnerable", C(25), EventLifetime.Combat))),
 
             // 24. DarkEmbrace
             MakePower("DarkEmbrace", "黑暗之拥", "Dark Embrace", 2, CardRarity.Rare, () => SsaRegion.FromOps(
@@ -610,12 +610,12 @@ public static class IroncladCatalog
 
             // 81. Unmovable
             MakePower("Unmovable", "坚定不移", "Unmovable", 2, CardRarity.Rare, () => SsaRegion.FromOps(
-                new ApplyRuleOp("first_card_block_doubled_each_turn"))),
+                new TurnCardMultiplierOp(CombatStatKind.Block, "gains_block", C(100, false), C(1, false), EventLifetime.Combat))),
 
             // 82. Unrelenting
             MakeStrike("Unrelenting", "无情猛攻", "Unrelenting", 2, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(14), C(1), DamageProps.Powered),
-                new ApplyRuleOp("next_attack_free", C(1)))),
+                new ModifyCardCostRuleOp("attack", C(0, false), EventLifetime.Combat, MaxCount: C(1)))),
 
             // 83. Uppercut
             MakeStrike("Uppercut", "上勾拳", "Uppercut", 2, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(

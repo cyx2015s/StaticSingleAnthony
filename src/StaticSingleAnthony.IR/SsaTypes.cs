@@ -75,8 +75,27 @@ public enum EventLifetime
 {
     Immediate,
     ThisTurn,
+    UntilEnemyTurnEnd,
     Combat,
     WhileInZone
+}
+
+public enum DamageSide
+{
+    Outgoing,
+    Incoming
+}
+
+public enum TurnActionKind
+{
+    CardDraw,
+    CardPlay
+}
+
+public enum CombatStatKind
+{
+    Damage,
+    Block
 }
 
 public enum SelectionMode

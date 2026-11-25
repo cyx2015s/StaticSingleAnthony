@@ -151,8 +151,16 @@ public sealed class SsaSynthesizer(
             }
 
             var keywords = new List<CardKeyword>();
-            if (actualType == CardType.Skill && baseCost >= 1 && _rng.Next(6) == 0)
+            if (actualType == CardType.Skill && baseCost >= 1 && _rng.NextDouble() < 0.14 * tracker.KeywordWeight("exhaust"))
                 keywords.Add(CardKeyword.Exhaust);
+            if (actualType != CardType.Power && _rng.NextDouble() < 0.06 * tracker.KeywordWeight("retain"))
+                keywords.Add(CardKeyword.Retain);
+            if (!keywords.Contains(CardKeyword.Retain) && _rng.NextDouble() < 0.05 * tracker.KeywordWeight("ethereal"))
+                keywords.Add(CardKeyword.Ethereal);
+            if (actualType != CardType.Attack && _rng.NextDouble() < 0.04 * tracker.KeywordWeight("innate"))
+                keywords.Add(CardKeyword.Innate);
+            if (actualType != CardType.Power && tracker.KeywordWeight("sly") > 1.0 && _rng.NextDouble() < 0.06 * tracker.KeywordWeight("sly"))
+                keywords.Add(CardKeyword.Sly);
 
             var shell = new CardShell($"gen_{seed}_{attempt}", "随机生成牌", "Generated Card",
                 finalCost, actualType, target, rarity, keywords, customKeywords);
@@ -396,12 +404,21 @@ public sealed class SsaSynthesizer(
             }
             else
             {
-                // ApplyRule utility (keep block / next attack free)
-                var rules = registry.GetAllowedRules(characterId).Where(r => r.Id is "keep_block_next_turn" or "next_attack_free").ToArray();
-                if (rules.Length > 0)
+                // Composable utility rules (keep block next turn OR next matching Attack/Skill/custom card free)
+                if (_rng.Next(2) == 0 && registry.Rules.ContainsKey("keep_block_next_turn"))
                 {
-                    var pickedRule = rules[_rng.Next(rules.Length)];
-                    direct.Add(new ApplyRuleOp(pickedRule.Id, pickedRule.ValuePerStack > 0 ? new IntExpr.Const(1) : null));
+                    direct.Add(new ApplyRuleOp("keep_block_next_turn"));
+                }
+                else
+                {
+                    var preds = registry.GetAllowedPredicates(characterId)
+                        .Where(p => p.Id is not ("any" or "non_attack" or "status" or "gains_block"))
+                        .ToArray();
+                    if (preds.Length > 0)
+                    {
+                        var pickedPred = PickWeighted(preds, p => tracker.PredicateSlotWeight(p));
+                        direct.Add(new ModifyCardCostRuleOp(pickedPred.Id, new IntExpr.Const(0, false), EventLifetime.Combat, new IntExpr.Const(1)));
+                    }
                 }
             }
         }
@@ -454,7 +471,7 @@ public sealed class SsaSynthesizer(
     {
         var ops = new List<SsaOp>();
         var cardParam = scopedParams.FirstOrDefault(p => p.Type == SsaType.CardRef);
-        var prevChoice = -1;
+        var usedChoices = new HashSet<int>();
 
         var positiveTokens = registry.GetAllowedTokens(characterId, randomSlotOnly: true)
             .Where(t => t.BaseValue > 0 && t.Category != DerivedCardCategory.Status && tracker.TokenSlotWeight(t.Id) > 0.0)
@@ -476,6 +493,8 @@ public sealed class SsaSynthesizer(
             .ToArray();
         var isColorless = string.Equals(characterId, "colorless", StringComparison.OrdinalIgnoreCase);
 
+        var allowSamplePool = isColorless || string.Equals(characterId, "regent", StringComparison.OrdinalIgnoreCase);
+
         for (var i = 0; i < count; i++)
         {
             var candidates = new List<(string Family, int Choice)>
@@ -491,10 +510,10 @@ public sealed class SsaSynthesizer(
             if (allowedOrbs.Length > 0 && string.Equals(characterId, "defect", StringComparison.OrdinalIgnoreCase)) candidates.Add(("orb", 5));
             if (statusTokens.Length > 0 && (string.Equals(characterId, "defect", StringComparison.OrdinalIgnoreCase) || string.Equals(characterId, "fool", StringComparison.OrdinalIgnoreCase)))
                 candidates.Add(("status_draw", 6));
-            else
-                candidates.Add(("draw", 60));
-            if (isColorless) candidates.Add(("sample_pool", 7));
+            candidates.Add(("draw", 60));
+            if (allowSamplePool) candidates.Add(("sample_pool", 7));
             if (cardParam is not null) candidates.Add(("clone", 8));
+            if (tracker.ActionWeight("discard") > 0.0) candidates.Add(("discard", 9));
 
             int choice;
             if (forceDamage && i == 0)
@@ -503,11 +522,13 @@ public sealed class SsaSynthesizer(
             }
             else
             {
-                var filtered = candidates.Where(c => i == 0 || c.Choice != prevChoice).ToArray();
-                if (filtered.Length == 0) filtered = [.. candidates];
+                var weighted = candidates.Where(c => tracker.ActionWeight(c.Family) > 0.0).ToArray();
+                if (weighted.Length == 0) weighted = [.. candidates];
+                var filtered = weighted.Where(c => !usedChoices.Contains(c.Choice)).ToArray();
+                if (filtered.Length == 0) filtered = weighted;
                 choice = PickWeighted(filtered, c => tracker.ActionWeight(c.Family)).Choice;
             }
-            prevChoice = choice;
+            usedChoices.Add(choice);
             switch (choice)
             {
                 case 0:
@@ -549,7 +570,9 @@ public sealed class SsaSynthesizer(
                     var resAmt = rs.Id switch
                     {
                         "forge" => _rng.Next(4, 9),
+                        "osty_summon" => _rng.Next(4, 9),
                         "star" => _rng.Next(1, 3),
+                        "orb_slot" => _rng.Next(1, 3),
                         _ => 1
                     };
                     ops.Add(new GainResourceOp(rs.Id, new IntExpr.Const(resAmt)));
@@ -570,7 +593,7 @@ public sealed class SsaSynthesizer(
                 case 60:
                     ops.Add(new DrawCardsOp(new IntExpr.Const(1)));
                     break;
-                case 7 when isColorless:
+                case 7 when allowSamplePool:
                 {
                     var pBag = new SsaValue(Fresh("cpool"), SsaType.CardBag);
                     ops.Add(new SamplePoolOp("colorless_pool", new IntExpr.Const(1), "any", pBag));
@@ -582,6 +605,14 @@ public sealed class SsaSynthesizer(
                     ops.Add(new CloneCardOp(cardParam, new IntExpr.Const(1), cp));
                     ops.Add(new MoveCardsOp(cp, ZoneId.Hand));
                     break;
+                case 9:
+                {
+                    var dSel = new SsaValue(Fresh("dis"), SsaType.CardBag);
+                    ops.Add(new DrawCardsOp(new IntExpr.Const(_rng.Next(1, 3))));
+                    ops.Add(new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, new IntExpr.Const(1), "any", dSel));
+                    ops.Add(new DiscardCardsOp(dSel));
+                    break;
+                }
                 default:
                     ops.Add(new GainBlockOp(player, new IntExpr.Const(_rng.Next(4, 9)), DamageProps.Powered));
                     break;

@@ -345,6 +345,58 @@ public sealed record ApplyRuleOp(string RuleId, IntExpr? Amount = null) : SsaOp
         Amount is null ? [] : Ref(Amount);
 }
 
+/// <summary>
+/// Overrides the combat energy cost of cards matching PredicateId (optionally for up to MaxCount plays).
+/// Unifies "next N matching cards cost 0" (Unrelenting / FreeSkill) and "all matching cards cost C" (Corruption).
+/// </summary>
+public sealed record ModifyCardCostRuleOp(
+    string PredicateId,
+    IntExpr NewCost,
+    EventLifetime Lifetime = EventLifetime.Combat,
+    IntExpr? MaxCount = null) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() =>
+        MaxCount is null ? Ref(NewCost) : Ref(NewCost).Concat(Ref(MaxCount));
+}
+
+/// <summary>
+/// Modifies outgoing or incoming powered attack damage by PercentDelta when the opposing actor matches ActorConditionId
+/// ("any" or a registered PowerId such as "vulnerable", "weak", "impaled").
+/// </summary>
+public sealed record DamageMultiplierRuleOp(
+    DamageSide Side,
+    string ActorConditionId,
+    IntExpr PercentDelta,
+    EventLifetime Lifetime = EventLifetime.Combat) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(PercentDelta);
+}
+
+/// <summary>
+/// Caps how many additional draws or card plays the player can perform during Lifetime (e.g. Battle Trance = 0 draws, Encore = N plays).
+/// </summary>
+public sealed record TurnActionLimitOp(
+    TurnActionKind Action,
+    IntExpr MaxRemaining,
+    EventLifetime Lifetime = EventLifetime.ThisTurn) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(MaxRemaining);
+}
+
+/// <summary>
+/// Modifies Damage or Block by PercentDelta on the first MaxCardsPerTurn matching cards played each turn
+/// (e.g. Unmovable = +100% Block on first Block card; Lethality = +50% Damage on first Attack).
+/// </summary>
+public sealed record TurnCardMultiplierOp(
+    CombatStatKind Stat,
+    string PredicateId,
+    IntExpr PercentDelta,
+    IntExpr MaxCardsPerTurn,
+    EventLifetime Lifetime = EventLifetime.Combat) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(PercentDelta).Concat(Ref(MaxCardsPerTurn));
+}
+
 public sealed record ModifyCardOp(
     SsaValue CardOrBag,
     CardModKind Kind,

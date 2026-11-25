@@ -149,6 +149,31 @@ public sealed class ArmedEventListener(
     public Dictionary<string, int> InstanceState { get; } = new(StringComparer.Ordinal);
 }
 
+public sealed class ActiveCardCostRule(
+    string predicateId,
+    int newCost,
+    EventLifetime lifetime,
+    int? remainingCount)
+{
+    public string PredicateId { get; } = predicateId;
+    public int NewCost { get; } = newCost;
+    public EventLifetime Lifetime { get; } = lifetime;
+    public int? RemainingCount { get; set; } = remainingCount;
+}
+
+public sealed record ActiveDamageMultiplierRule(
+    DamageSide Side,
+    string ActorConditionId,
+    int PercentDelta,
+    EventLifetime Lifetime);
+
+public sealed record ActiveTurnCardMultiplierRule(
+    CombatStatKind Stat,
+    string PredicateId,
+    int PercentDelta,
+    int MaxCardsPerTurn,
+    EventLifetime Lifetime);
+
 /// <summary>
 /// Minimal pure-C# combat simulator verifying SSA execution, closure continuations,
 /// Prelude preconditions, Passives, Replay/AutoPlay, and third-party hooks without sts2.dll.
@@ -161,6 +186,11 @@ public sealed class MockCombatState
     public HashSet<int> ArmedPassiveInstanceIds { get; } = [];
     public HashSet<string> ActiveRules { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, int> RuleAmounts { get; } = new(StringComparer.Ordinal);
+    public List<ActiveCardCostRule> CardCostRules { get; } = [];
+    public List<ActiveDamageMultiplierRule> DamageMultiplierRules { get; } = [];
+    public List<ActiveTurnCardMultiplierRule> TurnCardMultiplierRules { get; } = [];
+    public int? TurnDrawLimitRemaining { get; set; }
+    public int? TurnPlayLimitRemaining { get; set; }
     public List<string> EventLog { get; } = [];
     public Dictionary<string, Func<MockCardInstance, bool>> PredicateEvaluators { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, Func<MockCardInstance, bool>> EventDetectors { get; } = new(StringComparer.Ordinal);
@@ -170,13 +200,14 @@ public sealed class MockCombatState
     public int TurnNumber { get; private set; } = 1;
     public int NextPlayId { get; internal set; } = 1;
     public int CardsExhaustedThisTurn { get; internal set; }
+    public int CardsPlayedThisTurn { get; internal set; }
     public int AttacksPlayedThisTurn { get; internal set; }
     public int HpLossEventsThisTurn { get; internal set; }
     public int HpLossEventsCombat { get; internal set; }
     public int MelodyWahPlayedThisTurn { get; internal set; }
     public int MelodyChoPlayedThisTurn { get; internal set; }
     public int MelodyKiPlayedThisTurn { get; internal set; }
-    public bool FirstCardBlockUsedThisTurn { get; internal set; }
+    public List<MockCardInstance> PlayedCardsThisTurn { get; } = [];
     public Random CombatRng { get; } = new(42);
 
     public IEnumerable<MockCardInstance> AllDeckZones() =>
@@ -185,6 +216,7 @@ public sealed class MockCombatState
     public int GetCounter(string counterId) => counterId switch
     {
         "cards_exhausted_this_turn" => CardsExhaustedThisTurn,
+        "cards_played_this_turn" => CardsPlayedThisTurn,
         "attacks_played_this_turn" => AttacksPlayedThisTurn,
         "hp_loss_events_this_turn" => HpLossEventsThisTurn,
         "hp_loss_events_combat" => HpLossEventsCombat,
@@ -204,6 +236,9 @@ public sealed class MockCombatState
         c.CurrentCardDefinition.Shell.Id.Contains(tag, StringComparison.OrdinalIgnoreCase)
         || c.CurrentCardDefinition.Shell.CustomKeywords.Any(k => string.Equals(k, tag, StringComparison.OrdinalIgnoreCase));
 
+    private static bool HasGainBlockOp(SsaRegion region) =>
+        region.Operations.Any(op => op is GainBlockOp || op.ChildRegions().Any(r => HasGainBlockOp(r.Region)));
+
     public MockCombatState()
     {
         PredicateEvaluators["any"] = _ => true;
@@ -211,6 +246,7 @@ public sealed class MockCombatState
         PredicateEvaluators["skill"] = c => c.CurrentCardDefinition.Shell.Type == CardType.Skill;
         PredicateEvaluators["power"] = c => c.CurrentCardDefinition.Shell.Type == CardType.Power;
         PredicateEvaluators["non_attack"] = c => c.CurrentCardDefinition.Shell.Type != CardType.Attack;
+        PredicateEvaluators["gains_block"] = c => HasGainBlockOp(c.CurrentCardDefinition.Body);
         PredicateEvaluators["strike"] = IsStrikeCard;
         PredicateEvaluators["shiv"] = c => HasKeywordTag(c, "shiv");
         PredicateEvaluators["minion"] = c => HasKeywordTag(c, "minion");

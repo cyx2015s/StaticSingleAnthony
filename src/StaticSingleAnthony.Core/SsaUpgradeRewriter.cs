@@ -217,6 +217,29 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     break;
                 }
 
+                case ModifyCardCostRuleOp mcRule when mcRule.MaxCount is IntExpr.Const { Upgradable: true } mrc:
+                    EmitOpRewrite("BoostCostRuleCount", $"{mcRule.PredicateId} free count {mrc.Value} -> {mrc.Value + 1}",
+                        mcRule with { MaxCount = mrc with { Value = mrc.Value + 1 } });
+                    break;
+
+                case DamageMultiplierRuleOp dmgRule when dmgRule.PercentDelta is IntExpr.Const { Upgradable: true } dp:
+                {
+                    var next = dp.Value < 0 ? Math.Max(-100, dp.Value - 15) : dp.Value + 15;
+                    EmitOpRewrite("BoostDamageMultiplier", $"{dp.Value}% -> {next}%",
+                        dmgRule with { PercentDelta = dp with { Value = next } });
+                    break;
+                }
+
+                case TurnActionLimitOp limRule when limRule.MaxRemaining is IntExpr.Const { Upgradable: true } lr:
+                    EmitOpRewrite("BoostTurnActionLimit", $"{limRule.Action} limit {lr.Value} -> {lr.Value + 1}",
+                        limRule with { MaxRemaining = lr with { Value = lr.Value + 1 } });
+                    break;
+
+                case TurnCardMultiplierOp ordRule when ordRule.PercentDelta is IntExpr.Const { Upgradable: true } opPct:
+                    EmitOpRewrite("BoostTurnCardMultiplier", $"{opPct.Value}% -> {opPct.Value + 25}%",
+                        ordRule with { PercentDelta = opPct with { Value = opPct.Value + 25 } });
+                    break;
+
                 case AddIntOp ai:
                 {
                     if (ai.Left is IntExpr.Const { Upgradable: true, Value: > 0 } lc)

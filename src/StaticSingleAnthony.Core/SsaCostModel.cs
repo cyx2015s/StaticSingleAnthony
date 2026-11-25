@@ -471,6 +471,50 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 return rule.BaseValue + amt * rule.ValuePerStack;
             }
 
+            case ModifyCardCostRuleOp mcRule:
+            {
+                var predSel = registry.Predicates.TryGetValue(mcRule.PredicateId, out var pd) ? pd.ExpectedZoneFraction : 0.45;
+                var newCost = EvalInt(mcRule.NewCost, env);
+                var costSav = newCost == 0 ? 1.0 : Math.Max(0.2, 1.0 - newCost * 0.4);
+                var lifetimeMult = mcRule.Lifetime == EventLifetime.ThisTurn ? 0.65 : 1.0;
+                if (mcRule.MaxCount is not null)
+                {
+                    var cnt = EvalInt(mcRule.MaxCount, env);
+                    return cnt * Math.Max(450.0, 900.0 * Math.Clamp(predSel * 2.0, 0.5, 1.4)) * costSav * lifetimeMult;
+                }
+                return 6500.0 * predSel * costSav * lifetimeMult;
+            }
+
+            case DamageMultiplierRuleOp dmgRule:
+            {
+                var pct = EvalInt(dmgRule.PercentDelta, env);
+                var condSel = dmgRule.ActorConditionId == "any" ? 1.0 : 0.55;
+                var lifetimeMult = dmgRule.Lifetime switch
+                {
+                    EventLifetime.ThisTurn or EventLifetime.UntilEnemyTurnEnd => 0.45,
+                    _ => 1.0
+                };
+                // Incoming reduction (negative PercentDelta) is beneficial; outgoing bonus (positive PercentDelta) is beneficial
+                var playerValue = dmgRule.Side == DamageSide.Incoming ? -pct : pct;
+                return playerValue * 30.0 * condSel * lifetimeMult;
+            }
+
+            case TurnActionLimitOp limRule:
+            {
+                var max = Math.Max(0.0, EvalInt(limRule.MaxRemaining, env));
+                var basePenalty = limRule.Action == TurnActionKind.CardDraw ? -620.0 : -520.0;
+                return basePenalty / (max + 1.0);
+            }
+
+            case TurnCardMultiplierOp ordRule:
+            {
+                var pct = EvalInt(ordRule.PercentDelta, env);
+                var maxCards = Math.Max(1.0, EvalInt(ordRule.MaxCardsPerTurn, env));
+                var predSel = registry.Predicates.TryGetValue(ordRule.PredicateId, out var pd) ? pd.ExpectedZoneFraction : 0.45;
+                var lifetimeMult = ordRule.Lifetime == EventLifetime.ThisTurn ? 0.45 : 1.0;
+                return (pct / 100.0) * 1750.0 * Math.Min(3.0, maxCards) * Math.Clamp(predSel * 2.0, 0.7, 1.2) * lifetimeMult;
+            }
+
             case IfOp ifOp:
             {
                 var p = Math.Clamp(env.BoolProbability.GetValueOrDefault(ifOp.Condition.Name, 0.5), 0.05, 0.95);
