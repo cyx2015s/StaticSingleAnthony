@@ -96,9 +96,9 @@ public sealed class SsaFrequencyTracker
         if (obsTotal < 2) return Math.Max(0.5, baseWeight);
 
         var obsCount = _observedCellPatterns.Where(kv => kv.Key.Type == type && kv.Key.Pattern == pattern).Sum(kv => kv.Value);
-        var obsRate = (obsCount + 0.5) / (obsTotal + 2.0);
-        var ratio = Math.Clamp(targetRate / Math.Max(0.02, obsRate), 0.15, 3.0);
-        return Math.Max(0.5, baseWeight * ratio * ratio);
+        var obsRate = (obsCount + 0.25) / (obsTotal + 1.0);
+        var ratio = Math.Clamp(targetRate / Math.Max(0.02, obsRate), 0.02, 3.0);
+        return Math.Max(0.05, baseWeight * ratio * ratio);
     }
 
     public double ActionWeight(string family) => Math.Max(0.0, _config.GetActionWeight(family));
@@ -146,8 +146,22 @@ public sealed class SsaFrequencyTracker
         return baseW * _config.GetMultiplier(_config.PredicateWeights, pred.Id);
     }
 
+    public SynthesisFreedomMode FreedomMode => _config.FreedomMode;
+
     public double KeywordWeight(string keywordId) =>
         _config.GetMultiplier(_config.KeywordWeights, keywordId, 1.0);
+
+    public double CounterSlotWeight(CounterDescriptor counter)
+    {
+        var baseW = counter.AllowedCharacters is { Count: > 0 } ? 2.5 : 1.0;
+        return baseW * _config.GetMultiplier(_config.CounterWeights, counter.Id);
+    }
+
+    public double RuleSlotWeight(string ruleId, double defaultWeight = 1.0) =>
+        _config.GetMultiplier(_config.RuleWeights, ruleId, defaultWeight);
+
+    public double IdiomWeight(string idiomId, double defaultWeight = 1.0) =>
+        _config.GetMultiplier(_config.IdiomWeights, idiomId, defaultWeight);
 
     public void Observe(SsaCard card, SsaPatternKind pattern)
     {

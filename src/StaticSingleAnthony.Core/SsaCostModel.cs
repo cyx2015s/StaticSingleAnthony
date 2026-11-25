@@ -6,6 +6,19 @@ public sealed record CostEvaluation(
     double EffectValue,
     double CostBudget,
     double KeywordAdjustment,
+    double EfficiencyScore)
+{
+    public double NormalizedValue => EffectValue + KeywordAdjustment;
+}
+
+public sealed record CostEvaluationBreakdown(
+    double RawEffectValue,
+    double PositiveValue,
+    double LinearDownside,
+    double KeywordUtility,
+    double DownsideMultiplier,
+    double NormalizedValue,
+    double PrintedCostUnits,
     double EfficiencyScore);
 
 /// <summary>
@@ -15,6 +28,7 @@ public sealed record CostEvaluation(
 /// </summary>
 public sealed class SsaCostModel(SsaExtensionRegistry registry)
 {
+    public SsaExtensionRegistry Registry => registry;
     private const double ExpectedHandSize = 4.0;
     private const double ExpectedPileSize = 4.0;
     private const double ExpectedPlayerBlock = 10.0;
@@ -28,6 +42,9 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
         public Dictionary<string, double> BagCardinality { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, double> CardUnitValue { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, double> StateExpectation { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> FatalVars { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> HandSpaceVars { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, (ZoneId Zone, string PredicateId)> FilterSources { get; } = new(StringComparer.Ordinal);
 
         public SymbolicEnv Clone()
         {
@@ -37,11 +54,24 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             foreach (var kv in BagCardinality) copy.BagCardinality[kv.Key] = kv.Value;
             foreach (var kv in CardUnitValue) copy.CardUnitValue[kv.Key] = kv.Value;
             foreach (var kv in StateExpectation) copy.StateExpectation[kv.Key] = kv.Value;
+            foreach (var fv in FatalVars) copy.FatalVars.Add(fv);
+            foreach (var hv in HandSpaceVars) copy.HandSpaceVars.Add(hv);
+            foreach (var fs in FilterSources) copy.FilterSources[fs.Key] = fs.Value;
             return copy;
         }
     }
 
     public CostEvaluation Evaluate(SsaCard card)
+    {
+        var bd = EvaluateDetailed(card);
+        return new CostEvaluation(
+            bd.RawEffectValue,
+            bd.PrintedCostUnits,
+            bd.NormalizedValue - bd.RawEffectValue,
+            bd.EfficiencyScore);
+    }
+
+    public CostEvaluationBreakdown EvaluateDetailed(SsaCard card)
     {
         var env = new SymbolicEnv();
         foreach (var p in card.EnvParameters)
@@ -82,21 +112,43 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             }
         }
 
-        var rawEffectValue = EvaluateRegion(card.Passives, env) + EvaluateRegion(card.Body, env) - prePlayCostUnits;
+        var evalPassives = EvaluateRegionWithBreakdown(card.Passives, env.Clone());
+        var evalBody = EvaluateRegionWithBreakdown(card.Body, env);
+        var positive = evalPassives.Positive + evalBody.Positive;
+        var linearDownside = evalPassives.LinearDownside + evalBody.LinearDownside + prePlayCostUnits;
+        var rawEffectValue = positive - linearDownside;
         var costUnits = EstimatePrintedCostUnits(card);
-        var keywordAdjustment = EstimateKeywordAdjustment(card, rawEffectValue);
-
-        // Net efficiency: total expected effect value + keyword utility - printed resource cost.
-        // Monotonicity invariant: lowering a divisor, raising a multiplier, widening SelectCards(1 -> All),
-        // or adding a purely beneficial keyword (like Retain on a non-0-cost card) strictly increases EfficiencyScore.
-        var efficiency = rawEffectValue + keywordAdjustment - costUnits;
-        return new CostEvaluation(rawEffectValue, costUnits, keywordAdjustment, efficiency);
+        var kwUtility = EstimateKeywordUtility(card);
+        var downsideMult = EstimateDownsideMultiplier(card, evalPassives.DownsideMultiplier * evalBody.DownsideMultiplier);
+        var preMult = rawEffectValue + kwUtility;
+        var normalized = preMult > 0.0 ? preMult / downsideMult : preMult;
+        var efficiency = normalized - costUnits;
+        return new CostEvaluationBreakdown(
+            rawEffectValue,
+            positive,
+            linearDownside,
+            kwUtility,
+            downsideMult,
+            normalized,
+            costUnits,
+            efficiency);
     }
+
+    private readonly record struct RegionEvalParts(double Positive, double LinearDownside, double DownsideMultiplier);
 
     private double EvaluateRegion(SsaRegion region, SymbolicEnv outerEnv) =>
         EvaluateRegionWithEnv(region, outerEnv.Clone());
 
     private double EvaluateRegionWithEnv(SsaRegion region, SymbolicEnv env)
+    {
+        var parts = EvaluateRegionWithBreakdown(region, env);
+        var net = parts.Positive - parts.LinearDownside;
+        return parts.DownsideMultiplier > 1.0 && net > 0.0
+            ? net / parts.DownsideMultiplier
+            : net;
+    }
+
+    private RegionEvalParts EvaluateRegionWithBreakdown(SsaRegion region, SymbolicEnv env)
     {
         foreach (var p in region.Parameters)
         {
@@ -106,10 +158,66 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 env.IntExpectation[p.Name] = 1.0;
         }
 
-        var total = 0.0;
-        foreach (var op in region.Operations)
-            total += EvaluateOp(op, env);
-        return total;
+        var positive = 0.0;
+        var linearDownside = 0.0;
+        var downsideMult = 1.0;
+
+        for (var i = 0; i < region.Operations.Count; i++)
+        {
+            var op = region.Operations[i];
+            if (op is TurnActionLimitOp lim && lim.Action == TurnActionKind.CardDraw && EvalInt(lim.MaxRemaining, env) <= 0.5)
+            {
+                downsideMult *= 1.36;
+                continue;
+            }
+            if (op is ModifyCardOp mc && mc.Kind == CardModKind.CostDelta)
+            {
+                var delta = EvalInt(mc.Amount, env);
+                if (delta > 0.0)
+                {
+                    downsideMult *= delta <= 1.5 ? 1.24 : delta <= 2.5 ? 1.66 : 2.26;
+                    continue;
+                }
+            }
+            if (op is DiscardCardsOp di && env.FilterSources.TryGetValue(di.Cards.Name, out var ds) && ds.Zone == ZoneId.Hand)
+            {
+                if (di.DiscardedResult is not null)
+                    env.BagCardinality[di.DiscardedResult.Name] = BagCount(di.Cards, env);
+                downsideMult *= 1.50;
+                continue;
+            }
+            if (op is ExhaustCardsOp ex && env.FilterSources.TryGetValue(ex.Cards.Name, out var es)
+                && es.Zone == ZoneId.Hand && es.PredicateId is "any" or "non_attack"
+                && !(ex.ExhaustedResult is not null && i + 1 < region.Operations.Count
+                     && region.Operations[i + 1] is ForEachOp fe && fe.Items.Name == ex.ExhaustedResult.Name))
+            {
+                if (ex.ExhaustedResult is not null)
+                    env.BagCardinality[ex.ExhaustedResult.Name] = BagCount(ex.Cards, env);
+                downsideMult *= 1.36;
+                continue;
+            }
+            if (op is InstantiateTokenOp tkFill
+                && tkFill.Count is IntExpr.Var hvFill
+                && env.HandSpaceVars.Contains(hvFill.Value.Name)
+                && i + 1 < region.Operations.Count
+                && region.Operations[i + 1] is MoveCardsOp mvFill
+                && mvFill.Cards.Name == tkFill.Result.Name
+                && mvFill.Destination == ZoneId.Hand)
+            {
+                // Matches AA FillHandWithDebris downside calibration (3.00x multiplier).
+                downsideMult *= 3.00;
+                i++;
+                continue;
+            }
+
+            var val = EvaluateOp(op, env);
+            if (val >= 0.0)
+                positive += val;
+            else
+                linearDownside += -val;
+        }
+
+        return new RegionEvalParts(positive, linearDownside, downsideMult);
     }
 
     private double EvaluateOp(SsaOp op, SymbolicEnv env)
@@ -117,6 +225,12 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
         switch (op)
         {
             case QueryStatOp q:
+                if (q.StatId == "hand_space")
+                {
+                    env.IntExpectation[q.Result.Name] = 5.0;
+                    env.HandSpaceVars.Add(q.Result.Name);
+                    return 0.0;
+                }
                 env.IntExpectation[q.Result.Name] = q.StatId switch
                 {
                     "block" => ExpectedPlayerBlock,
@@ -183,6 +297,12 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
 
             case CompareIntOp c:
             {
+                if (c.Left is IntExpr.Var fv && env.FatalVars.Contains(fv.Value.Name)
+                    && c.Op == CompareOp.GreaterThan && EvalInt(c.Right, env) <= 0.5)
+                {
+                    env.BoolProbability[c.Result.Name] = 0.18;
+                    return 0.0;
+                }
                 var lhs = EvalInt(c.Left, env);
                 var rhs = EvalInt(c.Right, env);
                 // Logistic smooth probability around threshold so lowering a threshold smoothly increases probability
@@ -206,6 +326,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     : 0.5;
                 env.BagCardinality[f.Result.Name] = Math.Max(0.5, baseCount * frac);
                 env.CardUnitValue[f.Result.Name] = f.PredicateId == "status" ? -350.0 : 500.0;
+                env.FilterSources[f.Result.Name] = (f.Zone, f.PredicateId);
                 return 0.0;
             }
 
@@ -292,6 +413,11 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 var targetMult = d.Target is TargetExpr.AllEnemies ? 1.55 : 1.0;
                 var val = amt * hits * 100.0 * targetMult;
                 if (d.DealtResult is not null) env.IntExpectation[d.DealtResult.Name] = amt * hits;
+                if (d.FatalCountResult is not null)
+                {
+                    env.IntExpectation[d.FatalCountResult.Name] = 0.18;
+                    env.FatalVars.Add(d.FatalCountResult.Name);
+                }
                 return val;
             }
 
@@ -380,6 +506,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     CardModKind.DamageDelta or CardModKind.BlockDelta => cnt * amt * 110.0 * lifetimeMult,
                     CardModKind.CostDelta => cnt * (-amt) * 520.0 * lifetimeMult,
                     CardModKind.SetCost => cnt * Math.Max(0.0, 2.0 - amt) * 450.0 * lifetimeMult,
+                    CardModKind.AddEthereal => -cnt * 120.0,
                     _ => 0.0
                 };
             }
@@ -482,7 +609,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     var cnt = EvalInt(mcRule.MaxCount, env);
                     return cnt * Math.Max(450.0, 900.0 * Math.Clamp(predSel * 2.0, 0.5, 1.4)) * costSav * lifetimeMult;
                 }
-                return 6500.0 * predSel * costSav * lifetimeMult;
+                return 7800.0 * predSel * costSav * lifetimeMult;
             }
 
             case DamageMultiplierRuleOp dmgRule:
@@ -689,29 +816,47 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
         return (e + s) * 850.0;
     }
 
-    private double EstimateKeywordAdjustment(SsaCard card, double rawEffectValue)
+    private double EstimateKeywordUtility(SsaCard card)
     {
         var shell = card.Shell;
         var effectiveCost = SsaPrelude.GetDisplayEnergyCost(card);
-        var adj = 0.0;
+        var util = 0.0;
         foreach (var kw in shell.Keywords)
         {
-            adj += kw switch
+            util += kw switch
             {
-                CardKeyword.Innate => 120.0,
-                CardKeyword.Retain => effectiveCost == 0 ? 40.0 : 180.0,
-                CardKeyword.Sly => 220.0,
-                CardKeyword.Exhaust => rawEffectValue > 0 ? -Math.Max(150.0, rawEffectValue * 0.22) : 100.0,
-                CardKeyword.Ethereal => -220.0,
-                CardKeyword.Unplayable => -350.0,
+                CardKeyword.Innate => 200.0,
+                CardKeyword.Retain => effectiveCost == 0 ? 180.0 : 400.0,
+                // Printed 1..3 Sly cards are budgeted against their 0/1 template cost coordinate; only 0-cost Sly needs a flat fee.
+                CardKeyword.Sly => effectiveCost == 0 ? 120.0 : 0.0,
                 _ => 0.0
             };
         }
         foreach (var ck in shell.CustomKeywords)
         {
             if (registry.CustomKeywords.TryGetValue(ck, out var desc))
-                adj += desc.EfficiencyAdjustment;
+                util += desc.EfficiencyAdjustment;
         }
-        return adj;
+        return util;
+    }
+
+    private static double EstimateDownsideMultiplier(SsaCard card, double operationMultiplier)
+    {
+        var mult = Math.Max(1.0, operationMultiplier);
+        var kws = card.Shell.Keywords;
+        var hasExhaust = kws.Contains(CardKeyword.Exhaust) && card.Shell.Type != CardType.Power;
+        var hasEthereal = kws.Contains(CardKeyword.Ethereal);
+        if (hasExhaust && hasEthereal)
+            mult *= 2.26;
+        else if (hasExhaust)
+            mult *= 1.45;
+        else if (hasEthereal)
+            mult *= 1.07;
+
+        if (kws.Contains(CardKeyword.Eternal))
+            mult *= 1.10;
+        if (kws.Contains(CardKeyword.Unplayable))
+            mult *= 1.35;
+        return mult;
     }
 }

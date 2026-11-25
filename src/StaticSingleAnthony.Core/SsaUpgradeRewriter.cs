@@ -302,6 +302,11 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     foreach (var upg in snHandler.GenerateUpgrades(cs))
                         EmitOpRewrite(upg.RewriteKind, upg.Description, upg.Rewritten);
                     break;
+
+                case CustomOp cu when registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var cuHandler):
+                    foreach (var (rk, desc, rew) in cuHandler.GenerateUpgrades(cu, _ => []))
+                        EmitOpRewrite(rk, desc, rew);
+                    break;
             }
 
             // Recurse into child regions
@@ -360,6 +365,22 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                                 [rKey] = sub
                             };
                             nextOps[i] = cs with { Regions = nextRegions };
+                            return rebuildCard(region with { Operations = nextOps });
+                        }, baseScore, candidates);
+                    }
+                    break;
+                case CustomOp cu when cu.Regions is { Count: > 0 }:
+                    foreach (var kv in cu.Regions)
+                    {
+                        var rKey = kv.Key;
+                        CollectRegionRewrites(root, kv.Value, sub =>
+                        {
+                            var nextOps = region.Operations.ToArray();
+                            var nextRegions = new Dictionary<string, SsaRegion>(cu.Regions, StringComparer.Ordinal)
+                            {
+                                [rKey] = sub
+                            };
+                            nextOps[i] = cu with { Regions = nextRegions };
                             return rebuildCard(region with { Operations = nextOps });
                         }, baseScore, candidates);
                     }

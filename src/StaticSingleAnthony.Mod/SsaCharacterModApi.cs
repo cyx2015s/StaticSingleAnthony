@@ -44,6 +44,25 @@ public static class SsaCharacterModApi
     public static SsaExtensionRegistry ExtensionRegistry => SsaRunManager.Registry;
 
     /// <summary>
+    /// Registers a first-class compound SSA statement (Cost, ZH/EN text, scaling, upgrades)
+    /// together with its live STS2 async executor so third-party mods never need to over-lower
+    /// atomic compound mechanics into fine-grained primitive ops.
+    /// </summary>
+    public static void RegisterCustomOp(
+        string ns,
+        string opcode,
+        ICustomOpHandler handler,
+        Func<CustomOp, CustomOpSts2Context, Task>? sts2Executor = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(ns);
+        ArgumentException.ThrowIfNullOrEmpty(opcode);
+        ArgumentNullException.ThrowIfNull(handler);
+        SsaRunManager.Registry.RegisterCustomOp(ns, opcode, handler);
+        if (sts2Executor is not null)
+            SsaSts2Executor.RegisterCustomOpExecutor(ns, opcode, sts2Executor);
+    }
+
+    /// <summary>
     /// Registers an external mod character (plus its rarity quotas & frequency config)
     /// for automatic takeover by StaticSingleAnthony.Mod. Must be called before ModelDb.InitIds completes
     /// (typically inside the mod's [ModInitializer]).

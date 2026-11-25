@@ -34,6 +34,7 @@ public sealed class MockActor(string name, int hp, int maxHp)
     public int Hp { get; set; } = hp;
     public int MaxHp { get; set; } = maxHp;
     public int Block { get; set; }
+    public int EmbeddedArrows { get; set; }
     public Dictionary<string, int> Powers { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, Dictionary<string, object?>> PowerExtraState { get; } = new(StringComparer.Ordinal);
     public bool IsAlive => Hp > 0;
@@ -63,6 +64,7 @@ public sealed class MockPlayer
         ["star"] = 0,
         ["gold"] = 100,
         ["arrow_slot"] = 1,
+        ["arrow"] = 1,
         ["forge"] = 0
     };
     public List<string> Orbs { get; } = [];
@@ -97,6 +99,16 @@ public sealed class MockPlayer
             case "max_hp":
                 Actor.MaxHp = Math.Max(1, Actor.MaxHp + delta);
                 Actor.Hp = Math.Clamp(Actor.Hp + (delta > 0 ? delta : 0), 0, Actor.MaxHp);
+                break;
+            case "arrow_slot":
+                Resources["arrow_slot"] = Math.Max(0, GetResource("arrow_slot") + delta);
+                if (delta > 0)
+                    Resources["arrow"] = Math.Min(GetResource("arrow_slot"), GetResource("arrow") + delta);
+                else
+                    Resources["arrow"] = Math.Min(GetResource("arrow_slot"), GetResource("arrow"));
+                break;
+            case "arrow":
+                Resources["arrow"] = Math.Clamp(GetResource("arrow") + delta, 0, Math.Max(0, GetResource("arrow_slot")));
                 break;
             default:
                 Resources[id] = Math.Max(0, GetResource(id) + delta);
@@ -200,8 +212,12 @@ public sealed class MockCombatState
     public int TurnNumber { get; private set; } = 1;
     public int NextPlayId { get; internal set; } = 1;
     public int CardsExhaustedThisTurn { get; internal set; }
+    public int EtherealCardsPlayedCombat { get; internal set; }
     public int CardsPlayedThisTurn { get; internal set; }
     public int AttacksPlayedThisTurn { get; internal set; }
+    public int SkillsPlayedThisTurn { get; internal set; }
+    public int EnergySpentThisTurn { get; internal set; }
+    public int CardsDiscardedThisTurn { get; internal set; }
     public int HpLossEventsThisTurn { get; internal set; }
     public int HpLossEventsCombat { get; internal set; }
     public int MelodyWahPlayedThisTurn { get; internal set; }
@@ -216,8 +232,12 @@ public sealed class MockCombatState
     public int GetCounter(string counterId) => counterId switch
     {
         "cards_exhausted_this_turn" => CardsExhaustedThisTurn,
+        "ethereal_cards_played_combat" => EtherealCardsPlayedCombat,
         "cards_played_this_turn" => CardsPlayedThisTurn,
         "attacks_played_this_turn" => AttacksPlayedThisTurn,
+        "skills_played_this_turn" => SkillsPlayedThisTurn,
+        "energy_spent_this_turn" => EnergySpentThisTurn,
+        "cards_discarded_this_turn" => CardsDiscardedThisTurn,
         "hp_loss_events_this_turn" => HpLossEventsThisTurn,
         "hp_loss_events_combat" => HpLossEventsCombat,
         "melody_wah_played_this_turn" => MelodyWahPlayedThisTurn,
@@ -255,7 +275,8 @@ public sealed class MockCombatState
         PredicateEvaluators["ki"] = c => HasKeywordTag(c, "ki");
         PredicateEvaluators["shoot"] = c => HasKeywordTag(c, "shoot") || string.Equals(c.CurrentCardDefinition.Shell.Id, "tok_the_shot", StringComparison.Ordinal);
         PredicateEvaluators["status"] = c =>
-            c.CurrentCardDefinition.Shell.Id is "tok_wound" or "tok_burn" or "tok_dazed" or "tok_void" or "tok_slimed" or "tok_debris" or "tok_sadness";
+            c.CurrentCardDefinition.Shell.Id is "tok_wound" or "tok_burn" or "tok_dazed" or "tok_void" or "tok_slimed" or "tok_debris" or "tok_sadness"
+            || c.CurrentCardDefinition.Shell.Id.StartsWith("tok_curse_", StringComparison.Ordinal);
 
         EventDetectors["card_played"] = _ => true;
     }

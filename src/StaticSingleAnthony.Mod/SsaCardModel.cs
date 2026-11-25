@@ -167,7 +167,6 @@ public abstract class SsaCardModel : CardModel
                     case ModifyPowerOp { PowerId: "vigor" }: tips.Add(HoverTipFactory.FromPower<VigorPower>()); break;
                     case ModifyPowerOp { PowerId: "dexterity" }: tips.Add(HoverTipFactory.FromPower<DexterityPower>()); break;
                     case ModifyPowerOp { PowerId: "thorns" }: tips.Add(HoverTipFactory.FromPower<ThornsPower>()); break;
-                    case ModifyPowerOp { PowerId: "artifact" }: tips.Add(HoverTipFactory.FromPower<ArtifactPower>()); break;
                     case ModifyPowerOp { PowerId: "plating" }: tips.Add(HoverTipFactory.FromPower<PlatingPower>()); break;
                     case ModifyPowerOp { PowerId: "poison" }: tips.Add(HoverTipFactory.FromPower<PoisonPower>()); break;
                     case ModifyPowerOp { PowerId: "intangible" }: tips.Add(HoverTipFactory.FromPower<IntangiblePower>()); break;
@@ -202,6 +201,21 @@ public abstract class SsaCardModel : CardModel
                     case InstantiateTokenOp { TokenId: "void" }: tips.Add(HoverTipFactory.FromCard<MegaCrit.Sts2.Core.Models.Cards.Void>()); break;
                     case InstantiateTokenOp { TokenId: "slimed" }: tips.Add(HoverTipFactory.FromCard<Slimed>()); break;
                     case InstantiateTokenOp { TokenId: "debris" }: tips.Add(HoverTipFactory.FromCard<Debris>()); break;
+                    case InstantiateTokenOp { TokenId: "curse_clumsy" }: tips.Add(HoverTipFactory.FromCard<Clumsy>()); break;
+                    case InstantiateTokenOp { TokenId: "curse_decay" }: tips.Add(HoverTipFactory.FromCard<Decay>()); break;
+                    case InstantiateTokenOp { TokenId: "curse_doubt" }: tips.Add(HoverTipFactory.FromCard<Doubt>()); break;
+                    case InstantiateTokenOp { TokenId: "curse_injury" }: tips.Add(HoverTipFactory.FromCard<Injury>()); break;
+                    case InstantiateTokenOp { TokenId: "curse_regret" }: tips.Add(HoverTipFactory.FromCard<Regret>()); break;
+                    case InstantiateTokenOp { TokenId: "curse_shame" }: tips.Add(HoverTipFactory.FromCard<Shame>()); break;
+                    case InstantiateTokenOp { TokenId: "curse_writhe" }: tips.Add(HoverTipFactory.FromCard<Writhe>()); break;
+                    case InstantiateTokenOp { TokenId: "curse_bad_luck" }: tips.Add(HoverTipFactory.FromCard<BadLuck>()); break;
+                    case InstantiateTokenOp { TokenId: "curse_debt" }: tips.Add(HoverTipFactory.FromCard<Debt>()); break;
+                    case InstantiateTokenOp { TokenId: "curse_normality" }: tips.Add(HoverTipFactory.FromCard<Normality>()); break;
+                    case ModifyCardOp { Kind: CardModKind.AddEthereal }: tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Ethereal)); break;
+                    case CustomOp { Namespace: "sts2", Opcode: "shoot_arrow" }:
+                        if (Owner is not null) tips.Add(HoverTipFactory.ForArrow(Owner, false));
+                        tips.Add(HoverTipFactory.FromPower<ImpaledPower>());
+                        break;
                 }
             }
             return IHoverTip.RemoveDupes(tips);

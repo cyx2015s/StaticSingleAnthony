@@ -23,9 +23,20 @@ using MegaCrit.Sts2.Core.ValueProps;
 using StaticSingleAnthony.Core;
 using StaticSingleAnthony.IR;
 using SsaDamageProps = StaticSingleAnthony.IR.DamageProps;
+using StsCardKeyword = MegaCrit.Sts2.Core.Entities.Cards.CardKeyword;
 using StsCardType = MegaCrit.Sts2.Core.Entities.Cards.CardType;
 
 namespace StaticSingleAnthony.Mod;
+
+public sealed record CustomOpSts2Context(
+    Player Owner,
+    ICombatState CombatState,
+    SsaCardModel SourceCard,
+    SsaCard SourceSsaCard,
+    Dictionary<string, object?> Values,
+    PlayerChoiceContext ChoiceContext,
+    CardPlay? CardPlay,
+    Func<SsaRegion, Task<object?>> ExecuteRegion);
 
 /// <summary>
 /// Live runtime bridge translating StaticSingleAnthony Region-SSA IR trees into
@@ -36,6 +47,10 @@ internal static class SsaSts2Executor
     private const int MaximumTriggerDepth = 64;
     private static int _triggerDepth;
     private static int _dynVarCounter;
+    private static readonly Dictionary<string, Func<CustomOp, CustomOpSts2Context, Task>> CustomOpExecutors = new(StringComparer.Ordinal);
+
+    public static void RegisterCustomOpExecutor(string ns, string opcode, Func<CustomOp, CustomOpSts2Context, Task> executor) =>
+        CustomOpExecutors[$"{ns}:{opcode}"] = executor;
 
     public static bool ContainsOp<TOp>(SsaRegion region) where TOp : SsaOp =>
         EnumerateAllOps(region).OfType<TOp>().Any();
@@ -790,6 +805,56 @@ internal static class SsaSts2Executor
                     break;
                 }
 
+                case CustomOp cu when CustomOpExecutors.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var customExec):
+                {
+                    var ctx = new CustomOpSts2Context(
+                        owner, combatState, sourceCard, sourceSsaCard, values, choiceContext, cardPlay,
+                        r => ExecuteRegionAsync(
+                            owner, combatState, sourceCard, sourceSsaCard, r,
+                            new Dictionary<string, object?>(values, StringComparer.Ordinal),
+                            choiceContext, cardPlay, suppressPreludeEnergySpend, isAutoPlay, isReplay, selfPower));
+                    await customExec(cu, ctx);
+                    break;
+                }
+
+                case CustomOp { Namespace: "sts2", Opcode: "shoot_arrow" } sa:
+                {
+                    var dmg = Math.Max(0, EvalStaticInt(sa.IntArgs.GetValueOrDefault("damage", new IntExpr.Const(0)), values));
+                    var hits = Math.Max(1, EvalStaticInt(sa.IntArgs.GetValueOrDefault("hits", new IntExpr.Const(1)), values));
+                    var tgtExpr = sa.TargetArgs is not null && sa.TargetArgs.TryGetValue("target", out var te)
+                        ? te
+                        : new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor));
+                    var isAoe = tgtExpr is TargetExpr.AllEnemies;
+                    var impaleTarget = isAoe
+                        ? combatState.HittableEnemies.FirstOrDefault(e => e.IsAlive)
+                        : (ResolveActors(tgtExpr, owner, combatState, values).FirstOrDefault(e => e.IsAlive)
+                           ?? combatState.HittableEnemies.FirstOrDefault(e => e.IsAlive));
+                    if (impaleTarget is null) break;
+
+                    var cmd = DamageCmd.Attack(dmg)
+                        .FromCard(sourceCard, cardPlay)
+                        .WithHitCount(hits)
+                        .WithHitFx("vfx/vfx_attack_slash");
+                    cmd = isAoe
+                        ? cmd.TargetingAllOpponents(combatState)
+                        : tgtExpr is TargetExpr.RandomEnemy
+                            ? cmd.TargetingRandomOpponents(combatState)
+                            : cmd.Targeting(impaleTarget);
+
+                    var shotSucceeded = await ArrowCmd.ShootArrowAtTarget(
+                        impaleTarget, owner, choiceContext, sourceCard,
+                        async () => await cmd.Execute(choiceContext));
+
+                    if (shotSucceeded && sa.Regions is not null && sa.Regions.TryGetValue("follow_up", out var fu))
+                    {
+                        var subValues = new Dictionary<string, object?>(values, StringComparer.Ordinal);
+                        await ExecuteRegionAsync(
+                            owner, combatState, sourceCard, sourceSsaCard, fu,
+                            subValues, choiceContext, cardPlay, suppressPreludeEnergySpend, isAutoPlay, isReplay, selfPower);
+                    }
+                    break;
+                }
+
                 case IfOp ifOp:
                 {
                     var cond = (bool)values.GetValueOrDefault(ifOp.Condition.Name, false)!;
@@ -1062,6 +1127,16 @@ internal static class SsaSts2Executor
         "void" => ModelDb.Card<MegaCrit.Sts2.Core.Models.Cards.Void>(),
         "slimed" => ModelDb.Card<Slimed>(),
         "debris" => ModelDb.Card<Debris>(),
+        "curse_clumsy" => ModelDb.Card<Clumsy>(),
+        "curse_decay" => ModelDb.Card<Decay>(),
+        "curse_doubt" => ModelDb.Card<Doubt>(),
+        "curse_injury" => ModelDb.Card<Injury>(),
+        "curse_regret" => ModelDb.Card<Regret>(),
+        "curse_shame" => ModelDb.Card<Shame>(),
+        "curse_writhe" => ModelDb.Card<Writhe>(),
+        "curse_bad_luck" => ModelDb.Card<BadLuck>(),
+        "curse_debt" => ModelDb.Card<Debt>(),
+        "curse_normality" => ModelDb.Card<Normality>(),
         _ => ModelDb.Card<GiantRock>()
     };
 
@@ -1098,9 +1173,6 @@ internal static class SsaSts2Executor
                 case "thorns":
                     await PowerCmd.Apply<ThornsPower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
-                case "artifact":
-                    await PowerCmd.Apply<ArtifactPower>(choiceContext, target, amt, owner.Creature, sourceCard);
-                    break;
                 case "plating":
                     await PowerCmd.Apply<PlatingPower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
@@ -1129,7 +1201,8 @@ internal static class SsaSts2Executor
                     await PowerCmd.Apply<DoomPower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
                 case "impaled":
-                    await PowerCmd.Apply<ImpaledPower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    if (amt > 0)
+                        await ArrowCmd.ShootArrowAtTarget(target, owner, choiceContext, sourceCard, () => Task.CompletedTask);
                     break;
                 case "poison":
                     await PowerCmd.Apply<PoisonPower>(choiceContext, target, amt, owner.Creature, sourceCard);
@@ -1256,6 +1329,18 @@ internal static class SsaSts2Executor
                 case CardModKind.BlockDelta:
                     updated = cur with { Body = RewriteBlockDelta(cur.Body, amount) };
                     break;
+                case CardModKind.AddEthereal:
+                    if (!cur.Shell.Keywords.Contains(StaticSingleAnthony.IR.CardKeyword.Retain)
+                        && !cur.Shell.Keywords.Contains(StaticSingleAnthony.IR.CardKeyword.Ethereal))
+                    {
+                        updated = cur with
+                        {
+                            Shell = cur.Shell with { Keywords = [.. cur.Shell.Keywords, StaticSingleAnthony.IR.CardKeyword.Ethereal] }
+                        };
+                    }
+                    if (!card.Keywords.Contains(StsCardKeyword.Retain))
+                        CardCmd.ApplyKeyword(card, StsCardKeyword.Ethereal);
+                    break;
             }
             sc.ApplyCombatModification(updated);
             return;
@@ -1270,6 +1355,10 @@ internal static class SsaSts2Executor
         {
             if (lifetime == CardModLifetime.ThisTurn) card.EnergyCost.AddThisTurn(amount);
             else card.EnergyCost.AddThisCombat(amount);
+        }
+        else if (kind == CardModKind.AddEthereal && !card.Keywords.Contains(StsCardKeyword.Retain))
+        {
+            CardCmd.ApplyKeyword(card, StsCardKeyword.Ethereal);
         }
     }
 
@@ -1309,6 +1398,9 @@ internal static class SsaSts2Executor
             return card.DynamicVars.TryGetValue("Damage", out var dmgVar) ? (int)dmgVar.BaseValue : 0;
         }
 
+        if (q.StatId == "hand_space")
+            return Math.Max(0, 10 - (owner.PlayerCombatState?.Hand.Cards.Count ?? 0));
+
         var actor = ResolveActors(q.Target, owner, combatState, values).FirstOrDefault();
         if (actor is null) return 0;
         return q.StatId switch
@@ -1325,7 +1417,7 @@ internal static class SsaSts2Executor
         "energy" => owner.PlayerCombatState?.Energy ?? 0,
         "star" => owner.PlayerCombatState?.Stars ?? 0,
         "gold" => owner.Gold,
-        "arrow_slot" => owner.PlayerCombatState?.AvailableArrowCount ?? 0,
+        "arrow_slot" or "arrow" => owner.PlayerCombatState?.AvailableArrowCount ?? 0,
         "hp" => owner.Creature.CurrentHp,
         "max_hp" => owner.Creature.MaxHp,
         _ => 0
@@ -1338,7 +1430,6 @@ internal static class SsaSts2Executor
         "vigor" => actor.GetPowerAmount<VigorPower>(),
         "dexterity" => actor.GetPowerAmount<DexterityPower>(),
         "thorns" => actor.GetPowerAmount<ThornsPower>(),
-        "artifact" => actor.GetPowerAmount<ArtifactPower>(),
         "plating" => actor.GetPowerAmount<PlatingPower>(),
         "intangible" => actor.GetPowerAmount<IntangiblePower>(),
         "energy_next_turn" => actor.GetPowerAmount<EnergyNextTurnPower>(),
@@ -1362,6 +1453,8 @@ internal static class SsaSts2Executor
         {
             "cards_exhausted_this_turn" => history.Entries.OfType<CardExhaustedEntry>()
                 .Count(e => e.HappenedThisTurn(combatState) && e.Card.Owner == owner),
+            "ethereal_cards_played_combat" => history.CardPlaysStarted
+                .Count(e => e.CardPlay.Card.Owner == owner && e.CardPlay.Card.Keywords.Contains(StsCardKeyword.Ethereal)),
             "cards_played_this_turn" => history.CardPlaysStarted
                 .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner),
             "attacks_played_this_turn" => history.CardPlaysStarted

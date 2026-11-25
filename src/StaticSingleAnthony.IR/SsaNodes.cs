@@ -551,7 +551,8 @@ public sealed record CallSnippetOp(
 }
 
 /// <summary>
-/// First-class extension point for third-party mods whose custom operation cannot be lowered into built-in primitives.
+/// First-class compound SSA extension point usable by both vanilla archetypes and third-party mods
+/// without requiring every operation to be lowered into fine-grained primitive IR.
 /// </summary>
 public sealed record CustomOp(
     string Namespace,
@@ -560,11 +561,14 @@ public sealed record CustomOp(
     IReadOnlyDictionary<string, SsaValue> ValueArgs,
     IReadOnlyDictionary<string, string> SymbolArgs,
     SsaValue? Result = null,
-    IReadOnlyDictionary<string, SsaRegion>? Regions = null) : SsaOp
+    IReadOnlyDictionary<string, SsaRegion>? Regions = null,
+    IReadOnlyDictionary<string, TargetExpr>? TargetArgs = null) : SsaOp
 {
     public override SsaValue? Output => Result;
     public override IEnumerable<SsaValue> ReferencedValues() =>
-        IntArgs.Values.SelectMany(Ref).Concat(ValueArgs.Values);
+        IntArgs.Values.SelectMany(Ref)
+            .Concat(ValueArgs.Values)
+            .Concat(TargetArgs is null ? [] : TargetArgs.Values.SelectMany(Ref));
 
     public override IEnumerable<(string Name, SsaRegion Region)> ChildRegions() =>
         Regions is null ? [] : Regions.Select(kv => (kv.Key, kv.Value));

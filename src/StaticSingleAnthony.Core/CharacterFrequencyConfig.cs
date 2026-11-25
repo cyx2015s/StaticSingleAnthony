@@ -2,6 +2,12 @@ using StaticSingleAnthony.IR;
 
 namespace StaticSingleAnthony.Core;
 
+public enum SynthesisFreedomMode
+{
+    VanillaCurated,
+    FreeChaos
+}
+
 /// <summary>
 /// Declarative per-character generation frequency configuration.
 /// Used identically by built-in STS2 characters and third-party mod characters
@@ -10,6 +16,8 @@ namespace StaticSingleAnthony.Core;
 public sealed record CharacterFrequencyConfig
 {
     public static CharacterFrequencyConfig Default { get; } = new();
+
+    public SynthesisFreedomMode FreedomMode { get; init; } = SynthesisFreedomMode.VanillaCurated;
 
     public IReadOnlyDictionary<SsaPatternKind, double> AttackPatternWeights { get; init; } =
         new Dictionary<SsaPatternKind, double>
@@ -74,6 +82,15 @@ public sealed record CharacterFrequencyConfig
         new Dictionary<string, double>(StringComparer.Ordinal);
 
     public IReadOnlyDictionary<string, double> KeywordWeights { get; init; } =
+        new Dictionary<string, double>(StringComparer.Ordinal);
+
+    public IReadOnlyDictionary<string, double> CounterWeights { get; init; } =
+        new Dictionary<string, double>(StringComparer.Ordinal);
+
+    public IReadOnlyDictionary<string, double> RuleWeights { get; init; } =
+        new Dictionary<string, double>(StringComparer.Ordinal);
+
+    public IReadOnlyDictionary<string, double> IdiomWeights { get; init; } =
         new Dictionary<string, double>(StringComparer.Ordinal);
 
     /// <summary>

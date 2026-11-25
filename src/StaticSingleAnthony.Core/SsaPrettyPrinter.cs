@@ -11,10 +11,13 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 {
     private sealed record ExprText(string Zh, string En, bool IsPlural = false);
 
-    public string RenderChinese(SsaCard card) => RenderCard(card, chinese: true);
-    public string RenderEnglish(SsaCard card) => RenderCard(card, chinese: false);
+    public string RenderChinese(SsaCard card, bool includeBuiltInKeywords = true) =>
+        RenderCard(card, chinese: true, includeBuiltInKeywords);
 
-    private string RenderCard(SsaCard card, bool chinese)
+    public string RenderEnglish(SsaCard card, bool includeBuiltInKeywords = true) =>
+        RenderCard(card, chinese: false, includeBuiltInKeywords);
+
+    private string RenderCard(SsaCard card, bool chinese, bool includeBuiltInKeywords = true)
     {
         var env = new Dictionary<string, ExprText>(StringComparer.Ordinal)
         {
@@ -46,10 +49,13 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
         }
 
         var lines = new List<string>();
-        foreach (var kw in card.Shell.Keywords)
+        if (includeBuiltInKeywords)
         {
-            if (kw is CardKeyword.Innate or CardKeyword.Retain or CardKeyword.Ethereal or CardKeyword.Unplayable or CardKeyword.Sly)
-                lines.Add(KeywordText(kw, chinese));
+            foreach (var kw in card.Shell.Keywords)
+            {
+                if (kw is CardKeyword.Innate or CardKeyword.Retain or CardKeyword.Ethereal or CardKeyword.Unplayable or CardKeyword.Sly)
+                    lines.Add(KeywordText(kw, chinese));
+            }
         }
         foreach (var ck in card.Shell.CustomKeywords)
         {
@@ -62,10 +68,13 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
             lines.AddRange(RenderRegion(card.Passives, env, chinese));
         lines.AddRange(RenderRegion(card.Body, env, chinese));
 
-        if (card.Shell.Keywords.Contains(CardKeyword.Exhaust))
-            lines.Add(KeywordText(CardKeyword.Exhaust, chinese));
-        if (card.Shell.Keywords.Contains(CardKeyword.Eternal))
-            lines.Add(KeywordText(CardKeyword.Eternal, chinese));
+        if (includeBuiltInKeywords)
+        {
+            if (card.Shell.Keywords.Contains(CardKeyword.Exhaust))
+                lines.Add(KeywordText(CardKeyword.Exhaust, chinese));
+            if (card.Shell.Keywords.Contains(CardKeyword.Eternal))
+                lines.Add(KeywordText(CardKeyword.Eternal, chinese));
+        }
 
         return string.Join("\n", lines);
     }
@@ -119,6 +128,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     {
                         "block" => new("当前格挡", "your current Block"),
                         "base_damage" => new("那张牌的基础伤害", "that card's base damage"),
+                        "hand_space" => new("手牌空余数量", "your Hand space"),
                         _ => new(q.StatId, q.StatId)
                     };
                     break;
@@ -179,6 +189,13 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 
                 case CompareIntOp c:
                 {
+                    if (c.Left is IntExpr.Var lfv
+                        && region.Operations.OfType<DealDamageOp>().Any(d => d.FatalCountResult?.Name == lfv.Value.Name)
+                        && c.Op == CompareOp.GreaterThan && c.Right is IntExpr.Const { Value: 0 })
+                    {
+                        exprs[c.Result.Name] = new("致命", "Fatal");
+                        break;
+                    }
                     var l = FmtInt(c.Left, exprs, chinese);
                     var r = FmtInt(c.Right, exprs, chinese);
                     var (opZh, opEn) = c.Op switch
@@ -314,6 +331,21 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     var zhName = $"{ed?.ChinesePrefix ?? ""}{td?.ChineseName ?? tk.TokenId}{plus}";
                     var enBase = isPl ? (td?.EnglishPlural ?? tk.TokenId) : (td?.EnglishSingular ?? tk.TokenId);
                     var enName = $"{(ed is null ? "" : ed.EnglishPrefix + " ")}{enBase}{plus}";
+
+                    if (tk.Count is IntExpr.Var hv
+                        && FindOpByResult(region, hv.Value.Name) is QueryStatOp { StatId: "hand_space" }
+                        && i + 1 < region.Operations.Count
+                        && region.Operations[i + 1] is MoveCardsOp mvFill
+                        && mvFill.Cards.Name == tk.Result.Name
+                        && mvFill.Destination == ZoneId.Hand)
+                    {
+                        sentences.Add(chinese
+                            ? $"将{zhName}加入你的手牌，直到手牌已满。"
+                            : $"Add {td?.EnglishPlural ?? enName} into your Hand until your Hand is full.");
+                        i++;
+                        break;
+                    }
+
                     exprs[tk.Result.Name] = new($"{cnt}张{zhName}", $"{cnt} {enName}", IsPlural: isPl);
                     break;
                 }
@@ -375,6 +407,14 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 
                 case GainBlockOp b:
                 {
+                    if (b.Amount is IntExpr.Var bv && FindOpByResult(region, bv.Value.Name) is RatioScaleOp rScale)
+                    {
+                        var inp = exprs.GetValueOrDefault(rScale.Input.Name, new(rScale.Input.Name, rScale.Input.Name));
+                        sentences.Add(chinese
+                            ? $"每有{rScale.Divisor}点{inp.Zh}，获得{rScale.Multiplier}点格挡。"
+                            : $"Gain {rScale.Multiplier} Block for every {rScale.Divisor} {inp.En}.");
+                        break;
+                    }
                     var amt = FmtInt(b.Amount, exprs, chinese);
                     sentences.Add(chinese ? $"获得{amt}点格挡。" : $"Gain {amt} Block.");
                     break;
@@ -382,6 +422,11 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 
                 case DrawCardsOp dr:
                 {
+                    if (dr.Count is IntExpr.Var dvc && FindOpByResult(region, dvc.Value.Name) is CountBagOp)
+                    {
+                        sentences.Add(chinese ? "抽相同数量的牌。" : "Draw that many cards.");
+                        break;
+                    }
                     var cnt = FmtInt(dr.Count, exprs, chinese);
                     var pl = dr.Count is not IntExpr.Const { Value: 1 };
                     sentences.Add(chinese ? $"抽{cnt}张牌。" : $"Draw {cnt} {(pl ? "cards" : "card")}.");
@@ -467,9 +512,14 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     sentences.Add(mc.Kind switch
                     {
                         CardModKind.SetCost => chinese ? $"{scopeZh}{card.Zh}的耗能变为{amt}。" : $"{card.En} costs {amt} {scopeEn}.",
+                        CardModKind.CostDelta when mc.Amount is IntExpr.Const { Value: > 0 } pos =>
+                            chinese ? $"{scopeZh}{card.Zh}的耗能+{pos.Value}。" : $"Increase {card.En} cost by {pos.Value} {scopeEn}.",
+                        CardModKind.CostDelta when mc.Amount is IntExpr.Const { Value: < 0 } neg =>
+                            chinese ? $"{scopeZh}{card.Zh}的耗能-{(-neg.Value)}。" : $"Reduce {card.En} cost by {(-neg.Value)} {scopeEn}.",
                         CardModKind.CostDelta => chinese ? $"{scopeZh}{card.Zh}的耗能变化{amt}。" : $"Modify {card.En} cost by {amt} {scopeEn}.",
                         CardModKind.DamageDelta => chinese ? $"{scopeZh}{card.Zh}伤害+{amt}。" : $"Increase {card.En} damage by {amt} {scopeEn}.",
                         CardModKind.BlockDelta => chinese ? $"{scopeZh}{card.Zh}格挡+{amt}。" : $"Increase {card.En} Block by {amt} {scopeEn}.",
+                        CardModKind.AddEthereal => chinese ? $"{scopeZh}使{card.Zh}获得虚无。" : $"{card.En} gains Ethereal {scopeEn}.",
                         _ => $"{mc.Kind} {amt}"
                     });
                     break;
@@ -529,8 +579,9 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                 {
                     var rd = registry.Resources.GetValueOrDefault(sr.ResourceId);
                     var amt = FmtInt(sr.Amount, exprs, chinese);
-                    var verbZh = sr.OptionalGate ? "支付" : "消耗";
-                    var verbEn = sr.OptionalGate ? "Pay" : "Spend";
+                    var isHp = sr.ResourceId == "hp" && !sr.OptionalGate;
+                    var verbZh = isHp ? "失去" : (sr.OptionalGate ? "支付" : "消耗");
+                    var verbEn = isHp ? "Lose" : (sr.OptionalGate ? "Pay" : "Spend");
                     sentences.Add(chinese
                         ? $"{verbZh}{amt}点{rd?.ChineseName ?? sr.ResourceId}。"
                         : $"{verbEn} {amt} {rd?.EnglishName ?? sr.ResourceId}.");

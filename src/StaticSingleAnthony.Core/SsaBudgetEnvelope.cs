@@ -50,33 +50,74 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
         return energy + stars;
     }
 
+    public static double EffectiveBudgetCost(SsaCard card, SsaCostModel costModel)
+    {
+        var baseCost = EffectiveCost(card);
+        if (!card.Shell.Keywords.Contains(CardKeyword.Sly) || card.Shell.HasEnergyCostX)
+            return baseCost;
+
+        var printedEnergy = SsaPrelude.TryMatchFixedEnergyCost(card.Prelude, out var preludeCost)
+            ? preludeCost
+            : Math.Max(0, card.Shell.Cost);
+        var stars = card.Shell.HasStarCostX ? 2.0 : Math.Max(0, card.Shell.StarCost) * 0.5;
+        if (printedEnergy == 1) return stars;
+        if (printedEnergy == 3) return 1.0 + stars;
+        if (printedEnergy != 2) return baseCost;
+
+        var val = Math.Max(1.0, costModel.EvaluateDetailed(card).NormalizedValue);
+        var c0 = RangeFor(card.Shell.Rarity, stars).Center;
+        var c1 = RangeFor(card.Shell.Rarity, 1.0 + stars).Center;
+        return Math.Abs(Math.Log(val / Math.Max(1.0, c0))) <= Math.Abs(Math.Log(val / Math.Max(1.0, c1)))
+            ? stars
+            : 1.0 + stars;
+    }
+
     public bool TryReconcile(SsaCard card, bool balanced, out SsaCard reconciled)
     {
-        var range = RangeFor(card.Shell.Rarity, EffectiveCost(card), balanced);
-        var current = costModel.Evaluate(card);
-        if (current.EffectValue >= range.Min && current.EffectValue <= range.Max)
+        var range = RangeFor(card.Shell.Rarity, EffectiveBudgetCost(card, costModel), balanced);
+        var candidate = card;
+
+        for (var pass = 0; pass < 4; pass++)
         {
-            reconciled = card;
-            return true;
-        }
-        if (current.EffectValue <= 1.0)
-        {
-            reconciled = card;
-            return false;
+            var current = costModel.EvaluateDetailed(candidate);
+            if (current.NormalizedValue >= range.Min && current.NormalizedValue <= range.Max)
+            {
+                reconciled = candidate;
+                return true;
+            }
+            if (current.PositiveValue <= 1.0)
+            {
+                reconciled = card;
+                return false;
+            }
+
+            var targetRaw = range.Center * current.DownsideMultiplier - current.KeywordUtility;
+            var targetPositive = targetRaw + current.LinearDownside;
+            if (targetPositive <= 1.0)
+            {
+                reconciled = card;
+                return false;
+            }
+
+            var factor = Math.Clamp(targetPositive / Math.Max(1.0, current.PositiveValue), 0.25, 4.0);
+            var scaledBody = ScaleRegion(candidate.Body, factor);
+            var scaledPassives = candidate.Passives.Operations.Count > 0
+                ? ScaleRegion(candidate.Passives, factor)
+                : candidate.Passives;
+            var next = candidate with { Body = scaledBody, Passives = scaledPassives };
+            if (!SsaValidator.Validate(next).IsValid)
+            {
+                reconciled = card;
+                return false;
+            }
+            if (SsaCanonicalizer.RegionSignature(next.Body) == SsaCanonicalizer.RegionSignature(candidate.Body)
+                && SsaCanonicalizer.RegionSignature(next.Passives) == SsaCanonicalizer.RegionSignature(candidate.Passives))
+                break;
+            candidate = next;
         }
 
-        // Target the center (with slight headroom inside [Min, Max]) and scale scalable constants proportionally.
-        var factor = range.Center / current.EffectValue;
-        var scaledBody = ScaleRegion(card.Body, factor);
-        var candidate = card with { Body = scaledBody };
-        if (!SsaValidator.Validate(candidate).IsValid)
-        {
-            reconciled = card;
-            return false;
-        }
-
-        var after = costModel.Evaluate(candidate);
-        if (after.EffectValue >= range.Min * 0.90 && after.EffectValue <= range.Max * 1.10)
+        var after = costModel.EvaluateDetailed(candidate);
+        if (after.NormalizedValue >= range.Min * 0.90 && after.NormalizedValue <= range.Max * 1.10)
         {
             reconciled = candidate;
             return true;
@@ -86,10 +127,10 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
         return false;
     }
 
-    private static SsaRegion ScaleRegion(SsaRegion region, double factor) =>
+    private SsaRegion ScaleRegion(SsaRegion region, double factor) =>
         region with { Operations = region.Operations.Select(op => ScaleOp(op, factor)).ToArray() };
 
-    private static SsaOp ScaleOp(SsaOp op, double factor)
+    private SsaOp ScaleOp(SsaOp op, double factor)
     {
         int ScaleConst(int v, int min, int max) => Math.Clamp((int)Math.Round(v * factor, MidpointRounding.AwayFromZero), min, max);
 
@@ -99,20 +140,42 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
                 d with { Amount = a with { Value = ScaleConst(a.Value, 2, 45) } },
             GainBlockOp { Amount: IntExpr.Const { Upgradable: true } b } g =>
                 g with { Amount = b with { Value = ScaleConst(b.Value, 2, 45) } },
-            ModifyPowerOp { Amount: IntExpr.Const { Upgradable: true } p } m =>
+            ModifyPowerOp { Amount: IntExpr.Const { Upgradable: true } p, PowerId: not "strength_loss_this_turn" } m =>
                 m with { Amount = p with { Value = ScaleConst(p.Value, 1, 10) } },
             DrawCardsOp { Count: IntExpr.Const { Upgradable: true } c } dr =>
                 dr with { Count = c with { Value = ScaleConst(c.Value, 1, 4) } },
             GainResourceOp { Amount: IntExpr.Const { Upgradable: true } r } gr =>
-                gr with { Amount = r with { Value = ScaleConst(r.Value, 1, 4) } },
+                gr with
+                {
+                    Amount = r with
+                    {
+                        Value = ScaleConst(r.Value,
+                            gr.ResourceId is "gold" ? 5 : 1,
+                            gr.ResourceId is "gold" ? 40 : gr.ResourceId is "forge" or "osty_summon" ? 16 : 4)
+                    }
+                },
             AddIntOp { Left: IntExpr.Const { Upgradable: true, Value: > 0 } lc } ai =>
                 ai with { Left = lc with { Value = ScaleConst(lc.Value, 2, 35) } },
             ModifyCardCostRuleOp { MaxCount: IntExpr.Const { Upgradable: true } mc } mr =>
                 mr with { MaxCount = mc with { Value = ScaleConst(mc.Value, 1, 3) } },
-            DamageMultiplierRuleOp { PercentDelta: IntExpr.Const { Upgradable: true, Value: > 0 } dp } dr =>
-                dr with { PercentDelta = dp with { Value = ScaleConst(dp.Value, 10, 100) } },
+            DamageMultiplierRuleOp { PercentDelta: IntExpr.Const { Upgradable: true } dp } dr when dp.Value != 0 =>
+                dr with
+                {
+                    PercentDelta = dp with
+                    {
+                        Value = dp.Value < 0
+                            ? -Math.Clamp(((ScaleConst(-dp.Value, 15, 75) + 2) / 5) * 5, 15, 75)
+                            : Math.Clamp(((ScaleConst(dp.Value, 10, 100) + 2) / 5) * 5, 10, 100)
+                    }
+                },
             TurnCardMultiplierOp { PercentDelta: IntExpr.Const { Upgradable: true, Value: > 0 } ordPct } ordRule =>
-                ordRule with { PercentDelta = ordPct with { Value = ScaleConst(ordPct.Value, 25, 200) } },
+                ordRule with
+                {
+                    PercentDelta = ordPct with
+                    {
+                        Value = Math.Clamp(((ScaleConst(ordPct.Value, 25, 200) + 12) / 25) * 25, 25, 200)
+                    }
+                },
             IfOp ifOp => ifOp with
             {
                 Then = ScaleRegion(ifOp.Then, factor),
@@ -134,6 +197,8 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
                     kv => ScaleRegion(kv.Value, factor),
                     StringComparer.Ordinal)
             },
+            CustomOp cu when costModel.Registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var cuHandler) =>
+                cuHandler.TryScaleForBudget(cu, factor, ScaleRegion) ?? cu,
             _ => op
         };
     }

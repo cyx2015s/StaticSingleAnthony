@@ -6,7 +6,8 @@ public enum DerivedCardCategory
 {
     CombatToken,
     Minion,
-    Status
+    Status,
+    Curse
 }
 
 public sealed record ResourceDescriptor(
@@ -131,9 +132,168 @@ public interface ISnippetHandler
 
 public interface ICustomOpHandler
 {
+    IReadOnlyList<string>? AllowedCharacters => null;
+    bool ProducesImmediateDamage => false;
+    bool TargetsSingleEnemy(CustomOp op) => false;
     double EvaluateCost(CustomOp op, Func<SsaRegion, double> evalRegion, Func<IntExpr, double> evalInt);
     string RenderChinese(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion);
     string RenderEnglish(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion);
+    CustomOp? TryScaleForBudget(CustomOp op, double factor, Func<SsaRegion, double, SsaRegion> scaleRegion) => null;
+    IEnumerable<(string RewriteKind, string Description, CustomOp Rewritten)> GenerateUpgrades(
+        CustomOp op,
+        Func<SsaRegion, IEnumerable<(string RewriteKind, string Description, SsaRegion Rewritten)>> upgradeRegion) => [];
+}
+
+/// <summary>
+/// Built-in compound SSA statement for Fool arrow-gated attacks ("发射1支箭矢造成A点伤害（B次），并……"):
+/// requires and shoots an available Arrow; if no Arrow is available, neither damage nor follow-up triggers.
+/// Avoids over-lowering an atomic card-text idiom into separate TrySpendResource + IfOp boilerplate.
+/// </summary>
+public sealed class ShootArrowCustomOpHandler : ICustomOpHandler
+{
+    public static readonly IReadOnlyList<string> FoolOnly = ["fool"];
+    public IReadOnlyList<string>? AllowedCharacters => FoolOnly;
+    public bool ProducesImmediateDamage => true;
+    public bool TargetsSingleEnemy(CustomOp op) =>
+        op.TargetArgs is null
+        || !op.TargetArgs.TryGetValue("target", out var tgt)
+        || tgt is TargetExpr.SelectedEnemy or TargetExpr.BoundActor;
+
+    public static CustomOp Create(
+        TargetExpr target,
+        int damage,
+        int hits = 1,
+        int arrows = 1,
+        SsaRegion? followUp = null)
+    {
+        var regions = followUp is { Operations.Count: > 0 }
+            ? new Dictionary<string, SsaRegion>(StringComparer.Ordinal) { ["follow_up"] = followUp }
+            : null;
+        return new CustomOp(
+            "sts2",
+            "shoot_arrow",
+            new Dictionary<string, IntExpr>(StringComparer.Ordinal)
+            {
+                ["arrows"] = new IntExpr.Const(arrows, Upgradable: false),
+                ["damage"] = new IntExpr.Const(damage, Upgradable: true),
+                ["hits"] = new IntExpr.Const(hits, Upgradable: false)
+            },
+            new Dictionary<string, SsaValue>(StringComparer.Ordinal),
+            new Dictionary<string, string>(StringComparer.Ordinal),
+            Result: null,
+            Regions: regions,
+            TargetArgs: new Dictionary<string, TargetExpr>(StringComparer.Ordinal) { ["target"] = target });
+    }
+
+    public double EvaluateCost(CustomOp op, Func<SsaRegion, double> evalRegion, Func<IntExpr, double> evalInt)
+    {
+        var arrows = op.IntArgs.TryGetValue("arrows", out var aExpr) ? Math.Max(1.0, evalInt(aExpr)) : 1.0;
+        var dmg = op.IntArgs.TryGetValue("damage", out var dExpr) ? evalInt(dExpr) : 0.0;
+        var hits = op.IntArgs.TryGetValue("hits", out var hExpr) ? Math.Max(1.0, evalInt(hExpr)) : 1.0;
+        var isAoe = op.TargetArgs is not null && op.TargetArgs.TryGetValue("target", out var t) && t is TargetExpr.AllEnemies;
+        var tgtMult = isAoe ? 1.55 : 1.0;
+        var followUpVal = op.Regions is not null && op.Regions.TryGetValue("follow_up", out var fu) ? evalRegion(fu) : 0.0;
+
+        // Shooting fails when no Arrow is available (~0.78 probability given 1+ arrow slots and 3-hit return);
+        // shooting temporarily occupies an arrow slot while applying Impaled utility (-220 net per arrow).
+        const double shootSuccessProb = 0.78;
+        var dmgVal = dmg * hits * tgtMult * 100.0;
+        return shootSuccessProb * (dmgVal + followUpVal) - arrows * 220.0;
+    }
+
+    public string RenderChinese(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion)
+    {
+        var arrows = op.IntArgs.TryGetValue("arrows", out var aExpr) ? fmtInt(aExpr) : "1";
+        var dmg = op.IntArgs.TryGetValue("damage", out var dExpr) ? fmtInt(dExpr) : "0";
+        var hitsStr = op.IntArgs.TryGetValue("hits", out var hExpr) && hExpr is not IntExpr.Const { Value: 1 }
+            ? $"（{fmtInt(hExpr)}次）"
+            : "";
+        var tgtPrefix = op.TargetArgs is not null && op.TargetArgs.TryGetValue("target", out var t) && t is TargetExpr.AllEnemies
+            ? "对所有敌人"
+            : "";
+        var main = $"发射{arrows}支箭矢{tgtPrefix}造成{dmg}点伤害{hitsStr}";
+        if (op.Regions is not null && op.Regions.TryGetValue("follow_up", out var fu) && fu.Operations.Count > 0)
+        {
+            var fuText = renderRegion(fu).TrimStart();
+            return $"{main}，并{fuText}";
+        }
+        return main + "。";
+    }
+
+    public string RenderEnglish(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion)
+    {
+        var arrows = op.IntArgs.TryGetValue("arrows", out var aExpr) ? fmtInt(aExpr) : "1";
+        var dmg = op.IntArgs.TryGetValue("damage", out var dExpr) ? fmtInt(dExpr) : "0";
+        var hitsStr = op.IntArgs.TryGetValue("hits", out var hExpr) && hExpr is not IntExpr.Const { Value: 1 }
+            ? $" {fmtInt(hExpr)} times"
+            : "";
+        var tgtStr = op.TargetArgs is not null && op.TargetArgs.TryGetValue("target", out var t) && t is TargetExpr.AllEnemies
+            ? "ALL enemies"
+            : "an enemy";
+        var arrowNoun = arrows == "1" ? "Arrow" : "Arrows";
+        var main = $"Shoot {arrows} {arrowNoun} to deal {dmg} damage{hitsStr} to {tgtStr}";
+        if (op.Regions is not null && op.Regions.TryGetValue("follow_up", out var fu) && fu.Operations.Count > 0)
+        {
+            var fuText = renderRegion(fu).Trim();
+            if (fuText.Length > 0) fuText = char.ToLowerInvariant(fuText[0]) + fuText[1..];
+            return $"{main}, and {fuText}";
+        }
+        return main + ".";
+    }
+
+    public CustomOp? TryScaleForBudget(CustomOp op, double factor, Func<SsaRegion, double, SsaRegion> scaleRegion)
+    {
+        var nextInt = new Dictionary<string, IntExpr>(op.IntArgs, StringComparer.Ordinal);
+        var changed = false;
+        if (nextInt.TryGetValue("damage", out var dExpr) && dExpr is IntExpr.Const { Upgradable: true } dc)
+        {
+            var scaled = Math.Clamp((int)Math.Round(dc.Value * factor, MidpointRounding.AwayFromZero), 2, 45);
+            if (scaled != dc.Value)
+            {
+                nextInt["damage"] = dc with { Value = scaled };
+                changed = true;
+            }
+        }
+        Dictionary<string, SsaRegion>? nextRegions = null;
+        if (op.Regions is not null && op.Regions.TryGetValue("follow_up", out var fu))
+        {
+            var scaledFu = scaleRegion(fu, factor);
+            nextRegions = new Dictionary<string, SsaRegion>(op.Regions, StringComparer.Ordinal) { ["follow_up"] = scaledFu };
+            changed = true;
+        }
+        return changed ? op with { IntArgs = nextInt, Regions = nextRegions ?? op.Regions } : null;
+    }
+
+    public IEnumerable<(string RewriteKind, string Description, CustomOp Rewritten)> GenerateUpgrades(
+        CustomOp op,
+        Func<SsaRegion, IEnumerable<(string RewriteKind, string Description, SsaRegion Rewritten)>> upgradeRegion)
+    {
+        if (op.IntArgs.TryGetValue("damage", out var dExpr) && dExpr is IntExpr.Const { Upgradable: true, Value: > 0 } dc)
+        {
+            var delta = Math.Max(2, (int)Math.Ceiling(dc.Value * 0.35));
+            var nextInt = new Dictionary<string, IntExpr>(op.IntArgs, StringComparer.Ordinal)
+            {
+                ["damage"] = dc with { Value = dc.Value + delta }
+            };
+            yield return ("BoostShootDamage", $"Shoot damage {dc.Value} -> {dc.Value + delta}", op with { IntArgs = nextInt });
+        }
+        if (op.IntArgs.TryGetValue("hits", out var hExpr) && hExpr is IntExpr.Const { Upgradable: false, Value: >= 2 and < 5 } hc)
+        {
+            var nextInt = new Dictionary<string, IntExpr>(op.IntArgs, StringComparer.Ordinal)
+            {
+                ["hits"] = hc with { Value = hc.Value + 1 }
+            };
+            yield return ("BoostShootHits", $"Shoot hits {hc.Value} -> {hc.Value + 1}", op with { IntArgs = nextInt });
+        }
+        if (op.Regions is not null && op.Regions.TryGetValue("follow_up", out var fu))
+        {
+            foreach (var (rk, desc, rewFu) in upgradeRegion(fu))
+            {
+                var nextRegions = new Dictionary<string, SsaRegion>(op.Regions, StringComparer.Ordinal) { ["follow_up"] = rewFu };
+                yield return (rk, desc, op with { Regions = nextRegions });
+            }
+        }
+    }
 }
 
 /// <summary>
@@ -164,19 +324,24 @@ public sealed class SsaExtensionRegistry
         reg.RegisterResource(new("star", "蓝星", "Star", ValuePerPoint: 240, ExpectedPoolAmount: 3.0, IsSpendableCost: true, AllowedCharacters: ["regent"]));
         reg.RegisterResource(new("forge", "锻造", "Forge", ValuePerPoint: 165, ExpectedPoolAmount: 10.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["regent"]));
         reg.RegisterResource(new("arrow_slot", "箭矢槽位", "Arrow Slot", ValuePerPoint: 650, ExpectedPoolAmount: 1.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["fool"]));
+        reg.RegisterResource(new("arrow", "箭矢", "Arrow", ValuePerPoint: 450, ExpectedPoolAmount: 1.5, AllowRandomGain: false, AllowRandomThreshold: false, AllowedCharacters: ["fool"]));
         reg.RegisterResource(new("orb_slot", "充能球栏位", "Orb Slot", ValuePerPoint: 580, ExpectedPoolAmount: 3.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["defect"]));
         reg.RegisterResource(new("osty_summon", "奥斯提", "Osty", ValuePerPoint: 230, ExpectedPoolAmount: 5.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["necrobinder"]));
-        reg.RegisterResource(new("gold", "金币", "Gold", ValuePerPoint: 50, ExpectedPoolAmount: 150.0, AllowRandomGain: false));
+        reg.RegisterResource(new("gold", "金币", "Gold", ValuePerPoint: 50, ExpectedPoolAmount: 150.0, AllowRandomGain: false, AllowedCharacters: ["colorless", "ironclad", "regent"]));
         reg.RegisterResource(new("hp", "生命", "HP", ValuePerPoint: 220, ExpectedPoolAmount: 65.0, AllowRandomGain: false, AllowRandomThreshold: false));
         reg.RegisterResource(new("max_hp", "最大生命", "Max HP", ValuePerPoint: 450, ExpectedPoolAmount: 80.0, AllowRandomGain: false, AllowRandomThreshold: false));
 
         // Counters (unified combat/turn counters for QueryCounterOp)
-        reg.RegisterCounter(new("cards_exhausted_this_turn", "本回合消耗牌数", "cards Exhausted this turn", ExpectedValue: 0.7, AllowedCharacters: ["ironclad", "silent", "necrobinder"]));
+        reg.RegisterCounter(new("cards_exhausted_this_turn", "本回合消耗牌数", "cards Exhausted this turn", ExpectedValue: 0.7, AllowedCharacters: ["ironclad"]));
+        reg.RegisterCounter(new("ethereal_cards_played_combat", "本场战斗打出的虚无牌数", "Ethereal cards played this combat", ExpectedValue: 2.2, AllowedCharacters: ["necrobinder"]));
         reg.RegisterCounter(new("hp_loss_events_this_turn", "本回合失去生命次数", "times you lost HP this turn", ExpectedValue: 0.45, AllowedCharacters: ["ironclad"]));
         reg.RegisterCounter(new("hp_loss_events_combat", "本场战斗失去生命次数", "times you lost HP this combat", ExpectedValue: 2.2, AllowedCharacters: ["ironclad"]));
         reg.RegisterCounter(new("cards_with_strike_tag_or_name", "牌组中“打击”牌数量", "cards containing Strike", ExpectedValue: 4.5, AllowedCharacters: ["ironclad"]));
         reg.RegisterCounter(new("cards_played_this_turn", "本回合已打出牌数", "cards played this turn", ExpectedValue: 2.5));
         reg.RegisterCounter(new("attacks_played_this_turn", "本回合已打出攻击牌数", "Attacks played this turn", ExpectedValue: 1.55));
+        reg.RegisterCounter(new("skills_played_this_turn", "本回合已打出技能牌数", "Skills played this turn", ExpectedValue: 1.4));
+        reg.RegisterCounter(new("energy_spent_this_turn", "本回合已花费能量", "Energy spent this turn", ExpectedValue: 2.0));
+        reg.RegisterCounter(new("cards_discarded_this_turn", "本回合已丢弃牌数", "cards Discarded this turn", ExpectedValue: 0.7, AllowedCharacters: ["silent", "fool"]));
         reg.RegisterCounter(new("melody_wah_played_this_turn", "本回合已打出“哇”牌数", "Wah cards played this turn", ExpectedValue: 0.6, AllowedCharacters: ["fool"]));
         reg.RegisterCounter(new("melody_cho_played_this_turn", "本回合已打出“乔”牌数", "Cho cards played this turn", ExpectedValue: 0.6, AllowedCharacters: ["fool"]));
         reg.RegisterCounter(new("melody_ki_played_this_turn", "本回合已打出“奇”牌数", "Ki cards played this turn", ExpectedValue: 0.6, AllowedCharacters: ["fool"]));
@@ -225,6 +390,28 @@ public sealed class SsaExtensionRegistry
         reg.RegisterToken(new("sadness", "悲伤", "Sadness", "Sadnesses", BaseValue: -300, UpgradedValue: -300,
             CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Status, AllowedCharacters: ["fool"]));
 
+        // Curse cards (Regent FillHand Easter egg, Status/Curse transformations)
+        reg.RegisterToken(new("curse_clumsy", "笨拙", "Clumsy", "Clumsies", BaseValue: -380, UpgradedValue: -380,
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+        reg.RegisterToken(new("curse_decay", "腐朽", "Decay", "Decays", BaseValue: -480, UpgradedValue: -480,
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+        reg.RegisterToken(new("curse_doubt", "疑虑", "Doubt", "Doubts", BaseValue: -460, UpgradedValue: -460,
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+        reg.RegisterToken(new("curse_injury", "受伤", "Injury", "Injuries", BaseValue: -340, UpgradedValue: -340,
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+        reg.RegisterToken(new("curse_regret", "悔恨", "Regret", "Regrets", BaseValue: -520, UpgradedValue: -520,
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+        reg.RegisterToken(new("curse_shame", "羞耻", "Shame", "Shames", BaseValue: -460, UpgradedValue: -460,
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+        reg.RegisterToken(new("curse_writhe", "苦恼", "Writhe", "Writhes", BaseValue: -420, UpgradedValue: -420,
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+        reg.RegisterToken(new("curse_bad_luck", "霉运", "Bad Luck", "Bad Lucks", BaseValue: -500, UpgradedValue: -500,
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+        reg.RegisterToken(new("curse_debt", "债务", "Debt", "Debts", BaseValue: -480, UpgradedValue: -480,
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+        reg.RegisterToken(new("curse_normality", "凡庸", "Normality", "Normalities", BaseValue: -540, UpgradedValue: -540,
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+
         // Watcher (deferred character token)
         reg.RegisterToken(new("miracle", "奇迹", "Miracle", "Miracles", BaseValue: 680, UpgradedValue: 680,
             AllowInRandomTokenSlot: false, Category: DerivedCardCategory.CombatToken, AllowedCharacters: ["watcher"]));
@@ -238,13 +425,12 @@ public sealed class SsaExtensionRegistry
         reg.RegisterPower(new("strength_this_turn", "本回合力量", "Strength this turn", ValuePerStack: 210, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("strength_gain", "获得力量", "Strength Gain", ValuePerStack: 525, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("strength_loss_this_turn", "失去力量", "Strength loss this turn", ValuePerStack: 180, IsDebuff: true, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
-        reg.RegisterPower(new("vigor", "活力", "Vigor", ValuePerStack: 185, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("vigor", "活力", "Vigor", ValuePerStack: 185, ChineseUnit: "点", AllowedCharacters: ["ironclad", "fool", "colorless"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("dexterity", "敏捷", "Dexterity", ValuePerStack: 525, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("thorns", "荆棘", "Thorns", ValuePerStack: 420, ChineseUnit: "点", AllowedCharacters: ["silent", "fool", "ironclad"], Algebra: PowerAlgebraKind.AdditiveGroup));
-        reg.RegisterPower(new("artifact", "人工制品", "Artifact", ValuePerStack: 520, ChineseUnit: "层", Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("focus", "集中", "Focus", ValuePerStack: 620, ChineseUnit: "点", AllowedCharacters: ["defect"], Algebra: PowerAlgebraKind.AdditiveGroup));
-        reg.RegisterPower(new("plating", "覆甲", "Plating", ValuePerStack: 320, ChineseUnit: "层", Algebra: PowerAlgebraKind.AdditiveGroup));
-        reg.RegisterPower(new("intangible", "无实体", "Intangible", ValuePerStack: 1050, ChineseUnit: "层", Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("plating", "覆甲", "Plating", ValuePerStack: 320, ChineseUnit: "层", AllowedCharacters: ["ironclad", "defect", "colorless"], Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("intangible", "无实体", "Intangible", ValuePerStack: 1050, ChineseUnit: "层", AllowedCharacters: ["silent", "colorless"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("energy_next_turn", "下回合能量", "Energy next turn", ValuePerStack: 480, ChineseUnit: "点", AllowedCharacters: ["defect", "necrobinder", "regent", "fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("draw_next_turn", "下回合抽牌", "Draw Next Turn", ValuePerStack: 380, ChineseUnit: "张", AllowedCharacters: ["silent", "regent", "colorless"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("block_next_turn", "下回合格挡", "Block Next Turn", ValuePerStack: 170, ChineseUnit: "点", AllowedCharacters: ["silent", "colorless"], Algebra: PowerAlgebraKind.AdditiveGroup));
@@ -252,7 +438,7 @@ public sealed class SsaExtensionRegistry
         reg.RegisterPower(new("aim", "瞄准", "Aim", ValuePerStack: 210, ChineseUnit: "点", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("poison", "中毒", "Poison", ValuePerStack: 200, IsDebuff: true, AllowedCharacters: ["silent"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("doom", "末日", "Doom", ValuePerStack: 145, IsDebuff: true, ChineseUnit: "层", AllowedCharacters: ["necrobinder"], Algebra: PowerAlgebraKind.AdditiveGroup));
-        reg.RegisterPower(new("impaled", "穿刺", "Impaled", ValuePerStack: 180, IsDebuff: true, ChineseUnit: "层", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("impaled", "穿刺", "Impaled", ValuePerStack: 180, IsDebuff: true, ChineseUnit: "层", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.InstancedStateful));
         reg.RegisterPower(new("vulnerable", "易伤", "Vulnerable", ValuePerStack: 550, IsDebuff: true, DiminishingDuration: true, Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("weak", "虚弱", "Weak", ValuePerStack: 470, IsDebuff: true, DiminishingDuration: true, Algebra: PowerAlgebraKind.AdditiveGroup));
 
@@ -293,7 +479,9 @@ public sealed class SsaExtensionRegistry
         reg.RegisterEvent(new("attack_received", "每当你受到一次攻击时", "Whenever you are attacked",
             [new("%ev_actor", SsaType.Actor)], ExpectedTriggersPerCombat: 3.5, ExpectedTriggersThisTurn: 1.2, ImplicitTargetIsEventActor: true));
         reg.RegisterEvent(new("card_exhausted", "每当有一张牌被消耗时", "Whenever a card is Exhausted",
-            [new("%ev_card", SsaType.CardRef)], ExpectedTriggersPerCombat: 3.0, ExpectedTriggersThisTurn: 1.0, AllowedCharacters: ["ironclad", "silent", "necrobinder"]));
+            [new("%ev_card", SsaType.CardRef)], ExpectedTriggersPerCombat: 3.0, ExpectedTriggersThisTurn: 1.0, AllowedCharacters: ["ironclad"]));
+        reg.RegisterEvent(new("card_discarded", "每当有一张牌被丢弃时", "Whenever a card is Discarded",
+            [new("%ev_card", SsaType.CardRef)], ExpectedTriggersPerCombat: 2.6, ExpectedTriggersThisTurn: 0.9, AllowedCharacters: ["silent", "fool"]));
         reg.RegisterEvent(new("owner_hp_lost_during_turn", "每当你在回合内失去生命时", "Whenever you lose HP during your turn",
             [], ExpectedTriggersPerCombat: 2.2, ExpectedTriggersThisTurn: 0.7, AllowedCharacters: ["ironclad"]));
         reg.RegisterEvent(new("block_gained", "每当你获得格挡时", "Whenever you gain Block",
@@ -302,6 +490,8 @@ public sealed class SsaExtensionRegistry
             [], ExpectedTriggersPerCombat: 2.0, ExpectedTriggersThisTurn: 0.6, AllowedCharacters: ["ironclad"]));
         reg.RegisterEvent(new("self_drawn", "抽到这张牌时", "When you draw this card",
             [new("%ev_card", SsaType.CardRef)], ExpectedTriggersPerCombat: 1.35, ExpectedTriggersThisTurn: 0.0, AllowInRandomEventSlot: false));
+        reg.RegisterEvent(new("self_discarded", "这张牌被丢弃时", "When this card is Discarded",
+            [new("%ev_card", SsaType.CardRef)], ExpectedTriggersPerCombat: 1.1, ExpectedTriggersThisTurn: 0.4, AllowInRandomEventSlot: false));
         reg.RegisterEvent(new("self_exhausted", "这张牌被消耗时", "When this card is Exhausted",
             [new("%ev_card", SsaType.CardRef)], ExpectedTriggersPerCombat: 0.9, ExpectedTriggersThisTurn: 0.3, AllowInRandomEventSlot: false));
         reg.RegisterEvent(new("fatal", "斩杀时", "If Fatal",
@@ -315,10 +505,16 @@ public sealed class SsaExtensionRegistry
         reg.RegisterRule(new("retain_block_between_turns",
             "格挡不再在你的回合开始时消失。",
             "Block is no longer removed at the start of your turn.",
-            BaseValue: 1850));
+            BaseValue: 2800));
+
+        // Built-in compound SSA statements (not forced to lower when atomic)
+        reg.RegisterCustomOp("sts2", "shoot_arrow", new ShootArrowCustomOpHandler());
 
         return reg;
     }
+
+    public IEnumerable<KeyValuePair<string, ICustomOpHandler>> GetAllowedCustomOps(string? characterId) =>
+        CustomOps.Where(kv => IsAllowedForCharacter(kv.Value.AllowedCharacters, characterId));
 
     public void RegisterResource(ResourceDescriptor d) => Resources[d.Id] = d;
     public void RegisterToken(TokenDescriptor d) => Tokens[d.Id] = d;

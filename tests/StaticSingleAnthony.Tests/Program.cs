@@ -1319,19 +1319,28 @@ Console.WriteLine("\n=== 8. Exact Singleplayer 6-Character + Colorless Rarity Di
             case "regent":
                 Assert(tokens.Any(t => t is "minion_strike" or "minion_dive_bomb" or "minion_sacrifice"),
                     "Regent must generate Minion system cards.");
-                Assert(tokens.All(t => t is "minion_strike" or "minion_dive_bomb" or "minion_sacrifice" or "sovereign_blade" or "luminesce" or "debris"),
-                    $"Regent derived cards must stay in Minion/Blade/Luminesce/Debris, got [{string.Join(',', tokens.Distinct())}].");
+                Assert(tokens.All(t => t is "minion_strike" or "minion_dive_bomb" or "minion_sacrifice" or "sovereign_blade" or "luminesce" or "debris"
+                    or "wound" or "burn" or "dazed" or "void" or "slimed" or "sadness"
+                    || t.StartsWith("curse_", StringComparison.Ordinal)),
+                    $"Regent derived cards must stay in Minion/Blade/Luminesce/Status+Curse FillHand EasterEgg, got [{string.Join(',', tokens.Distinct())}].");
                 Assert(resources.Contains("star") && resources.Contains("forge") && !powers.Contains("poison") && !resources.Contains("arrow_slot") && orbs.Count == 0,
                     "Regent missing Star/Forge resource or leaked Silent/Fool/Defect mechanics.");
                 break;
             case "fool":
+            {
                 Assert(tokens.All(t => t is "joy" or "the_shot" or "sadness"),
                     $"Fool derived cards must stay in Joy/TheShot/Sadness, got [{string.Join(',', tokens.Distinct())}].");
                 Assert(tokens.Contains("joy") && resources.Contains("arrow_slot"),
                     $"Fool missing Joy token or ArrowSlot resource (tokens=[{string.Join(',', tokens.Distinct())}], res=[{string.Join(',', resources.Distinct())}]).");
+                var foolOps = report.Entries.SelectMany(e => e.BaseCard.Body.Operations).ToList();
+                Assert(foolOps.OfType<CustomOp>().Any(c => c.Namespace == "sts2" && c.Opcode == "shoot_arrow"),
+                    "Fool pool must synthesize compound sts2:shoot_arrow Attack cards.");
+                Assert(!powers.Contains("impaled"),
+                    "Non-additive Impaled must never be placed in ordinary ModifyPowerOp debuff slots.");
                 Assert(!powers.Contains("poison") && !powers.Contains("focus") && !powers.Contains("doom") && !resources.Contains("star") && orbs.Count == 0,
                     "Fool leaked another character's exclusive mechanics.");
                 break;
+            }
             case "colorless":
                 Assert(statefulPowers.Count > 0, "Colorless pool must synthesize InstancedStateful growing/counter Powers.");
                 Assert(!powers.Contains("poison") && !powers.Contains("doom") && !resources.Contains("star") && !resources.Contains("arrow_slot") && orbs.Count == 0,
@@ -1433,13 +1442,13 @@ Console.WriteLine("\n=== 8. Exact Singleplayer 6-Character + Colorless Rarity Di
         && builtInCheckReg.Resources.ContainsKey("osty_summon")
         && builtInCheckReg.Powers.ContainsKey("vigor")
         && builtInCheckReg.Powers.ContainsKey("thorns")
-        && builtInCheckReg.Powers.ContainsKey("artifact")
+        && !builtInCheckReg.Powers.ContainsKey("artifact")
         && builtInCheckReg.Powers.ContainsKey("stretch")
         && builtInCheckReg.Powers.ContainsKey("aim")
         && builtInCheckReg.Powers.ContainsKey("energy_next_turn")
         && builtInCheckReg.Powers.ContainsKey("draw_next_turn")
         && builtInCheckReg.Powers.ContainsKey("block_next_turn"),
-        "Built-in registry must include all newly audited STS2 orbs, resources, and powers.");
+        "Built-in registry must include all audited STS2 orbs, resources, and powers (excluding Artifact).");
 
     var ostyState = new MockCombatState();
     ostyState.Enemies.Add(new MockActor("Louse", 40, 40));
@@ -1652,6 +1661,258 @@ Console.WriteLine("\n=== 9. Algebraic Group Powers vs Instanced Stateful Powers 
     Assert(!SsaValidator.Validate(badStateCard).IsValid, "Validator must reject ReadStateOp outside declared OnEventOp StateSlots.");
 }
 
+Console.WriteLine("\n=== 10. Keyword Multipliers, Sly Template Cost, Fatal 0.18, Discard Counters & Formatting ===");
+{
+    var budget = new SsaBudgetEnvelope(costModel);
+    var env = SsaCard.DefaultEnvironment(TargetMode.SingleEnemy);
+    var tgt = new TargetExpr.SelectedEnemy(env.First(v => v.Name == "%target"));
+    var player = new TargetExpr.PlayerSelf();
+
+    // 10.1 Exhaust 1.45x scales Damage UP inside TryReconcile; Retain +400 reduces Damage; Ethereal+Exhaust 2.26x
+    var bareAtk = new SsaCard(
+        new CardShell("t_bare", "测试攻击", "Test Attack", 1, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Rare, [], []),
+        env,
+        SsaRegion.FromOps(new DealDamageOp(tgt, new IntExpr.Const(10), new IntExpr.Const(1), DamageProps.Powered)));
+    var exhAtk = bareAtk with { Shell = bareAtk.Shell with { Keywords = [CardKeyword.Exhaust] } };
+    var retAtk = bareAtk with { Shell = bareAtk.Shell with { Keywords = [CardKeyword.Retain] } };
+    var bareOk = budget.TryReconcile(bareAtk, balanced: true, out var bareRec);
+    var exhOk = budget.TryReconcile(exhAtk, balanced: true, out var exhRec);
+    var retOk = budget.TryReconcile(retAtk, balanced: true, out var retRec);
+    Assert(bareOk && exhOk && retOk, "BudgetEnvelope must reconcile bare, Exhaust, and Retain Attacks cleanly.");
+    var bareDmg = ((DealDamageOp)bareRec.Body.Operations[0]).Amount is IntExpr.Const bc ? bc.Value : 0;
+    var exhDmg = ((DealDamageOp)exhRec.Body.Operations[0]).Amount is IntExpr.Const ec ? ec.Value : 0;
+    var retDmg = ((DealDamageOp)retRec.Body.Operations[0]).Amount is IntExpr.Const rc ? rc.Value : 0;
+    Assert(exhDmg > bareDmg && retDmg < bareDmg,
+        $"Exhaust must raise reconciled damage ({exhDmg} > {bareDmg}) and Retain must consume damage budget ({retDmg} < {bareDmg}).");
+
+    // 10.2 Sly cost-2 card resolves EffectiveBudgetCost cleanly against 0 or 1 template center
+    var slySkill = new SsaCard(
+        new CardShell("t_sly", "奇巧测试", "Sly Test", 2, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [CardKeyword.Sly], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(new GainBlockOp(player, new IntExpr.Const(8), DamageProps.Powered)));
+    Assert(SsaBudgetEnvelope.EffectiveBudgetCost(slySkill, costModel) == 0.0,
+        $"Sly printed 2-cost 8-Block must match 0-cost template coordinate, got {SsaBudgetEnvelope.EffectiveBudgetCost(slySkill, costModel)}.");
+
+    // 10.3 Fatal 0.18 discount + Chinese/English "如果致命" formatting + GainBlock RatioScale formatting
+    var kills = new SsaValue("%kills", SsaType.Int);
+    var killed = new SsaValue("%killed", SsaType.Bool);
+    var fatalCard = new SsaCard(
+        new CardShell("t_fatal", "斩杀测试", "Fatal Test", 2, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Rare, [CardKeyword.Exhaust], []),
+        env,
+        SsaRegion.FromOps(
+            new DealDamageOp(tgt, new IntExpr.Const(12), new IntExpr.Const(1), DamageProps.Powered, FatalCountResult: kills),
+            new CompareIntOp(new IntExpr.Var(kills), CompareOp.GreaterThan, new IntExpr.Const(0, false), killed),
+            new IfOp(killed, SsaRegion.FromOps(new GainResourceOp("max_hp", new IntExpr.Const(3))))));
+    var fatalBd = costModel.EvaluateDetailed(fatalCard);
+    Assert(fatalBd.RawEffectValue < 1600.0 && fatalBd.RawEffectValue > 1300.0,
+        $"Fatal 0.18 gating must keep 12dmg + Fatal +3MaxHP near ~1443 (not ~2000), got {fatalBd.RawEffectValue:F0}.");
+    var fatalZh = printer.RenderChinese(fatalCard);
+    Assert(fatalZh.Contains("如果致命，", StringComparison.Ordinal) && !fatalZh.Contains("%kills", StringComparison.Ordinal),
+        $"Fatal IfOp must render naturally in Chinese: {fatalZh}");
+
+    var goldVar = new SsaValue("%gold", SsaType.Int);
+    var ratioVal = new SsaValue("%sc", SsaType.Int);
+    var goldBlock = new SsaCard(
+        new CardShell("t_gblk", "金甲", "Gold Armor", 1, CardType.Skill, TargetMode.Other, CardRarity.Rare, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new QueryResourceOp(player, "gold", goldVar),
+            new RatioScaleOp(goldVar, 1, 15, ratioVal),
+            new GainBlockOp(player, new IntExpr.Var(ratioVal), DamageProps.Powered)));
+    var goldBlockZh = printer.RenderChinese(goldBlock);
+    Assert(goldBlockZh.Contains("每有15点金币，获得1点格挡。", StringComparison.Ordinal),
+        $"RatioScale -> GainBlockOp must format cleanly: {goldBlockZh}");
+
+    // 10.4 Runtime: Sly auto-plays on discard, self_discarded fires, skills_played & energy_spent counters track cleanly
+    var rt = new MockCombatState { Enemies = { new MockActor("Dummy", 40, 40) } };
+    rt.Player.Resources["energy"] = 3;
+    var discEvtShell = new CardShell("t_reflex", "反应", "Reflex", 0, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [CardKeyword.Unplayable], []);
+    var discEvtCard = new SsaCard(
+        discEvtShell,
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaPrelude.FromShell(discEvtShell),
+        SsaRegion.FromOps(new OnEventOp("self_discarded", EventLifetime.WhileInZone,
+            new SsaRegion([new SsaValue("%ev", SsaType.CardRef)], [new GainResourceOp("energy", new IntExpr.Const(2))]),
+            RequiredSelfZone: ZoneId.Discard)),
+        SsaRegion.FromOps());
+    var handSel = new SsaValue("%ds", SsaType.CardBag);
+    var discardDriver = new SsaCard(
+        new CardShell("t_driver", "杂技", "Acrobatics", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, new IntExpr.Const(1), "any", handSel),
+            new DiscardCardsOp(handSel)));
+    var driverInst = new MockCardInstance(discardDriver);
+    var reflexInst = new MockCardInstance(discEvtCard);
+    var slyInst = new MockCardInstance(slySkill);
+    rt.Player.Hand.AddRange([driverInst, reflexInst, slyInst]);
+    var interp10 = new SsaInterpreter(registry);
+    interp10.RegisterCard(rt, reflexInst);
+    interp10.PlayCard(rt, driverInst); // selects first hand card (reflexInst), triggering self_discarded (+2 Energy!)
+    Assert(rt.Player.GetResource("energy") == 4 && rt.SkillsPlayedThisTurn == 1 && rt.EnergySpentThisTurn == 1 && rt.CardsDiscardedThisTurn == 1,
+        $"Discard counter/Sly/Skill/Energy tracking mismatch: energy={rt.Player.GetResource("energy")}, skills={rt.SkillsPlayedThisTurn}, spent={rt.EnergySpentThisTurn}, disc={rt.CardsDiscardedThisTurn}");
+    interp10.PlayCard(rt, new MockCardInstance(new SsaCard(
+        new CardShell("t_drv2", "驱动2", "Drive 2", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, new IntExpr.Const(1), "any", handSel),
+            new DiscardCardsOp(handSel)))));
+    Assert(rt.Player.Actor.Block == 8, $"Sly card discarded must auto-play 8 Block free of cost, got {rt.Player.Actor.Block}.");
+
+    // 10.5 Built-in keyword omission for STS2 UI, CostDelta +N sign, VanillaCurated vs FreeChaos modes
+    var noKwZh = printer.RenderChinese(fatalCard, includeBuiltInKeywords: false);
+    Assert(!noKwZh.Contains("消耗。", StringComparison.Ordinal) && noKwZh.Contains("如果致命，", StringComparison.Ordinal),
+        $"includeBuiltInKeywords=false must omit built-in keyword text: {noKwZh}");
+
+    var plusCostCard = new SsaCard(
+        new CardShell("t_plusc", "加费测试", "Plus Cost Test", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new GainResourceOp("energy", new IntExpr.Const(2)),
+            new ModifyCardOp(new SsaValue("%self", SsaType.CardRef), CardModKind.CostDelta, new IntExpr.Const(1, false), CardModLifetime.Combat)));
+    var plusCostZh = printer.RenderChinese(plusCostCard);
+    Assert(plusCostZh.Contains("耗能+1。", StringComparison.Ordinal),
+        $"Positive CostDelta must render '+1': {plusCostZh}");
+
+    var chaosFreq = CharacterPoolProfile.Ironclad.Frequency! with { FreedomMode = SynthesisFreedomMode.FreeChaos };
+    var chaosSynth = new SsaSynthesizer(registry, costModel, seed: 99, characterId: "ironclad", frequency: chaosFreq);
+    var chaosPool = chaosSynth.GeneratePool(CharacterPoolProfile.Ironclad.BuildShellPlan(99).Take(24).ToList(), balanced: true, frequencyConfig: chaosFreq);
+    Assert(chaosPool.Entries.Count == 24 && chaosPool.InBudgetCount >= 22,
+        $"FreeChaos mode must synthesize valid in-budget pools: count={chaosPool.Entries.Count}, budget={chaosPool.InBudgetCount}/24.");
+
+    // 10.6 Necrobinder AddEthereal + counter, Regent FillHand 3.00x + text, Fool compound ShootArrow + Impaled state machine
+    var rt106 = new MockCombatState();
+    rt106.Enemies.Add(new MockActor("JawWorm", 60, 60));
+    rt106.Player.AddResource("arrow_slot", 1); // total 2 slots, 2 arrows
+    var targetHandCard = new MockCardInstance(new SsaCard(
+        new CardShell("t_h1", "打击手牌", "Hand Strike", 0, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+        SsaRegion.FromOps(new DealDamageOp(new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor)), new IntExpr.Const(5), new IntExpr.Const(1), DamageProps.Powered))));
+    var retainHandCard = new MockCardInstance(new SsaCard(
+        new CardShell("t_h2", "保留手牌", "Retained", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [CardKeyword.Retain], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(3), DamageProps.Powered))));
+    rt106.Player.Hand.AddRange([targetHandCard, retainHandCard]);
+
+    var ethSel = new SsaValue("%eth_s", SsaType.CardBag);
+    var grantEthCard = new SsaCard(
+        new CardShell("t_ge", "赋虚", "Grant Ethereal", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, new IntExpr.Const(1), "any", ethSel),
+            new ModifyCardOp(ethSel, CardModKind.AddEthereal, new IntExpr.Const(0, false), CardModLifetime.Combat)));
+    var interp106 = new SsaInterpreter(registry);
+    interp106.PlayCard(rt106, new MockCardInstance(grantEthCard));
+    Assert(targetHandCard.Definition.Shell.Keywords.Contains(CardKeyword.Ethereal),
+        "AddEthereal must grant Ethereal keyword to selected non-Retain card.");
+    interp106.PlayCard(rt106, targetHandCard, rt106.Enemies[0]);
+    Assert(rt106.GetCounter("ethereal_cards_played_combat") == 1,
+        $"Playing Ethereal card must increment ethereal_cards_played_combat, got {rt106.GetCounter("ethereal_cards_played_combat")}.");
+
+    // Regent FillHand -> Hand (3.00x multiplier & "直到手牌已满" rendering)
+    var hsVar = new SsaValue("%hs", SsaType.Int);
+    var fhBag = new SsaValue("%fh", SsaType.CardBag);
+    var fillHandCard = new SsaCard(
+        new CardShell("t_fh", "碎片填满", "Fill Hand Debris", 0, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new GainResourceOp("energy", new IntExpr.Const(2)),
+            new QueryStatOp(new TargetExpr.PlayerSelf(), "hand_space", hsVar),
+            new InstantiateTokenOp("debris", null, false, new IntExpr.Var(hsVar), fhBag),
+            new MoveCardsOp(fhBag, ZoneId.Hand)));
+    var fhEval = costModel.EvaluateDetailed(fillHandCard);
+    var fhText = printer.RenderChinese(fillHandCard);
+    Assert(Math.Abs(fhEval.DownsideMultiplier - 3.00) < 0.01 && fhText.Contains("直到手牌已满", StringComparison.Ordinal),
+        $"FillHand calibration/text mismatch: mult={fhEval.DownsideMultiplier}, text={fhText}");
+    var beforeHand = rt106.Player.Hand.Count;
+    interp106.PlayCard(rt106, new MockCardInstance(fillHandCard));
+    Assert(rt106.Player.Hand.Count == 10 && beforeHand < 10,
+        $"FillHand must fill Hand up to 10 cards, got {rt106.Player.Hand.Count}.");
+
+    // Fool ShootArrow compound SSA + non-additive Impaled 3-hit state machine
+    var shootCard = new SsaCard(
+        new CardShell("t_shoot", "精准一箭", "Precise Shot", 0, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], ["shoot"]),
+        SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+        SsaRegion.FromOps(ShootArrowCustomOpHandler.Create(
+            new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor)),
+            damage: 6,
+            hits: 1,
+            arrows: 1,
+            followUp: SsaRegion.FromOps(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(5), DamageProps.Powered)))));
+    var shootTextZh = printer.RenderChinese(shootCard);
+    Assert(shootTextZh.Contains("发射1支箭矢造成6点伤害，并获得5点格挡。", StringComparison.Ordinal),
+        $"ShootArrow text mismatch: {shootTextZh}");
+
+    var worm = rt106.Enemies[0];
+    var wormHpStart = worm.Hp;
+    // Shot #1 (arrows 2 -> 1): deals 6, embeds arrow #1, Impaled 0 -> 3 -> 1st hit reduces to 2, followUp +5 Block
+    interp106.PlayCard(rt106, new MockCardInstance(shootCard), worm);
+    Assert(rt106.Player.GetResource("arrow") == 1 && worm.Hp == wormHpStart - 6
+        && worm.EmbeddedArrows == 1 && worm.Powers.GetValueOrDefault("impaled") == 2 && rt106.Player.Actor.Block == 5,
+        $"After shot #1: arrow={rt106.Player.GetResource("arrow")}, hp={worm.Hp}, imp={worm.Powers.GetValueOrDefault("impaled")}, emb={worm.EmbeddedArrows}, blk={rt106.Player.Actor.Block}");
+
+    // Shot #2 (arrows 1 -> 0): non-additive Impaled stays 2 then hit reduces 2 -> 1! EmbeddedArrows=2, +5 Block (10)
+    interp106.PlayCard(rt106, new MockCardInstance(shootCard), worm);
+    Assert(rt106.Player.GetResource("arrow") == 0 && worm.Hp == wormHpStart - 12
+        && worm.EmbeddedArrows == 2 && worm.Powers.GetValueOrDefault("impaled") == 1 && rt106.Player.Actor.Block == 10,
+        $"After shot #2: arrow={rt106.Player.GetResource("arrow")}, imp={worm.Powers.GetValueOrDefault("impaled")}, emb={worm.EmbeddedArrows}, blk={rt106.Player.Actor.Block}");
+
+    // Shot #3 with 0 arrows: NO damage and NO followUp Block!
+    interp106.PlayCard(rt106, new MockCardInstance(shootCard), worm);
+    Assert(worm.Hp == wormHpStart - 12 && rt106.Player.Actor.Block == 10,
+        $"0-arrow Shoot must deal 0 damage and skip followUp, got hp={worm.Hp}, blk={rt106.Player.Actor.Block}");
+
+    // Plain 1-hit attack reduces Impaled 1 -> 0, refunds 1 arrow, and resets Impaled to 3 because 1 embedded arrow remains!
+    var pokeCard = new SsaCard(
+        new CardShell("t_poke", "轻击", "Poke", 0, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+        SsaRegion.FromOps(new DealDamageOp(new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor)), new IntExpr.Const(2), new IntExpr.Const(1), DamageProps.Powered)));
+    interp106.PlayCard(rt106, new MockCardInstance(pokeCard), worm);
+    Assert(rt106.Player.GetResource("arrow") == 1 && worm.EmbeddedArrows == 1 && worm.Powers.GetValueOrDefault("impaled") == 3,
+        $"Dislodge #1 must refund 1 arrow & reset Impaled=3: arrow={rt106.Player.GetResource("arrow")}, emb={worm.EmbeddedArrows}, imp={worm.Powers.GetValueOrDefault("impaled")}");
+
+    // Plain 3-hit attack finishes remaining Impaled 3 -> 0, dislodges last arrow (arrow=2, emb=0, impaled=0)!
+    var flurryCard = new SsaCard(
+        new CardShell("t_flurry", "三连击", "Flurry", 0, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+        SsaRegion.FromOps(new DealDamageOp(new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor)), new IntExpr.Const(2), new IntExpr.Const(3), DamageProps.Powered)));
+    interp106.PlayCard(rt106, new MockCardInstance(flurryCard), worm);
+    Assert(rt106.Player.GetResource("arrow") == 2 && worm.EmbeddedArrows == 0 && worm.Powers.GetValueOrDefault("impaled") == 0,
+        $"Dislodge #2 must refund last arrow & clear Impaled=0: arrow={rt106.Player.GetResource("arrow")}, emb={worm.EmbeddedArrows}, imp={worm.Powers.GetValueOrDefault("impaled")}");
+
+    // Verify external ModAPI compound CustomOp registration (cost, text, scaling, upgrade, runtime execution) without over-lowering
+    registry.RegisterCustomOp("testmod", "dash_draw", new DashDrawCustomOpHandler());
+    interp106.RegisterCustomOpExecutor("testmod", "dash_draw", (op, ctx) =>
+    {
+        var blk = op.IntArgs.TryGetValue("block", out var b) ? ctx.EvalInt(b) : 0;
+        ctx.State.Player.Actor.Block += blk;
+        if (op.Regions is not null && op.Regions.TryGetValue("then", out var tr))
+            ctx.ExecuteRegion(tr);
+        return null;
+    });
+    var modCompoundCard = new SsaCard(
+        new CardShell("t_mod_cmp", "灵闪测试", "Dash Test", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(new CustomOp(
+            "testmod", "dash_draw",
+            new Dictionary<string, IntExpr>(StringComparer.Ordinal) { ["block"] = new IntExpr.Const(6, Upgradable: true) },
+            new Dictionary<string, SsaValue>(StringComparer.Ordinal),
+            new Dictionary<string, string>(StringComparer.Ordinal),
+            Regions: new Dictionary<string, SsaRegion>(StringComparer.Ordinal)
+            {
+                ["then"] = SsaRegion.FromOps(new GainResourceOp("energy", new IntExpr.Const(1)))
+            })));
+    Assert(costModel.Evaluate(modCompoundCard).EffectValue > 1200.0
+        && printer.RenderChinese(modCompoundCard).Contains("冲刺获得6点格挡，并", StringComparison.Ordinal)
+        && upgrader.GenerateCandidates(modCompoundCard).Any(u => u.RewriteKind == "BoostDashBlock"),
+        "External compound CustomOp must evaluate cost, render Chinese, and generate upgrades.");
+    var blkBefore = rt106.Player.Actor.Block;
+    var enBefore = rt106.Player.GetResource("energy");
+    interp106.PlayCard(rt106, new MockCardInstance(modCompoundCard));
+    Assert(rt106.Player.Actor.Block == blkBefore + 6 && rt106.Player.GetResource("energy") == enBefore + 1,
+        $"External compound CustomOp runtime execution mismatch: blk={rt106.Player.Actor.Block}, energy={rt106.Player.GetResource("energy")}.");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 if (args.Contains("--dump-pool"))
 {
@@ -1700,6 +1961,41 @@ file sealed class SciencePostPlayMock : IPostPlayLifecycleHook
             && state.Player.GetResource("lexkela") >= 1)
         {
             state.Player.AddResource("lexkela", -1);
+        }
+    }
+}
+
+file sealed class DashDrawCustomOpHandler : ICustomOpHandler
+{
+    public double EvaluateCost(CustomOp op, Func<SsaRegion, double> evalRegion, Func<IntExpr, double> evalInt)
+    {
+        var blk = op.IntArgs.TryGetValue("block", out var b) ? evalInt(b) : 0.0;
+        var thenVal = op.Regions is not null && op.Regions.TryGetValue("then", out var tr) ? evalRegion(tr) : 0.0;
+        return blk * 120.0 + thenVal;
+    }
+
+    public string RenderChinese(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion)
+    {
+        var blk = op.IntArgs.TryGetValue("block", out var b) ? fmtInt(b) : "0";
+        var thenTxt = op.Regions is not null && op.Regions.TryGetValue("then", out var tr) ? renderRegion(tr) : "";
+        return string.IsNullOrEmpty(thenTxt) ? $"冲刺获得{blk}点格挡。" : $"冲刺获得{blk}点格挡，并{thenTxt}";
+    }
+
+    public string RenderEnglish(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion)
+    {
+        var blk = op.IntArgs.TryGetValue("block", out var b) ? fmtInt(b) : "0";
+        var thenTxt = op.Regions is not null && op.Regions.TryGetValue("then", out var tr) ? renderRegion(tr) : "";
+        return string.IsNullOrEmpty(thenTxt) ? $"Dash for {blk} Block." : $"Dash for {blk} Block, and {thenTxt}";
+    }
+
+    public IEnumerable<(string RewriteKind, string Description, CustomOp Rewritten)> GenerateUpgrades(
+        CustomOp op,
+        Func<SsaRegion, IEnumerable<(string RewriteKind, string Description, SsaRegion Rewritten)>> upgradeRegion)
+    {
+        if (op.IntArgs.TryGetValue("block", out var b) && b is IntExpr.Const { Upgradable: true } bc)
+        {
+            var next = new Dictionary<string, IntExpr>(op.IntArgs, StringComparer.Ordinal) { ["block"] = bc with { Value = bc.Value + 3 } };
+            yield return ("BoostDashBlock", "Block +3", op with { IntArgs = next });
         }
     }
 }

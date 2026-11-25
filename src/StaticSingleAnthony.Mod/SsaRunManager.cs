@@ -57,6 +57,7 @@ public static class SsaRunManager
     private static bool _defaultsInitialized;
 
     public static int ActiveSeed { get; private set; }
+    public static SynthesisFreedomMode FreedomMode { get; set; } = SynthesisFreedomMode.VanillaCurated;
     public static bool IsAnyRunActive => Hosts.Values.Any(h => h.IsActiveInRun);
 
     public static void EnsureBuiltInsRegistered()
@@ -310,8 +311,9 @@ public static class SsaRunManager
     {
         host.IsActiveInRun = activateRun;
         var profile = host.Registration.Profile;
-        var synth = new SsaSynthesizer(Registry, CostModel, seed, profile.CharacterId, profile.Frequency);
-        var report = synth.GenerateCharacterPool(profile, host.Registration.ReferenceCards, balanced: true);
+        var freq = (profile.Frequency ?? CharacterFrequencyConfig.Default) with { FreedomMode = FreedomMode };
+        var synth = new SsaSynthesizer(Registry, CostModel, seed, profile.CharacterId, freq);
+        var report = synth.GenerateCharacterPool(profile with { Frequency = freq }, host.Registration.ReferenceCards, balanced: true);
         var cap = Math.Min(host.SlotTypes.Count, report.Entries.Count);
         var slots = new SsaCard[cap];
         var prefix = profile.CharacterId.Length >= 2 ? profile.CharacterId[..2].ToUpperInvariant() : "EX";
@@ -358,7 +360,9 @@ public static class SsaRunManager
 
     internal static string FormatDescription(SsaCard card, bool chinese)
     {
-        var raw = chinese ? PrettyPrinter.RenderChinese(card) : PrettyPrinter.RenderEnglish(card);
+        var raw = chinese
+            ? PrettyPrinter.RenderChinese(card, includeBuiltInKeywords: false)
+            : PrettyPrinter.RenderEnglish(card, includeBuiltInKeywords: false);
         return chinese
             ? Regex.Replace(raw, @"获得(\d+)点能量", m => $"获得{{energyPrefix:energyIcons({m.Groups[1].Value})}}")
             : Regex.Replace(raw, @"Gain (\d+) Energy", m => $"Gain {{energyPrefix:energyIcons({m.Groups[1].Value})}}");

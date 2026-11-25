@@ -117,7 +117,8 @@ public enum CardModKind
     CostDelta,
     SetCost,
     DamageDelta,
-    BlockDelta
+    BlockDelta,
+    AddEthereal
 }
 
 public enum CardModLifetime

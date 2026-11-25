@@ -178,7 +178,18 @@ public static class SsaCanonicalizer
                 foreach (var kv in cs.SymbolArgs.OrderBy(k => k.Key, StringComparer.Ordinal))
                     sb.Append(',').Append(kv.Key).Append('=').Append(kv.Value);
                 break;
-            case CustomOp cu: sb.Append(cu.Namespace).Append(':').Append(cu.Opcode); break;
+            case CustomOp cu:
+                sb.Append(cu.Namespace).Append(':').Append(cu.Opcode);
+                foreach (var kv in cu.IntArgs.OrderBy(k => k.Key, StringComparer.Ordinal))
+                    sb.Append(',').Append(kv.Key).Append('=').Append(Int(kv.Value));
+                foreach (var kv in cu.SymbolArgs.OrderBy(k => k.Key, StringComparer.Ordinal))
+                    sb.Append(',').Append(kv.Key).Append('=').Append(kv.Value);
+                if (cu.TargetArgs is not null)
+                {
+                    foreach (var kv in cu.TargetArgs.OrderBy(k => k.Key, StringComparer.Ordinal))
+                        sb.Append(',').Append(kv.Key).Append('=').Append(Tgt(kv.Value));
+                }
+                break;
         }
         sb.Append(')');
         foreach (var (rName, rBody) in op.ChildRegions())
