@@ -33,7 +33,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
     private const double ExpectedPileSize = 4.0;
     private const double ExpectedPlayerBlock = 10.0;
     private const double ExpectedEnemyCount = 2.0;
-    private const double ExpectedXValue = 2.0;
+    public const double ExpectedXValue = 4.0;
 
     private sealed class SymbolicEnv
     {
@@ -83,6 +83,11 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             else if (p.Type == SsaType.Bool)
                 env.BoolProbability[p.Name] = 0.65;
         }
+        // Prelude binds %x_energy and %x_star outside EnvParameters; seed ExpectedXValue explicitly so CostModel never falls back to 1.
+        if (SsaPrelude.HasEnergyCostX(card.Prelude) || card.Shell.HasEnergyCostX)
+            env.IntExpectation[SsaPrelude.EnergyXValue.Name] = ExpectedXValue;
+        if (SsaPrelude.HasStarCostX(card.Prelude) || card.Shell.HasStarCostX)
+            env.IntExpectation[SsaPrelude.StarXValue.Name] = ExpectedXValue;
 
         var prePlayCostUnits = 0.0;
         if (card.Shell.PrePlayCosts is { } prePlayCosts)
@@ -236,6 +241,8 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     "block" => ExpectedPlayerBlock,
                     "missing_hp" => 15.0,
                     "base_damage" => 8.0,
+                    "orb_count" => 2.2,
+                    "unique_orb_count" => 1.6,
                     _ => 8.0
                 };
                 return 0.0;
@@ -363,9 +370,12 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             }
 
             case PeekZoneOp pz:
-                env.BagCardinality[pz.Result.Name] = Math.Min(ZoneExpectedSize(pz.Zone), EvalInt(pz.Count, env));
+            {
+                var maxPeek = pz.Zone == ZoneId.Draw ? 10.0 : ZoneExpectedSize(pz.Zone);
+                env.BagCardinality[pz.Result.Name] = Math.Min(maxPeek, EvalInt(pz.Count, env));
                 env.CardUnitValue[pz.Result.Name] = 500.0;
                 return 0.0;
+            }
 
             case SamplePoolOp sp:
                 env.BagCardinality[sp.Result.Name] = EvalInt(sp.Count, env);
@@ -639,7 +649,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 var maxCards = Math.Max(1.0, EvalInt(ordRule.MaxCardsPerTurn, env));
                 var predSel = registry.Predicates.TryGetValue(ordRule.PredicateId, out var pd) ? pd.ExpectedZoneFraction : 0.45;
                 var lifetimeMult = ordRule.Lifetime == EventLifetime.ThisTurn ? 0.45 : 1.0;
-                return (pct / 100.0) * 1750.0 * Math.Min(3.0, maxCards) * Math.Clamp(predSel * 2.0, 0.7, 1.2) * lifetimeMult;
+                return (pct / 100.0) * 2800.0 * Math.Min(3.0, maxCards) * Math.Clamp(predSel * 2.0, 0.7, 1.2) * lifetimeMult;
             }
 
             case IfOp ifOp:
@@ -812,7 +822,9 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             : SsaPrelude.TryMatchFixedEnergyCost(card.Prelude, out var preludeCost)
                 ? preludeCost
                 : (card.Shell.HasEnergyCostX ? ExpectedXValue : Math.Max(0, card.Shell.Cost));
-        var s = card.Shell.HasStarCostX ? 2.0 : Math.Max(0, card.Shell.StarCost) * 0.5;
+        var s = (SsaPrelude.HasStarCostX(card.Prelude) || card.Shell.HasStarCostX)
+            ? ExpectedXValue * 0.5
+            : Math.Max(0, card.Shell.StarCost) * 0.5;
         return (e + s) * 850.0;
     }
 

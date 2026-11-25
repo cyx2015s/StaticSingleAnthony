@@ -389,7 +389,7 @@ public static class SsaRunManager
             : ops.OfType<ChannelOrbOp>().Any() ? "Orb"
             : ops.OfType<ModifyCardOp>().Any() ? "Forge"
             : ops.OfType<ExhaustCardsOp>().Any() ? "Cinder"
-            : "Strike";
+            : "Direct";
         var core = card.Shell.Type switch
         {
             IRCardType.Attack => ("斩", "Blade"),

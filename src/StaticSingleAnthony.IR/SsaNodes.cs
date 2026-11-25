@@ -624,6 +624,7 @@ public sealed record SsaCard(
 public static class SsaPrelude
 {
     public static SsaValue EnergyXValue { get; } = new("%x_energy", SsaType.Int);
+    public static SsaValue StarXValue { get; } = new("%x_star", SsaType.Int);
 
     public static SsaRegion WithExtraGuard(CardShell shell, params SsaOp[] prefixGuardOps)
     {
@@ -666,17 +667,32 @@ public static class SsaPrelude
                     new SpendAllResourceOp("energy", paidVal),
                     new YieldOp(paidVal)),
                 Result: EnergyXValue));
-            return new SsaRegion([], ops);
+        }
+        else
+        {
+            var cost = Math.Max(0, shell.Cost);
+            var canPay = new SsaValue("%pre_can_energy", SsaType.Bool);
+            ops.Add(new IfOp(manual, SsaRegion.FromOps(
+                new RequireResourceOp("energy", new IntExpr.Const(cost, Upgradable: false), canPay),
+                new RequireGateOp(canPay),
+                new SpendResourceOp("energy", new IntExpr.Const(cost)))));
         }
 
-        var cost = Math.Max(0, shell.Cost);
-        var canPay = new SsaValue("%pre_can_energy", SsaType.Bool);
-        ops.Add(new IfOp(manual, SsaRegion.FromOps(
-            new RequireResourceOp("energy", new IntExpr.Const(cost, Upgradable: false), canPay),
-            new RequireGateOp(canPay),
-            new SpendResourceOp("energy", new IntExpr.Const(cost)))));
-
-        if (shell.StarCost > 0)
+        if (shell.HasStarCostX)
+        {
+            var autoStar = new SsaValue("%pre_x_star_auto", SsaType.Int);
+            var paidStar = new SsaValue("%pre_x_star_paid", SsaType.Int);
+            ops.Add(new IfOp(
+                bypass,
+                Then: SsaRegion.FromOps(
+                    new QueryResourceOp(new TargetExpr.PlayerSelf(), "star", autoStar),
+                    new YieldOp(autoStar)),
+                Else: SsaRegion.FromOps(
+                    new SpendAllResourceOp("star", paidStar),
+                    new YieldOp(paidStar)),
+                Result: StarXValue));
+        }
+        else if (shell.StarCost > 0)
         {
             var canStar = new SsaValue("%pre_can_star", SsaType.Bool);
             ops.Add(new IfOp(manual, SsaRegion.FromOps(
@@ -691,6 +707,10 @@ public static class SsaPrelude
     public static bool HasEnergyCostX(SsaRegion prelude) =>
         prelude.Operations.Any(op => op.Output?.Name == EnergyXValue.Name
             || (op is IfOp i && (ContainsSpendAll(i.Then, "energy") || (i.Else is not null && ContainsSpendAll(i.Else, "energy")))));
+
+    public static bool HasStarCostX(SsaRegion prelude) =>
+        prelude.Operations.Any(op => op.Output?.Name == StarXValue.Name
+            || (op is IfOp i && (ContainsSpendAll(i.Then, "star") || (i.Else is not null && ContainsSpendAll(i.Else, "star")))));
 
     /// <summary>
     /// Pattern-matches the standard manual energy payment gate `If(%manual) { RequireResource('energy', Const(A)); ... SpendResource('energy', Const(A)) }`.

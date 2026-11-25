@@ -36,7 +36,10 @@ internal sealed class SsaSynthesisContext(
     TargetExpr allEnemies,
     TargetExpr enemyTarget,
     IReadOnlyList<SsaValue> env,
-    Func<string, string> fresh)
+    Func<string, string> fresh,
+    int starCost = -1,
+    bool hasEnergyCostX = false,
+    bool hasStarCostX = false)
 {
     public SsaExtensionRegistry Registry => registry;
     public SsaFrequencyTracker Tracker => tracker;
@@ -45,6 +48,9 @@ internal sealed class SsaSynthesisContext(
     public CardRarity Rarity => rarity;
     public CardType CardType => cardType;
     public int BaseCost => baseCost;
+    public int StarCost => starCost;
+    public bool HasEnergyCostX => hasEnergyCostX;
+    public bool HasStarCostX => hasStarCostX;
     public TargetExpr Player => player;
     public TargetExpr AllEnemies => allEnemies;
     public TargetExpr EnemyTarget => enemyTarget;
@@ -102,6 +108,23 @@ internal sealed class SsaSynthesisContext(
         return allowed.Length > 0 ? PickWeighted(allowed, p => tracker.PowerSlotWeight(p)).Id : "strength";
     }
 
+    /// <summary>
+    /// Selects only persistent combat-long buffs suitable for Power cards (never transient Vigor / next-turn Block / this-turn Focus).
+    /// </summary>
+    public string PickOngoingPowerBuffId(params string[] preferred)
+    {
+        var allowed = registry.GetAllowedPowers(characterId)
+            .Where(p => !p.IsDebuff
+                && p.Id is not ("strength_this_turn" or "strength_gain" or "vigor" or "block_next_turn" or "focus_this_turn" or "star_next_turn")
+                && tracker.PowerSlotWeight(p) > 0.0)
+            .ToArray();
+        var match = allowed.Where(p => preferred.Length == 0 || preferred.Contains(p.Id)).ToArray();
+        if (match.Length > 0) return PickWeighted(match, p => tracker.PowerSlotWeight(p)).Id;
+        if (allowed.Length > 0) return PickWeighted(allowed, p => tracker.PowerSlotWeight(p)).Id;
+        var allBuff = registry.GetAllowedPowers(characterId).Where(p => !p.IsDebuff && tracker.PowerSlotWeight(p) > 0.0).ToArray();
+        return allBuff.Length > 0 ? PickWeighted(allBuff, p => tracker.PowerSlotWeight(p)).Id : "strength";
+    }
+
     public string PickOrbId()
     {
         var orbs = registry.GetAllowedOrbs(characterId).Where(o => tracker.OrbSlotWeight(o) > 0.0).ToArray();
@@ -155,11 +178,13 @@ internal static class CuratedAssemblyCatalog
 
     public static SynthesisBlueprint? TryBuild(SsaSynthesisContext ctx, PoolVarietyState variety, bool relaxCaps = false)
     {
+        var isX = ctx.HasEnergyCostX || ctx.HasStarCostX;
         var candidates = Recipes
             .Where(r => r.Type == ctx.CardType
-                && ctx.Rarity >= r.MinRarity
-                && ctx.BaseCost >= r.MinCost && ctx.BaseCost <= r.MaxCost
-                && (relaxCaps || variety.CuratedIdCounts.GetValueOrDefault(r.Id) < r.MaxPerPool)
+                && (isX ? r.Id.StartsWith("cur_x_", StringComparison.Ordinal) : !r.Id.StartsWith("cur_x_", StringComparison.Ordinal))
+                && (isX || ctx.Rarity >= r.MinRarity)
+                && (isX || (ctx.BaseCost >= r.MinCost && ctx.BaseCost <= r.MaxCost))
+                && (isX || relaxCaps || variety.CuratedIdCounts.GetValueOrDefault(r.Id) < r.MaxPerPool)
                 && ctx.Tracker.IdiomWeight(r.Id) > 0.0
                 && r.Eligible(ctx))
             .ToArray();
@@ -179,6 +204,104 @@ internal static class CuratedAssemblyCatalog
     private static List<CuratedRecipe> BuildRecipes()
     {
         var list = new List<CuratedRecipe>();
+
+        // ── X-COST CURATED ARCHETYPES (Energy-X across characters + Regent Star-X) ─────
+        list.Add(new("cur_x_atk_energy", CardType.Attack, CardRarity.Uncommon, 0, 0, 3.0, 4,
+            c => c.HasEnergyCostX,
+            c =>
+            {
+                var xVar = new IntExpr.Var(SsaPrelude.EnergyXValue);
+                if (c.IsChar("fool"))
+                {
+                    // RepeatShot: Shoot 1 Arrow, deal A damage X times
+                    return new([ShootArrowCustomOpHandler.Create(c.EnemyTarget, c.Rng.Next(8, 12), xVar)], []);
+                }
+                if (c.IsChar("ironclad"))
+                {
+                    // Whirlwind: AoE X times
+                    return new([new DealDamageOp(c.AllEnemies, new IntExpr.Const(c.Rng.Next(4, 7)), xVar, DamageProps.Powered)], []);
+                }
+                var tgt = c.IsChar("silent") || c.IsChar("necrobinder") || c.IsChar("regent")
+                    ? c.EnemyTarget
+                    : (c.EnemyTarget is TargetExpr.SelectedEnemy ? c.EnemyTarget : new TargetExpr.RandomEnemy());
+                var baseDmg = tgt is TargetExpr.AllEnemies ? c.Rng.Next(4, 7) : c.Rng.Next(7, 10);
+                return new([new DealDamageOp(tgt, new IntExpr.Const(baseDmg), xVar, DamageProps.Powered)], []);
+            }));
+
+        list.Add(new("cur_x_sk_energy", CardType.Skill, CardRarity.Uncommon, 0, 0, 3.0, 4,
+            c => c.HasEnergyCostX,
+            c =>
+            {
+                var xVar = new IntExpr.Var(SsaPrelude.EnergyXValue);
+                if (c.IsChar("fool"))
+                {
+                    // Brace: Gain Aim X times
+                    return new([new RepeatOp(xVar, SsaRegion.FromOps(new ModifyPowerOp(c.Player, "aim", new IntExpr.Const(c.Rng.Next(3, 5)))))], []);
+                }
+                if (c.IsChar("defect") && c.HasOrb())
+                {
+                    var orb = c.PickOrbId();
+                    var defectOps = new List<SsaOp> { new ChannelOrbOp(orb, new IntExpr.Const(1)) };
+                    if (orb != "plasma")
+                        defectOps.Add(new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(2, 5)), DamageProps.Powered));
+                    return new([new RepeatOp(xVar, SsaRegion.FromOps([.. defectOps]))], []);
+                }
+                if (c.IsChar("necrobinder"))
+                {
+                    // Dirge: Summon Osty A X times (+ optional Soul)
+                    return new([
+                        new RepeatOp(xVar, SsaRegion.FromOps(new GainResourceOp("osty_summon", new IntExpr.Const(c.Rng.Next(3, 5)))))
+                    ], []);
+                }
+                if (c.IsChar("ironclad"))
+                {
+                    // Cascade: AutoPlay top X cards from Draw pile
+                    var top = new SsaValue(c.Fresh("top_x"), SsaType.CardBag);
+                    var cascadeOps = new List<SsaOp>
+                    {
+                        new PeekZoneOp(ZoneId.Draw, ZoneEdge.Top, xVar, top),
+                        new AutoPlayOp(top)
+                    };
+                    if (c.Rarity >= CardRarity.Rare)
+                        cascadeOps.Add(new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(3, 6)), DamageProps.Powered));
+                    return new(cascadeOps, []);
+                }
+                if (c.IsChar("silent"))
+                {
+                    // Malaise: Apply X Weak + X Strength loss this turn
+                    return new([
+                        new RepeatOp(xVar, SsaRegion.FromOps(
+                            new ModifyPowerOp(c.AllEnemies, "weak", new IntExpr.Const(1)),
+                            new ModifyPowerOp(c.AllEnemies, "strength_loss_this_turn", new IntExpr.Const(2))))
+                    ], []);
+                }
+                return new([
+                    new RepeatOp(xVar, SsaRegion.FromOps(new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(6, 8)), DamageProps.Powered)))
+                ], []);
+            }));
+
+        list.Add(new("cur_x_atk_star", CardType.Attack, CardRarity.Uncommon, 0, 0, 3.0, 2,
+            c => c.HasStarCostX,
+            c =>
+            {
+                var xStar = new IntExpr.Var(SsaPrelude.StarXValue);
+                var tgt = c.EnemyTarget is TargetExpr.SelectedEnemy ? c.EnemyTarget : new TargetExpr.RandomEnemy();
+                return new([new DealDamageOp(tgt, new IntExpr.Const(c.Rng.Next(4, 7)), xStar, DamageProps.Powered)], []);
+            }));
+
+        list.Add(new("cur_x_sk_star", CardType.Skill, CardRarity.Uncommon, 0, 0, 3.0, 2,
+            c => c.HasStarCostX,
+            c =>
+            {
+                var xStar = new IntExpr.Var(SsaPrelude.StarXValue);
+                SsaOp bodyOp = c.Rng.Next(3) switch
+                {
+                    0 => new GainResourceOp("forge", new IntExpr.Const(c.Rng.Next(2, 5))),
+                    1 => new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(3, 6)), DamageProps.Powered),
+                    _ => new ModifyPowerOp(c.Player, "vigor", new IntExpr.Const(c.Rng.Next(2, 4)))
+                };
+                return new([new RepeatOp(xStar, SsaRegion.FromOps(bodyOp))], []);
+            }));
 
         // ── ATTACK CURATED ARCHETYPES ────────────────────────────────────────────────
         list.Add(new("cur_atk_heavy_or_aoe", CardType.Attack, CardRarity.Common, 0, 3, 2.2, 4,
@@ -219,19 +342,23 @@ internal static class CuratedAssemblyCatalog
             ], [])));
 
         list.Add(new("cur_atk_anger_clone", CardType.Attack, CardRarity.Common, 0, 1, 1.3, 2,
-            c => c.IsChar("ironclad") || c.IsChar("silent") || c.IsChar("fool"),
+            c => c.IsChar("ironclad") || c.IsChar("defect"),
             c =>
             {
                 var cp = new SsaValue(c.Fresh("cp"), SsaType.CardBag);
-                return new([
+                var ops = new List<SsaOp>
+                {
                     new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(6, 9)), new IntExpr.Const(1), DamageProps.Powered),
-                    new CloneCardOp(c.SelfRef, new IntExpr.Const(1, false), cp),
-                    new MoveCardsOp(cp, ZoneId.Discard)
-                ], []);
+                    new CloneCardOp(c.SelfRef, new IntExpr.Const(1, false), cp)
+                };
+                if (c.IsChar("defect"))
+                    ops.Add(new ModifyCardOp(cp, CardModKind.SetCost, new IntExpr.Const(0, false), CardModLifetime.Combat));
+                ops.Add(new MoveCardsOp(cp, ZoneId.Discard));
+                return new(ops, []);
             }));
 
         list.Add(new("cur_atk_headbutt_top", CardType.Attack, CardRarity.Common, 1, 2, 1.5, 2,
-            c => c.IsChar("ironclad") || c.IsChar("colorless") || c.IsChar("defect"),
+            c => c.IsChar("ironclad"),
             c =>
             {
                 var sel = new SsaValue(c.Fresh("hb"), SsaType.CardBag);
@@ -243,14 +370,14 @@ internal static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_atk_rampage_grow", CardType.Attack, CardRarity.Uncommon, 1, 2, 1.3, 2,
-            _ => true,
+            c => c.IsChar("ironclad"),
             c => new([
                 new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(7, 11)), new IntExpr.Const(1), DamageProps.Powered),
                 new ModifyCardOp(c.SelfRef, CardModKind.DamageDelta, new IntExpr.Const(c.Rng.Next(4, 7)), CardModLifetime.Combat)
             ], [], ForbidExhaust: true)));
 
         list.Add(new("cur_atk_hp_cost", CardType.Attack, CardRarity.Common, 0, 2, 2.2, 4,
-            c => c.IsChar("ironclad") || (c.IsChar("necrobinder") && c.Rarity >= CardRarity.Uncommon),
+            c => c.IsChar("ironclad"),
             c => new([
                 new SpendResourceOp("hp", new IntExpr.Const(c.Rng.Next(2, 4))),
                 new DealDamageOp(c.Rng.Next(3) == 0 ? c.AllEnemies : c.EnemyTarget, new IntExpr.Const(c.Rng.Next(12, 18)), new IntExpr.Const(1), DamageProps.Powered)
@@ -291,7 +418,7 @@ internal static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_atk_discard_draw", CardType.Attack, CardRarity.Common, 0, 2, 2.0, 4,
-            c => c.IsChar("silent") || c.IsChar("fool"),
+            c => c.IsChar("silent"),
             c =>
             {
                 var ds = new SsaValue(c.Fresh("ds"), SsaType.CardBag);
@@ -323,20 +450,43 @@ internal static class CuratedAssemblyCatalog
                 new ChannelOrbOp(c.PickOrbId(), new IntExpr.Const(c.BaseCost >= 2 ? 2 : 1))
             ], [])));
 
-        list.Add(new("cur_atk_osty_or_forge", CardType.Attack, CardRarity.Common, 0, 2, 2.8, 5,
+        list.Add(new("cur_atk_osty_or_forge", CardType.Attack, CardRarity.Common, 0, 2, 3.0, 6,
             c => c.IsChar("necrobinder") || c.IsChar("regent"),
             c =>
             {
-                var resId = c.IsChar("necrobinder") ? "osty_summon" : (c.Rng.Next(2) == 0 ? "forge" : "star");
+                var resId = c.IsChar("necrobinder") ? "osty_summon" : (c.Rng.Next(2) == 0 ? "star" : "forge");
                 var amt = resId is "osty_summon" or "forge" ? c.Rng.Next(4, 8) : c.Rng.Next(1, 3);
-                return new([
+                var ops = new List<SsaOp>
+                {
                     new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(6, 10)), new IntExpr.Const(1), DamageProps.Powered),
                     new GainResourceOp(resId, new IntExpr.Const(amt))
+                };
+                if (resId == "star" && c.Rarity >= CardRarity.Uncommon && c.Rng.Next(3) == 0)
+                    ops.Add(new DrawCardsOp(new IntExpr.Const(1)));
+                return new(ops, []);
+            }));
+
+        // Regent Radiate (deal AoE damage per Star gained this turn) & Star Strike payoffs
+        list.Add(new("cur_atk_regent_star_scale", CardType.Attack, CardRarity.Common, 0, 2, 3.4, 5,
+            c => c.IsChar("regent"),
+            c =>
+            {
+                if (c.Rng.Next(2) == 0)
+                {
+                    var sg = new SsaValue(c.Fresh("sg"), SsaType.Int);
+                    return new([
+                        new QueryCounterOp("stars_gained_this_turn", sg),
+                        new DealDamageOp(c.AllEnemies, new IntExpr.Const(c.Rng.Next(3, 6)), new IntExpr.Var(sg), DamageProps.Powered)
+                    ], []);
+                }
+                return new([
+                    new DealDamageOp(c.Rng.Next(3) == 0 ? c.AllEnemies : c.EnemyTarget, new IntExpr.Const(c.Rng.Next(7, 11)), new IntExpr.Const(1), DamageProps.Powered),
+                    new GainResourceOp("star", new IntExpr.Const(c.Rng.Next(1, 3)))
                 ], []);
             }));
 
         list.Add(new("cur_atk_self_cost_reduce", CardType.Attack, CardRarity.Uncommon, 2, 4, 1.6, 2,
-            c => c.IsChar("silent") || c.IsChar("fool") || c.IsChar("ironclad"),
+            c => c.IsChar("ironclad") || c.IsChar("silent") || c.IsChar("regent"),
             c =>
             {
                 var evC = new SsaValue(c.Fresh("evc"), SsaType.CardRef);
@@ -353,18 +503,18 @@ internal static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_atk_fatal_reward", CardType.Attack, CardRarity.Uncommon, 1, 2, 1.7, 2,
-            _ => true,
+            c => (c.IsChar("ironclad") && c.Rarity >= CardRarity.Rare)
+                || c.IsChar("defect")
+                || (c.IsChar("colorless") && c.Rarity >= CardRarity.Rare),
             c =>
             {
                 var kills = new SsaValue(c.Fresh("kills"), SsaType.Int);
                 var killed = new SsaValue(c.Fresh("fatal"), SsaType.Bool);
-                List<SsaOp> reward = (c.IsChar("colorless") || (c.IsChar("regent") && c.Rng.Next(2) == 0))
+                List<SsaOp> reward = c.IsChar("colorless")
                     ? [new GainResourceOp("gold", new IntExpr.Const(20))]
-                    : c.IsChar("ironclad") && c.Rarity >= CardRarity.Rare
+                    : c.IsChar("ironclad")
                         ? [new GainResourceOp("max_hp", new IntExpr.Const(3))]
-                        : c.IsChar("defect") || c.Rng.Next(2) == 0
-                            ? [new GainResourceOp("energy", new IntExpr.Const(2)), new DrawCardsOp(new IntExpr.Const(1))]
-                            : [new ModifyPowerOp(c.Player, "strength", new IntExpr.Const(2))];
+                        : [new GainResourceOp("energy", new IntExpr.Const(2)), new DrawCardsOp(new IntExpr.Const(1))];
                 return new([
                     new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(10, 16)), new IntExpr.Const(1), DamageProps.Powered, FatalCountResult: kills),
                     new CompareIntOp(new IntExpr.Var(kills), CompareOp.GreaterThan, new IntExpr.Const(0, false), killed),
@@ -387,7 +537,7 @@ internal static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_atk_body_slam", CardType.Attack, CardRarity.Common, 0, 2, 1.5, 2,
-            c => c.IsChar("ironclad") || c.IsChar("defect"),
+            c => c.IsChar("ironclad"),
             c =>
             {
                 var blk = new SsaValue(c.Fresh("blk"), SsaType.Int);
@@ -398,13 +548,15 @@ internal static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_atk_counter_hits", CardType.Attack, CardRarity.Uncommon, 0, 2, 2.0, 3,
-            c => c.Registry.GetAllowedCounters(c.CharacterId).Any(ct => c.Tracker.CounterSlotWeight(ct) > 0),
+            c => c.IsChar("silent") || c.IsChar("defect") || c.IsChar("necrobinder")
+                || c.IsChar("regent") || c.IsChar("colorless"),
             c =>
             {
                 var ctrs = c.Registry.GetAllowedCounters(c.CharacterId).Where(ct => c.Tracker.CounterSlotWeight(ct) > 0).ToArray();
+                if (ctrs.Length == 0) return null;
                 var ctr = c.PickWeighted(ctrs, ct => c.Tracker.CounterSlotWeight(ct));
                 var cv = new SsaValue(c.Fresh("cv"), SsaType.Int);
-                if (c.Rng.Next(2) == 0)
+                if (ctr.Id != "ethereal_cards_played_combat" && c.Rng.Next(2) == 0)
                 {
                     var hits = new SsaValue(c.Fresh("hits"), SsaType.Int);
                     return new([
@@ -424,7 +576,7 @@ internal static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_atk_cond_bonus", CardType.Attack, CardRarity.Common, 0, 2, 2.0, 4,
-            c => c.IsChar("defect") || c.IsChar("silent") || c.IsChar("ironclad") || c.IsChar("necrobinder"),
+            c => c.IsChar("defect") || c.IsChar("silent") || c.IsChar("ironclad") || c.IsChar("necrobinder") || c.IsChar("fool"),
             c =>
             {
                 var cond = new SsaValue(c.Fresh("cond"), SsaType.Bool);
@@ -435,7 +587,7 @@ internal static class CuratedAssemblyCatalog
                 }
                 else
                 {
-                    var deb = c.PickDebuffId("poison", "vulnerable", "weak", "doom");
+                    var deb = c.IsChar("fool") ? "impaled" : c.PickDebuffId("poison", "vulnerable", "weak", "doom");
                     var pv = new SsaValue(c.Fresh("pv"), SsaType.Int);
                     var ops = new List<SsaOp>
                     {
@@ -443,9 +595,12 @@ internal static class CuratedAssemblyCatalog
                         new QueryPowerOp(c.EnemyTarget, deb, pv),
                         new CompareIntOp(new IntExpr.Var(pv), CompareOp.GreaterThan, new IntExpr.Const(0, false), cond),
                         new IfOp(cond, SsaRegion.FromOps(
-                            c.Rng.Next(2) == 0
-                                ? new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(5, 9)), new IntExpr.Const(1), DamageProps.Powered)
-                                : new GainResourceOp("energy", new IntExpr.Const(1))))
+                            c.Rng.Next(3) switch
+                            {
+                                0 => new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(5, 9)), new IntExpr.Const(1), DamageProps.Powered),
+                                1 => new GainResourceOp("energy", new IntExpr.Const(1)),
+                                _ => new DrawCardsOp(new IntExpr.Const(1))
+                            }))
                     };
                     return new(ops, []);
                 }
@@ -456,8 +611,117 @@ internal static class CuratedAssemblyCatalog
                 ], []);
             }));
 
+        // Defect Faster-Than-Light conditional Attack (< K cards played this turn)
+        list.Add(new("cur_atk_cards_below_cond", CardType.Attack, CardRarity.Common, 0, 1, 1.9, 2,
+            c => c.IsChar("defect") && c.HasCounter("cards_played_this_turn"),
+            c =>
+            {
+                var cnt = new SsaValue(c.Fresh("cp"), SsaType.Int);
+                var cond = new SsaValue(c.Fresh("gd"), SsaType.Bool);
+                var limit = c.Rng.Next(2, 4);
+                SsaOp[] reward = c.Rng.Next(3) switch
+                {
+                    0 when c.HasOrb() => [new ChannelOrbOp(c.PickOrbId(), new IntExpr.Const(1))],
+                    1 => [new DrawCardsOp(new IntExpr.Const(1))],
+                    _ => [new GainResourceOp("energy", new IntExpr.Const(1))]
+                };
+                return new([
+                    new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(5, 8)), new IntExpr.Const(1), DamageProps.Powered),
+                    new QueryCounterOp("cards_played_this_turn", cnt),
+                    new CompareIntOp(new IntExpr.Var(cnt), CompareOp.LessThan, new IntExpr.Const(limit, false), cond),
+                    new IfOp(cond, SsaRegion.FromOps(reward))
+                ], []);
+            }));
+
+        // Regent Crash Landing (fill Hand with Debris + heavy damage) & Forge Attack
+        list.Add(new("cur_atk_regent_fill_hand", CardType.Attack, CardRarity.Rare, 1, 1, 1.8, 2,
+            c => c.IsChar("regent"),
+            c =>
+            {
+                var hs = new SsaValue(c.Fresh("hs"), SsaType.Int);
+                var bag = new SsaValue(c.Fresh("fh"), SsaType.CardBag);
+                return new([
+                    new DealDamageOp(c.AllEnemies, new IntExpr.Const(c.Rng.Next(14, 22)), new IntExpr.Const(1), DamageProps.Powered),
+                    new QueryStatOp(c.Player, "hand_space", hs),
+                    new InstantiateTokenOp("debris", null, false, new IntExpr.Var(hs), bag),
+                    new MoveCardsOp(bag, ZoneId.Hand)
+                ], []);
+            }));
+
+        // Defect Barrage / CompileDriver (live orb_count & unique_orb_count queries)
+        list.Add(new("cur_atk_defect_orb_scale", CardType.Attack, CardRarity.Common, 1, 2, 2.8, 3,
+            c => c.IsChar("defect"),
+            c =>
+            {
+                var oc = new SsaValue(c.Fresh("oc"), SsaType.Int);
+                if (c.Rng.Next(2) == 0)
+                {
+                    // Barrage: deal A damage for each Orb
+                    return new([
+                        new QueryStatOp(c.Player, "orb_count", oc),
+                        new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(4, 7)), new IntExpr.Var(oc), DamageProps.Powered)
+                    ], []);
+                }
+                // CompileDriver: deal A damage + draw per unique Orb
+                var uoc = new SsaValue(c.Fresh("uoc"), SsaType.Int);
+                return new([
+                    new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(6, 10)), new IntExpr.Const(1), DamageProps.Powered),
+                    new QueryStatOp(c.Player, "unique_orb_count", uoc),
+                    new DrawCardsOp(new IntExpr.Var(uoc))
+                ], []);
+            }));
+
+        // Fool Impaled gate (Nail heavy impaled payoff) + Melody count attacks (RhythmStrike / MelodicShot / SteadyCadence)
+        list.Add(new("cur_atk_fool_impaled_cond", CardType.Attack, CardRarity.Uncommon, 1, 2, 2.4, 2,
+            c => c.IsChar("fool"),
+            c =>
+            {
+                var pv = new SsaValue(c.Fresh("imp"), SsaType.Int);
+                var cond = new SsaValue(c.Fresh("is_imp"), SsaType.Bool);
+                return new([
+                    new QueryPowerOp(c.EnemyTarget, "impaled", pv),
+                    new CompareIntOp(new IntExpr.Var(pv), CompareOp.GreaterThan, new IntExpr.Const(0, false), cond),
+                    new IfOp(cond, SsaRegion.FromOps(
+                        new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(14, 21)), new IntExpr.Const(1), DamageProps.Powered),
+                        new ModifyPowerOp(c.EnemyTarget, c.Rng.Next(2) == 0 ? "vulnerable" : "weak", new IntExpr.Const(2))))
+                ], []);
+            }));
+
+        list.Add(new("cur_atk_fool_melody_scale", CardType.Attack, CardRarity.Common, 0, 2, 2.8, 3,
+            c => c.IsChar("fool"),
+            c =>
+            {
+                var mel = new SsaValue(c.Fresh("mel"), SsaType.Int);
+                var hits = new SsaValue(c.Fresh("mh"), SsaType.Int);
+                var roll = c.Rng.Next(3);
+                if (roll == 0)
+                {
+                    // MelodicShot: Shoot 1 Arrow dealing dmg (1 + melodies) times
+                    return new([
+                        new QueryCounterOp("melodies_played_this_turn", mel),
+                        new AddIntOp(new IntExpr.Const(1, false), new IntExpr.Var(mel), hits),
+                        ShootArrowCustomOpHandler.Create(c.EnemyTarget, c.Rng.Next(7, 11), new IntExpr.Var(hits))
+                    ], []);
+                }
+                if (roll == 1)
+                {
+                    // RhythmStrike: deal dmg (1 + melodies) times
+                    return new([
+                        new QueryCounterOp("melodies_played_this_turn", mel),
+                        new AddIntOp(new IntExpr.Const(1, false), new IntExpr.Var(mel), hits),
+                        new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(4, 6)), new IntExpr.Var(hits), DamageProps.Powered)
+                    ], []);
+                }
+                // SteadyCadence: deal dmg + draw melodies cards
+                return new([
+                    new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(8, 12)), new IntExpr.Const(1), DamageProps.Powered),
+                    new QueryCounterOp("melodies_played_this_turn", mel),
+                    new DrawCardsOp(new IntExpr.Var(mel))
+                ], []);
+            }));
+
         list.Add(new("cur_atk_gold_ratio", CardType.Attack, CardRarity.Uncommon, 0, 2, 1.8, 2,
-            c => c.HasResource("gold"),
+            c => c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos && c.HasResource("gold"),
             c =>
             {
                 var g = new SsaValue(c.Fresh("gold"), SsaType.Int);
@@ -483,7 +747,7 @@ internal static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_sk_secret_prep", CardType.Skill, CardRarity.Common, 0, 3, 2.0, 5,
-            c => c.Tracker.ActionWeight("draw") > 0,
+            c => c.Tracker.ActionWeight("draw") > 0 && !c.IsChar("ironclad"),
             c =>
             {
                 var ops = new List<SsaOp> { new DrawCardsOp(new IntExpr.Const(c.BaseCost >= 2 ? 3 : 2)) };
@@ -506,7 +770,7 @@ internal static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_sk_armaments_upgrade", CardType.Skill, CardRarity.Common, 0, 2, 1.4, 2,
-            _ => true,
+            c => c.IsChar("ironclad"),
             c =>
             {
                 var sel = new SsaValue(c.Fresh("up"), SsaType.CardBag);
@@ -514,6 +778,17 @@ internal static class CuratedAssemblyCatalog
                     new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(4, 8)), DamageProps.Powered),
                     new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, new IntExpr.Const(1), "any", sel),
                     new UpgradeCardsOp(sel)
+                ], []);
+            }));
+
+        list.Add(new("cur_sk_ironclad_primal", CardType.Skill, CardRarity.Rare, 1, 2, 2.2, 2,
+            c => c.IsChar("ironclad"),
+            c =>
+            {
+                var bag = new SsaValue(c.Fresh("pf_b"), SsaType.CardBag);
+                return new([
+                    new SelectCardsOp(ZoneId.Hand, SelectionMode.All, new IntExpr.Const(1), "attack", bag),
+                    new TransformCardsOp(bag, "giant_rock")
                 ], []);
             }));
 
@@ -546,7 +821,7 @@ internal static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_sk_bloodletting", CardType.Skill, CardRarity.Common, 0, 1, 2.0, 3,
-            c => c.IsChar("ironclad") || (c.IsChar("necrobinder") && c.Rarity >= CardRarity.Rare),
+            c => c.IsChar("ironclad"),
             c =>
             {
                 var ops = new List<SsaOp>
@@ -577,7 +852,7 @@ internal static class CuratedAssemblyCatalog
             ], [])));
 
         list.Add(new("cur_sk_acrobatics_gamble", CardType.Skill, CardRarity.Common, 0, 2, 2.8, 5,
-            c => c.IsChar("silent") || c.IsChar("fool"),
+            c => c.IsChar("silent"),
             c =>
             {
                 if (c.Rarity >= CardRarity.Uncommon && c.Rng.Next(3) == 0)
@@ -601,7 +876,7 @@ internal static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_sk_reflex_unplayable", CardType.Skill, CardRarity.Uncommon, 0, 2, 1.5, 2,
-            c => c.IsChar("silent") || c.IsChar("fool"),
+            c => c.IsChar("silent") && c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos,
             c =>
             {
                 var evC = new SsaValue(c.Fresh("evc"), SsaType.CardRef);
@@ -671,7 +946,7 @@ internal static class CuratedAssemblyCatalog
                 ], []);
             }));
 
-        list.Add(new("cur_sk_regent_fill_hand", CardType.Skill, CardRarity.Uncommon, 0, 1, 2.2, 2,
+        list.Add(new("cur_sk_regent_fill_hand", CardType.Skill, CardRarity.Uncommon, 0, 1, 2.0, 2,
             c => c.IsChar("regent"),
             c =>
             {
@@ -681,7 +956,7 @@ internal static class CuratedAssemblyCatalog
                 if (c.Rng.Next(7) == 0)
                 {
                     var easterEggs = c.Registry.Tokens.Values
-                        .Where(t => t.Category is DerivedCardCategory.Status or DerivedCardCategory.Curse && t.Id != "debris")
+                        .Where(t => t.Category == DerivedCardCategory.Curse && t.Id != "debris")
                         .ToArray();
                     if (easterEggs.Length > 0)
                         tokId = easterEggs[c.Rng.Next(easterEggs.Length)].Id;
@@ -701,6 +976,51 @@ internal static class CuratedAssemblyCatalog
                 return new(ops, []);
             }));
 
+        // Regent Transform-to-Minion (Begone / Charge / Guards) + Vigor Skills (Patter / Terraforming)
+        list.Add(new("cur_sk_regent_transform_minion", CardType.Skill, CardRarity.Common, 0, 2, 2.8, 3,
+            c => c.IsChar("regent"),
+            c =>
+            {
+                var sel = new SsaValue(c.Fresh("trm"), SsaType.CardBag);
+                var minionId = c.Rng.Next(3) switch
+                {
+                    0 => "minion_strike",
+                    1 => "minion_dive_bomb",
+                    _ => "minion_sacrifice"
+                };
+                var zone = minionId == "minion_dive_bomb" ? ZoneId.Draw : ZoneId.Hand;
+                var cnt = c.Rng.Next(1, 3);
+                return new([
+                    new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(4, 7)), DamageProps.Powered),
+                    new SelectCardsOp(zone, SelectionMode.Exact, new IntExpr.Const(cnt), "any", sel),
+                    new TransformCardsOp(sel, minionId)
+                ], []);
+            }));
+
+        list.Add(new("cur_sk_vigor_buff", CardType.Skill, CardRarity.Common, 0, 2, 2.4, 3,
+            c => c.HasPower("vigor"),
+            c =>
+            {
+                var ops = new List<SsaOp> { new ModifyPowerOp(c.Player, "vigor", new IntExpr.Const(c.Rng.Next(4, 8))) };
+                if (c.Rng.Next(2) == 0)
+                    ops.Insert(0, new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(4, 7)), DamageProps.Powered));
+                else if (c.HasResource("forge"))
+                    ops.Add(new GainResourceOp("forge", new IntExpr.Const(c.Rng.Next(3, 6))));
+                return new(ops, []);
+            }));
+
+        list.Add(new("cur_sk_regent_sovereign", CardType.Skill, CardRarity.Rare, 1, 2, 1.5, 2,
+            c => c.IsChar("regent"),
+            c =>
+            {
+                var sb = new SsaValue(c.Fresh("sb"), SsaType.CardBag);
+                return new([
+                    new GainResourceOp("forge", new IntExpr.Const(c.Rng.Next(6, 11))),
+                    new InstantiateTokenOp("sovereign_blade", null, false, new IntExpr.Const(1, false), sb),
+                    new MoveCardsOp(sb, ZoneId.Hand)
+                ], []);
+            }));
+
         list.Add(new("cur_sk_necro_grant_ethereal", CardType.Skill, CardRarity.Common, 0, 1, 2.8, 3,
             c => c.IsChar("necrobinder"),
             c =>
@@ -716,35 +1036,77 @@ internal static class CuratedAssemblyCatalog
                 return new(ops, []);
             }));
 
-        list.Add(new("cur_sk_blur_or_stance", CardType.Skill, CardRarity.Uncommon, 1, 2, 1.5, 3,
-            c => c.Tracker.RuleSlotWeight("keep_block_next_turn") > 0,
+        list.Add(new("cur_sk_blur_or_stance", CardType.Skill, CardRarity.Uncommon, 1, 2, 1.4, 2,
+            c => c.IsChar("silent") && c.Tracker.RuleSlotWeight("keep_block_next_turn", 0.0) > 0,
+            c => new([
+                new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(5, 9)), DamageProps.Powered),
+                new ApplyRuleOp("keep_block_next_turn")
+            ], [])));
+
+        list.Add(new("cur_sk_cards_below_cond", CardType.Skill, CardRarity.Common, 0, 2, 1.5, 2,
+            c => c.IsChar("defect") && c.HasCounter("cards_played_this_turn"),
             c =>
             {
-                if (c.Rarity >= CardRarity.Rare && c.Rng.Next(2) == 0)
+                var cnt = new SsaValue(c.Fresh("cp"), SsaType.Int);
+                var cond = new SsaValue(c.Fresh("gd"), SsaType.Bool);
+                var limit = c.Rng.Next(2, 4);
+                SsaOp[] reward = c.Rng.Next(4) switch
                 {
-                    var cnt = new SsaValue(c.Fresh("cp"), SsaType.Int);
-                    var cond = new SsaValue(c.Fresh("gd"), SsaType.Bool);
-                    return new([
-                        new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(6, 10)), DamageProps.Powered),
-                        new QueryCounterOp("cards_played_this_turn", cnt),
-                        new CompareIntOp(new IntExpr.Var(cnt), CompareOp.LessThan, new IntExpr.Const(2, false), cond),
-                        new IfOp(cond, SsaRegion.FromOps(new DamageMultiplierRuleOp(DamageSide.Incoming, "any", new IntExpr.Const(-50), EventLifetime.UntilEnemyTurnEnd)))
-                    ], []);
-                }
+                    0 => [new DrawCardsOp(new IntExpr.Const(c.Rng.Next(1, 3)))],
+                    1 => [new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(5, 9)), DamageProps.Powered)],
+                    2 => [new GainResourceOp("energy", new IntExpr.Const(1))],
+                    _ => c.HasOrb() ? [new ChannelOrbOp(c.PickOrbId(), new IntExpr.Const(1))] : [new DrawCardsOp(new IntExpr.Const(1))]
+                };
                 return new([
-                    new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(5, 9)), DamageProps.Powered),
-                    new ApplyRuleOp("keep_block_next_turn")
+                    new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(4, 8)), DamageProps.Powered),
+                    new QueryCounterOp("cards_played_this_turn", cnt),
+                    new CompareIntOp(new IntExpr.Var(cnt), CompareOp.LessThan, new IntExpr.Const(limit, false), cond),
+                    new IfOp(cond, SsaRegion.FromOps(reward))
                 ], []);
             }));
 
+        list.Add(new("cur_sk_defect_orb_scale", CardType.Skill, CardRarity.Uncommon, 1, 2, 2.2, 2,
+            c => c.IsChar("defect"),
+            c =>
+            {
+                var uoc = new SsaValue(c.Fresh("uoc"), SsaType.Int);
+                if (c.Rng.Next(2) == 0 && c.HasPower("focus_this_turn"))
+                {
+                    return new([
+                        new QueryStatOp(c.Player, "unique_orb_count", uoc),
+                        new ModifyPowerOp(c.Player, "focus_this_turn", new IntExpr.Var(uoc))
+                    ], []);
+                }
+                var blk = new SsaValue(c.Fresh("oblk"), SsaType.Int);
+                return new([
+                    new QueryStatOp(c.Player, "orb_count", uoc),
+                    new RatioScaleOp(uoc, c.Rng.Next(3, 5), 1, blk),
+                    new GainBlockOp(c.Player, new IntExpr.Var(blk), DamageProps.Powered),
+                    new ChannelOrbOp(c.PickOrbId(), new IntExpr.Const(1))
+                ], []);
+            }));
+
+        list.Add(new("cur_sk_fool_wrest", CardType.Skill, CardRarity.Uncommon, 0, 1, 2.2, 2,
+            c => c.IsChar("fool"),
+            c =>
+            {
+                SsaRegion fu = c.Rng.Next(3) switch
+                {
+                    0 => SsaRegion.FromOps(new DrawCardsOp(new IntExpr.Const(c.Rng.Next(2, 4)))),
+                    1 => SsaRegion.FromOps(new GainResourceOp("energy", new IntExpr.Const(2))),
+                    _ => SsaRegion.FromOps(new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(6, 10)), DamageProps.Powered))
+                };
+                return new([DislodgeArrowsCustomOpHandler.Create(c.AllEnemies, fu)], []);
+            }));
+
         list.Add(new("cur_sk_retrieve_discard", CardType.Skill, CardRarity.Uncommon, 0, 2, 1.6, 3,
-            _ => true,
+            c => c.IsChar("defect") || c.IsChar("necrobinder"),
             c =>
             {
                 var sel = new SsaValue(c.Fresh("ret"), SsaType.CardBag);
                 var ops = new List<SsaOp>
                 {
-                    new SelectCardsOp(ZoneId.Discard, SelectionMode.Exact, new IntExpr.Const(1), "any", sel)
+                    new SelectCardsOp(ZoneId.Discard, SelectionMode.Exact, new IntExpr.Const(1, Upgradable: false), "any", sel)
                 };
                 if (c.Rarity >= CardRarity.Rare || c.BaseCost >= 1)
                     ops.Add(new ModifyCardOp(sel, CardModKind.SetCost, new IntExpr.Const(0, false), CardModLifetime.ThisTurn));
@@ -752,28 +1114,63 @@ internal static class CuratedAssemblyCatalog
                 return new(ops, [], ForceExhaust: c.Rarity >= CardRarity.Rare);
             }));
 
-        list.Add(new("cur_sk_next_card_free", CardType.Skill, CardRarity.Uncommon, 0, 2, 1.4, 2,
-            _ => true,
-            c => new([
-                new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(4, 7)), DamageProps.Powered),
-                new ModifyCardCostRuleOp(c.PickPredicateId(allowAny: false), new IntExpr.Const(0, false), EventLifetime.ThisTurn, new IntExpr.Const(1))
-            ], [])));
-
-        list.Add(new("cur_sk_delayed_next_turn", CardType.Skill, CardRarity.Uncommon, 1, 2, 1.4, 2,
-            _ => true,
+        // Regent dedicated Star generation & Star+Draw/Block/NextTurn skills (Venerate / GatherLight / Glow / HiddenCache / RoyalGamble)
+        list.Add(new("cur_sk_regent_star_burst", CardType.Skill, CardRarity.Common, 0, 2, 3.6, 5,
+            c => c.IsChar("regent"),
             c =>
             {
-                var delayed = c.Rng.Next(2) == 0
-                    ? new SsaOp[] { new GainResourceOp("energy", new IntExpr.Const(2)), new RemoveSelfPowerOp() }
-                    : [new DrawCardsOp(new IntExpr.Const(2)), new RemoveSelfPowerOp()];
+                var starAmt = c.StarCost > 0 ? c.Rng.Next(5, 9) : c.Rng.Next(2, 4);
+                var ops = new List<SsaOp> { new GainResourceOp("star", new IntExpr.Const(starAmt)) };
+                var second = c.Rng.Next(4);
+                if (second == 0) ops.Add(new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(6, 10)), DamageProps.Powered));
+                else if (second == 1) ops.Add(new DrawCardsOp(new IntExpr.Const(1)));
+                else if (second == 2) ops.Add(new GainResourceOp("forge", new IntExpr.Const(c.Rng.Next(4, 7))));
+                return new(ops, [], ForceExhaust: starAmt >= 6);
+            }));
+
+        list.Add(new("cur_sk_next_card_free", CardType.Skill, CardRarity.Uncommon, 0, 2, 1.4, 2,
+            c => c.IsChar("silent") || c.IsChar("defect") || c.IsChar("necrobinder"),
+            c =>
+            {
+                var validPreds = c.Registry.GetAllowedPredicates(c.CharacterId)
+                    .Where(p => p.Id is not ("any" or "non_attack" or "status" or "shiv") && c.Tracker.PredicateSlotWeight(p) > 0.0)
+                    .Select(p => p.Id)
+                    .ToArray();
+                var pred = validPreds.Length > 0 ? validPreds[c.Rng.Next(validPreds.Length)] : "skill";
+                return new([
+                    new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(4, 7)), DamageProps.Powered),
+                    new ModifyCardCostRuleOp(pred, new IntExpr.Const(0, false), EventLifetime.ThisTurn, new IntExpr.Const(1))
+                ], []);
+            }));
+
+        list.Add(new("cur_sk_delayed_next_turn", CardType.Skill, CardRarity.Uncommon, 1, 2, 1.4, 2,
+            c => c.IsChar("silent") || c.IsChar("defect") || c.IsChar("necrobinder") || c.IsChar("regent"),
+            c =>
+            {
+                var delayed = (c.IsChar("regent") && c.HasPower("star_next_turn") && c.Rng.Next(2) == 0)
+                    ? [new ModifyPowerOp(c.Player, "star_next_turn", new IntExpr.Const(2))]
+                    : c.Rng.Next(2) == 0
+                        ? new SsaOp[] { new GainResourceOp("energy", new IntExpr.Const(2)), new RemoveSelfPowerOp() }
+                        : [new DrawCardsOp(new IntExpr.Const(2)), new RemoveSelfPowerOp()];
                 return new([
                     new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(5, 9)), DamageProps.Powered),
                     new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(delayed), Algebra: PowerAlgebraKind.InstancedStateful)
                 ], []);
             }));
 
+        list.Add(new("cur_sk_colorless_prolong", CardType.Skill, CardRarity.Uncommon, 1, 2, 1.8, 2,
+            c => c.IsChar("colorless") && c.HasPower("block_next_turn"),
+            c =>
+            {
+                var blk = new SsaValue(c.Fresh("blk"), SsaType.Int);
+                return new([
+                    new QueryStatOp(c.Player, "block", blk),
+                    new ModifyPowerOp(c.Player, "block_next_turn", new IntExpr.Var(blk))
+                ], []);
+            }));
+
         list.Add(new("cur_sk_resource_gain", CardType.Skill, CardRarity.Common, 0, 2, 2.8, 6,
-            c => c.IsChar("regent") || c.IsChar("necrobinder") || c.IsChar("fool") || c.IsChar("colorless"),
+            c => c.IsChar("regent") || c.IsChar("necrobinder") || c.IsChar("colorless"),
             c =>
             {
                 var ops = new List<SsaOp>();
@@ -785,10 +1182,8 @@ internal static class CuratedAssemblyCatalog
                     ops.Add(new MoveCardsOp(pb, ZoneId.Hand));
                     return new(ops, [], ForceExhaust: true);
                 }
-                var resId = c.IsChar("necrobinder") ? "osty_summon"
-                    : c.IsChar("fool") ? "arrow_slot"
-                    : (c.Rng.Next(2) == 0 ? "star" : "forge");
-                var amt = resId is "osty_summon" or "forge" ? c.Rng.Next(4, 8) : c.Rng.Next(1, 3);
+                var resId = c.IsChar("necrobinder") ? "osty_summon" : "forge";
+                var amt = c.Rng.Next(4, 8);
                 ops.Add(new GainResourceOp(resId, new IntExpr.Const(amt)));
                 if (c.Rng.Next(2) == 0)
                     ops.Add(new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(4, 7)), DamageProps.Powered));
@@ -815,22 +1210,33 @@ internal static class CuratedAssemblyCatalog
             _ => new([new ApplyRuleOp("retain_block_between_turns")], [])));
 
         list.Add(new("cur_pwr_corruption", CardType.Power, CardRarity.Rare, 2, 3, 1.1, 1,
-            c => c.Tracker.RuleSlotWeight("corruption_skills_free", 0.0) > 0,
-            _ => new([new ModifyCardCostRuleOp("skill", new IntExpr.Const(0, false), EventLifetime.Combat)], [])));
+            c => c.IsChar("ironclad") && c.Tracker.RuleSlotWeight("corruption_skills_free", 0.0) > 0,
+            c =>
+            {
+                var evc = new SsaValue(c.Fresh("cevc"), SsaType.CardRef);
+                var chk = new SsaValue(c.Fresh("cchk"), SsaType.Bool);
+                return new([
+                    new ModifyCardCostRuleOp("skill", new IntExpr.Const(0, false), EventLifetime.Combat),
+                    new OnEventOp("card_played", EventLifetime.Combat, new SsaRegion([evc], [
+                        new CheckCardOp(evc, "skill", chk),
+                        new IfOp(chk, SsaRegion.FromOps(new ExhaustCardsOp(evc)))
+                    ]))
+                ], []);
+            }));
 
         list.Add(new("cur_pwr_turn_card_mult", CardType.Power, CardRarity.Rare, 1, 2, 1.3, 1,
-            c => c.Tracker.RuleSlotWeight("turn_card_mult_rule", 1.0) > 0,
+            c => (c.IsChar("ironclad") || c.IsChar("necrobinder")) && c.Tracker.RuleSlotWeight("turn_card_mult_rule", 0.0) > 0,
             c => new([
-                c.Rng.Next(2) == 0
+                c.IsChar("necrobinder")
                     ? new TurnCardMultiplierOp(CombatStatKind.Damage, "attack", new IntExpr.Const(50), new IntExpr.Const(1, false), EventLifetime.Combat)
                     : new TurnCardMultiplierOp(CombatStatKind.Block, "gains_block", new IntExpr.Const(100, false), new IntExpr.Const(1, false), EventLifetime.Combat)
             ], [])));
 
         list.Add(new("cur_pwr_dmg_mult_and_event", CardType.Power, CardRarity.Uncommon, 1, 2, 1.8, 2,
-            c => c.Tracker.RuleSlotWeight("damage_mult_rule", 1.0) > 0,
+            c => (c.IsChar("ironclad") || c.IsChar("silent") || c.IsChar("fool")) && c.Tracker.RuleSlotWeight("damage_mult_rule", 0.0) > 0,
             c =>
             {
-                var deb = c.PickDebuffId("vulnerable", "poison", "weak", "doom");
+                var deb = c.IsChar("ironclad") ? "vulnerable" : c.IsChar("silent") ? "weak" : "impaled";
                 var ops = new List<SsaOp>
                 {
                     new DamageMultiplierRuleOp(DamageSide.Outgoing, deb, new IntExpr.Const(25), EventLifetime.Combat)
@@ -850,7 +1256,7 @@ internal static class CuratedAssemblyCatalog
                 var ev = BuildCuratedEventTriggerOp(c);
                 if (ev is null) return null;
                 return new([
-                    new ModifyPowerOp(c.Player, c.PickBuffId(), new IntExpr.Const(1)),
+                    new ModifyPowerOp(c.Player, c.PickOngoingPowerBuffId(), new IntExpr.Const(1)),
                     ev
                 ], []);
             }));
@@ -859,16 +1265,25 @@ internal static class CuratedAssemblyCatalog
             _ => true,
             c =>
             {
-                var buff = c.PickBuffId();
+                var buff = c.PickOngoingPowerBuffId();
                 var ops = new List<SsaOp> { new ModifyPowerOp(c.Player, buff, new IntExpr.Const(c.BaseCost >= 2 ? 2 : 1)) };
                 if (c.Rng.Next(2) == 0 && c.BaseCost >= 2)
                 {
-                    var buff2 = c.PickBuffId();
+                    var buff2 = c.PickOngoingPowerBuffId();
                     if (buff2 != buff)
                         ops.Add(new ModifyPowerOp(c.Player, buff2, new IntExpr.Const(1)));
                 }
                 return new(ops, []);
             }));
+
+        list.Add(new("cur_pwr_fool_quiver", CardType.Power, CardRarity.Uncommon, 1, 2, 2.4, 2,
+            c => c.IsChar("fool"),
+            c => new([new GainResourceOp("arrow_slot", new IntExpr.Const(1))], [])));
+
+        list.Add(new("cur_pwr_prep_time", CardType.Power, CardRarity.Uncommon, 1, 2, 2.0, 2,
+            c => c.IsChar("colorless") && c.HasPower("vigor"),
+            c => new([new OnEventOp("turn_start", EventLifetime.Combat,
+                SsaRegion.FromOps(new ModifyPowerOp(c.Player, "vigor", new IntExpr.Const(c.Rng.Next(4, 7)))))], [])));
 
         list.Add(new("cur_pwr_event_engine", CardType.Power, CardRarity.Uncommon, 1, 3, 3.0, 8,
             _ => true,
@@ -878,8 +1293,17 @@ internal static class CuratedAssemblyCatalog
                 return ev is not null ? new([ev], []) : null;
             }));
 
-        list.Add(new("cur_pwr_stateful_boulder", CardType.Power, CardRarity.Uncommon, 1, 3, 1.1, 2,
-            _ => true,
+        list.Add(new("cur_pwr_regent_star_power", CardType.Power, CardRarity.Uncommon, 1, 2, 3.2, 3,
+            c => c.IsChar("regent"),
+            c => c.Rng.Next(3) switch
+            {
+                0 => new([new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(new GainResourceOp("star", new IntExpr.Const(c.BaseCost >= 2 ? 2 : 1))), Algebra: PowerAlgebraKind.InstancedStateful)], []),
+                1 => new([new OnEventOp("star_gained", EventLifetime.Combat, SsaRegion.FromOps(new DealDamageOp(c.AllEnemies, new IntExpr.Const(c.Rng.Next(3, 6)), new IntExpr.Const(1), DamageProps.Unpowered)), Algebra: PowerAlgebraKind.InstancedStateful)], []),
+                _ => new([new OnEventOp("star_spent", EventLifetime.Combat, SsaRegion.FromOps(new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(3, 6)), DamageProps.Unpowered)), Algebra: PowerAlgebraKind.InstancedStateful)], [])
+            }));
+
+        list.Add(new("cur_pwr_stateful_boulder", CardType.Power, CardRarity.Uncommon, 1, 3, 1.4, 2,
+            c => c.IsChar("colorless"),
             c =>
             {
                 if (c.Rarity >= CardRarity.Rare && c.BaseCost >= 2 && c.IsChar("colorless"))
@@ -930,7 +1354,7 @@ internal static class CuratedAssemblyCatalog
                 return [new ModifyPowerOp(c.AllEnemies, "poison", new IntExpr.Const(c.Rng.Next(2, 4)))];
             if (c.IsChar("defect") && c.HasOrb() && c.Rng.Next(2) == 0)
                 return [new ChannelOrbOp(c.PickOrbId(), new IntExpr.Const(1))];
-            return [new ModifyPowerOp(c.Player, c.PickBuffId(), new IntExpr.Const(1))];
+            return [new ModifyPowerOp(c.Player, c.PickOngoingPowerBuffId(), new IntExpr.Const(1))];
         }
         if (ev.Id == "card_exhausted")
         {

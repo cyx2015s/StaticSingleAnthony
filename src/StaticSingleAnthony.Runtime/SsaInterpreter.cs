@@ -200,7 +200,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         MockActor? selectedEnemy = null,
         PlayMode mode = PlayMode.Normal,
         PrePlayCommitSnapshot? inheritedPrePlay = null,
-        int spentEnergyX = 0)
+        int spentEnergyX = 0,
+        int spentStarX = 0)
     {
         RegisterCard(state, card);
         var def = card.CurrentCardDefinition;
@@ -245,6 +246,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         _ = ExecuteRegion(state, card, def.Prelude, frame, suppressEnergyCost: freeByRule);
         if (spentEnergyX > 0 && SsaPrelude.HasEnergyCostX(def.Prelude))
             frame.Values[SsaPrelude.EnergyXValue.Name] = spentEnergyX;
+        if (spentStarX > 0 && SsaPrelude.HasStarCostX(def.Prelude))
+            frame.Values[SsaPrelude.StarXValue.Name] = spentStarX;
 
         // 4. Execute SSA Body
         _ = ExecuteRegion(state, card, def.Body, frame);
@@ -329,6 +332,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         state.AttacksPlayedThisTurn = 0;
         state.SkillsPlayedThisTurn = 0;
         state.EnergySpentThisTurn = 0;
+        state.StarsGainedThisTurn = 0;
         state.CardsDiscardedThisTurn = 0;
         state.HpLossEventsThisTurn = 0;
         state.MelodyWahPlayedThisTurn = 0;
@@ -452,6 +456,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                         {
                             "block" => state.Player.Actor.Block,
                             "hand_space" => Math.Max(0, 10 - state.Player.Hand.Count),
+                            "orb_count" => state.Player.Orbs.Count,
+                            "unique_orb_count" => state.Player.Orbs.Distinct(StringComparer.Ordinal).Count(),
                             _ => 0
                         };
                     break;
@@ -492,6 +498,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     var avail = state.Player.GetResource(sa.ResourceId);
                     state.Player.Resources[sa.ResourceId] = 0;
                     if (sa.ResourceId == "energy") state.EnergySpentThisTurn += avail;
+                    if (sa.ResourceId == "star" && avail > 0)
+                        DispatchEvent(state, "star_spent", null, state.Player.Actor, frame.PlayId);
                     frame.Values[sa.Result.Name] = ApplyXModifiers(state, sa.ResourceId, avail, hostCard);
                     break;
                 }
@@ -848,8 +856,16 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 }
 
                 case GainResourceOp gr:
-                    state.Player.AddResource(gr.ResourceId, EvalInt(gr.Amount, frame));
+                {
+                    var gained = EvalInt(gr.Amount, frame);
+                    state.Player.AddResource(gr.ResourceId, gained);
+                    if (gr.ResourceId == "star" && gained > 0)
+                    {
+                        state.StarsGainedThisTurn += gained;
+                        DispatchEvent(state, "star_gained", null, state.Player.Actor, frame.PlayId);
+                    }
                     break;
+                }
 
                 case SpendResourceOp sr:
                 {
@@ -859,6 +875,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     state.Player.AddResource(sr.ResourceId, -paid);
                     if (sr.ResourceId == "energy" && paid > 0)
                         state.EnergySpentThisTurn += paid;
+                    if (sr.ResourceId == "star" && paid > 0)
+                        DispatchEvent(state, "star_spent", null, state.Player.Actor, frame.PlayId);
                     if (sr.ResourceId == "hp" && paid > 0)
                     {
                         state.HpLossEventsThisTurn++;
@@ -992,6 +1010,29 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     {
                         var subFrame = new SsaRuntimeFrame(new Dictionary<string, object?>(frame.Values, StringComparer.Ordinal), frame.Mode, frame.PlayId);
                         ExecuteRegion(state, hostCard, fu, subFrame, suppressEnergyCost, activeListener);
+                    }
+                    break;
+                }
+
+                case CustomOp { Namespace: "sts2", Opcode: "dislodge_arrows" } da:
+                {
+                    var tgtExpr = da.TargetArgs is not null && da.TargetArgs.TryGetValue("target", out var te)
+                        ? te
+                        : new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor));
+                    var impaledActors = ResolveActors(tgtExpr, state, frame).Where(a => a.IsAlive && a.EmbeddedArrows > 0).ToList();
+                    if (impaledActors.Count > 0)
+                    {
+                        foreach (var tgt in impaledActors)
+                        {
+                            state.Player.AddResource("arrow", tgt.EmbeddedArrows);
+                            tgt.EmbeddedArrows = 0;
+                            tgt.Powers["impaled"] = 0;
+                        }
+                        if (da.Regions is not null && da.Regions.TryGetValue("follow_up", out var fu))
+                        {
+                            var subFrame = new SsaRuntimeFrame(new Dictionary<string, object?>(frame.Values, StringComparer.Ordinal), frame.Mode, frame.PlayId);
+                            ExecuteRegion(state, hostCard, fu, subFrame, suppressEnergyCost, activeListener);
+                        }
                     }
                     break;
                 }

@@ -67,6 +67,10 @@ public abstract class SsaCardModel : CardModel
 
     protected override bool HasEnergyCostX => SsaPrelude.HasEnergyCostX(CurrentSsaCard.Prelude);
 
+    public override int CanonicalStarCost => CurrentSsaCard.Shell.StarCost;
+
+    public override bool HasStarCostX => SsaPrelude.HasStarCostX(CurrentSsaCard.Prelude);
+
     public override StsCardType Type => CurrentSsaCard.Shell.Type switch
     {
         SsaCardType.Attack => StsCardType.Attack,
@@ -212,7 +216,7 @@ public abstract class SsaCardModel : CardModel
                     case InstantiateTokenOp { TokenId: "curse_debt" }: tips.Add(HoverTipFactory.FromCard<Debt>()); break;
                     case InstantiateTokenOp { TokenId: "curse_normality" }: tips.Add(HoverTipFactory.FromCard<Normality>()); break;
                     case ModifyCardOp { Kind: CardModKind.AddEthereal }: tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Ethereal)); break;
-                    case CustomOp { Namespace: "sts2", Opcode: "shoot_arrow" }:
+                    case CustomOp { Namespace: "sts2", Opcode: "shoot_arrow" } or CustomOp { Namespace: "sts2", Opcode: "dislodge_arrows" }:
                         if (Owner is not null) tips.Add(HoverTipFactory.ForArrow(Owner, false));
                         tips.Add(HoverTipFactory.FromPower<ImpaledPower>());
                         break;
@@ -284,6 +288,12 @@ public abstract class SsaCardModel : CardModel
     {
         if (card != this || CurrentSsaCard.Passives.Operations.Count == 0) return;
         await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "self_exhausted", choiceContext, eventCard: card);
+    }
+
+    public override async Task AfterCardDiscarded(PlayerChoiceContext choiceContext, CardModel card)
+    {
+        if (card != this || CurrentSsaCard.Passives.Operations.Count == 0) return;
+        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "self_discarded", choiceContext, eventCard: card);
     }
 
     public override async Task AfterAutoPostPlayPhaseEntered(PlayerChoiceContext choiceContext, Player player)

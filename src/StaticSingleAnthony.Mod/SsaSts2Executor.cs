@@ -98,6 +98,7 @@ internal static class SsaSts2Executor
         "ki" => HasCustomTag(card, CardTag.Ki, "ki"),
         "shoot" => HasCustomTag(card, CardTag.Shoot, "shoot") || card is TheShot,
         "status" => card.Type == StsCardType.Status || card is Sadness,
+        "ethereal" => card.Keywords.Contains(StsCardKeyword.Ethereal),
         _ => true
     };
 
@@ -135,6 +136,13 @@ internal static class SsaSts2Executor
                 ? Math.Max(0, owner.PlayerCombatState?.Energy ?? 0)
                 : cardModel.ResolveEnergyXValue();
             values[SsaPrelude.EnergyXValue.Name] = xVal;
+        }
+        if (SsaPrelude.HasStarCostX(ssaCard.Prelude))
+        {
+            var sxVal = cardPlay.IsAutoPlay
+                ? Math.Max(0, owner.PlayerCombatState?.Stars ?? 0)
+                : cardModel.ResolveStarXValue();
+            values[SsaPrelude.StarXValue.Name] = sxVal;
         }
 
         // Resolve optional / mod-declared pre-play costs (star gates / spend-all-X etc.)
@@ -313,12 +321,12 @@ internal static class SsaSts2Executor
                     break;
                 }
                 case RequireResourceOp rr:
-                    // Standard energy payment is checked directly by STS2 EnergyCost pipeline.
-                    values[rr.Result.Name] = rr.ResourceId == "energy"
+                    // Standard Energy/Star costs are checked directly by STS2 EnergyCost/CanonicalStarCost pipeline.
+                    values[rr.Result.Name] = rr.ResourceId is "energy" or "star"
                         || QueryResource(owner, rr.ResourceId) >= EvalStaticInt(rr.Amount, values);
                     break;
                 case RequireGateOp rg:
-                    if (rg.Condition.Name != "%pre_can_energy" && rg.Condition.Name != "%pre_unplayable"
+                    if (rg.Condition.Name is not ("%pre_can_energy" or "%pre_can_star" or "%pre_unplayable")
                         && !(bool)values.GetValueOrDefault(rg.Condition.Name, false)!)
                     {
                         return false;
@@ -429,7 +437,7 @@ internal static class SsaSts2Executor
                     break;
 
                 case RequireResourceOp rr:
-                    values[rr.Result.Name] = suppressPreludeEnergySpend && rr.ResourceId == "energy"
+                    values[rr.Result.Name] = (suppressPreludeEnergySpend && rr.ResourceId is "energy" or "star")
                         || QueryResource(owner, rr.ResourceId) >= EvalStaticInt(rr.Amount, values);
                     break;
 
@@ -441,6 +449,10 @@ internal static class SsaSts2Executor
                     if (suppressPreludeEnergySpend && sa.ResourceId == "energy")
                     {
                         values[sa.Result.Name] = values.GetValueOrDefault(SsaPrelude.EnergyXValue.Name, 0);
+                    }
+                    else if (suppressPreludeEnergySpend && sa.ResourceId == "star")
+                    {
+                        values[sa.Result.Name] = values.GetValueOrDefault(SsaPrelude.StarXValue.Name, 0);
                     }
                     else if (sa.ResourceId == "star")
                     {
@@ -706,7 +718,7 @@ internal static class SsaSts2Executor
                     break;
 
                 case SpendResourceOp sr:
-                    if (suppressPreludeEnergySpend && sr.ResourceId == "energy")
+                    if (suppressPreludeEnergySpend && sr.ResourceId is "energy" or "star")
                     {
                         if (sr.PaidResult is not null)
                             values[sr.PaidResult.Name] = EvalStaticInt(sr.Amount, values);
@@ -833,6 +845,7 @@ internal static class SsaSts2Executor
 
                     var cmd = DamageCmd.Attack(dmg)
                         .FromCard(sourceCard, cardPlay)
+                        .FromArrow()
                         .WithHitCount(hits)
                         .WithHitFx("vfx/vfx_attack_slash");
                     cmd = isAoe
@@ -851,6 +864,32 @@ internal static class SsaSts2Executor
                         await ExecuteRegionAsync(
                             owner, combatState, sourceCard, sourceSsaCard, fu,
                             subValues, choiceContext, cardPlay, suppressPreludeEnergySpend, isAutoPlay, isReplay, selfPower);
+                    }
+                    break;
+                }
+
+                case CustomOp { Namespace: "sts2", Opcode: "dislodge_arrows" } da:
+                {
+                    var tgtExpr = da.TargetArgs is not null && da.TargetArgs.TryGetValue("target", out var te)
+                        ? te
+                        : new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor));
+                    var impaledTargets = ResolveActors(tgtExpr, owner, combatState, values)
+                        .Where(e => e.IsAlive && ArrowCmd.CreatureIsImpaledByPlayersArrow(e, owner))
+                        .ToList();
+                    if (impaledTargets.Count > 0)
+                    {
+                        foreach (var target in impaledTargets)
+                        {
+                            while (ArrowCmd.CreatureIsImpaledByPlayersArrow(target, owner))
+                                await ArrowCmd.DislodgeArrow(target, owner, choiceContext, sourceCard);
+                        }
+                        if (da.Regions is not null && da.Regions.TryGetValue("follow_up", out var fu))
+                        {
+                            var subValues = new Dictionary<string, object?>(values, StringComparer.Ordinal);
+                            await ExecuteRegionAsync(
+                                owner, combatState, sourceCard, sourceSsaCard, fu,
+                                subValues, choiceContext, cardPlay, suppressPreludeEnergySpend, isAutoPlay, isReplay, selfPower);
+                        }
                     }
                     break;
                 }
@@ -1188,6 +1227,12 @@ internal static class SsaSts2Executor
                 case "block_next_turn":
                     await PowerCmd.Apply<BlockNextTurnPower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
+                case "star_next_turn":
+                    await PowerCmd.Apply<StarNextTurnPower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    break;
+                case "focus_this_turn":
+                    await PowerCmd.Apply<SynchronizePower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    break;
                 case "stretch":
                     await PowerCmd.Apply<StretchPower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
@@ -1400,6 +1445,10 @@ internal static class SsaSts2Executor
 
         if (q.StatId == "hand_space")
             return Math.Max(0, 10 - (owner.PlayerCombatState?.Hand.Cards.Count ?? 0));
+        if (q.StatId == "orb_count")
+            return owner.PlayerCombatState?.OrbQueue.Orbs.Count ?? 0;
+        if (q.StatId == "unique_orb_count")
+            return owner.PlayerCombatState?.OrbQueue.Orbs.Select(o => o.Id).Distinct().Count() ?? 0;
 
         var actor = ResolveActors(q.Target, owner, combatState, values).FirstOrDefault();
         if (actor is null) return 0;
@@ -1435,11 +1484,13 @@ internal static class SsaSts2Executor
         "energy_next_turn" => actor.GetPowerAmount<EnergyNextTurnPower>(),
         "draw_next_turn" => actor.GetPowerAmount<DrawCardsNextTurnPower>(),
         "block_next_turn" => actor.GetPowerAmount<BlockNextTurnPower>(),
+        "star_next_turn" => actor.GetPowerAmount<StarNextTurnPower>(),
+        "focus_this_turn" => actor.GetPowerAmount<TemporaryFocusPower>(),
         "stretch" => actor.GetPowerAmount<StretchPower>(),
         "aim" => actor.GetPowerAmount<AimPower>(),
         "focus" => actor.GetPowerAmount<FocusPower>(),
         "doom" => actor.GetPowerAmount<DoomPower>(),
-        "impaled" => actor.GetPowerAmount<ImpaledPower>(),
+        "impaled" => ArrowCmd.CreatureIsImpaledByArrow(actor) ? Math.Max(1, actor.GetPowerAmount<ImpaledPower>()) : 0,
         "poison" => actor.GetPowerAmount<PoisonPower>(),
         "vulnerable" => actor.GetPowerAmount<VulnerablePower>(),
         "weak" => actor.GetPowerAmount<WeakPower>(),
@@ -1459,10 +1510,21 @@ internal static class SsaSts2Executor
                 .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner),
             "attacks_played_this_turn" => history.CardPlaysStarted
                 .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner && e.CardPlay.Card.Type == StsCardType.Attack),
+            "skills_played_this_turn" => history.CardPlaysStarted
+                .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner && e.CardPlay.Card.Type == StsCardType.Skill),
+            "cards_discarded_this_turn" => history.Entries.OfType<CardDiscardedEntry>()
+                .Count(e => e.HappenedThisTurn(combatState) && e.Card.Owner == owner),
+            "energy_spent_this_turn" => history.Entries.OfType<EnergySpentEntry>()
+                .Where(e => e.HappenedThisTurn(combatState) && e.Actor == owner.Creature)
+                .Sum(e => e.Amount),
+            "stars_gained_this_turn" => history.Entries.OfType<StarsModifiedEntry>()
+                .Where(e => e.HappenedThisTurn(combatState) && e.Amount > 0 && e.Actor == owner.Creature)
+                .Sum(e => e.Amount),
             "hp_loss_events_this_turn" => history.Entries.OfType<DamageReceivedEntry>()
                 .Count(e => e.HappenedThisTurn(combatState) && e.Receiver == owner.Creature && e.Result.UnblockedDamage > 0),
             "hp_loss_events_combat" => history.Entries.OfType<DamageReceivedEntry>()
                 .Count(e => e.Receiver == owner.Creature && e.Result.UnblockedDamage > 0),
+            "melodies_played_this_turn" => MelodyCmd.MelodiesThisTurn(owner),
             "melody_wah_played_this_turn" => history.CardPlaysFinished
                 .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner && e.CardPlay.Card.Tags.Contains(CardTag.Wah)),
             "melody_cho_played_this_turn" => history.CardPlaysFinished

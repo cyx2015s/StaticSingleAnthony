@@ -30,8 +30,11 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
         }
 
         // 2. Pattern-matched Prelude cost reduction (naturally skips X-cost cards whose Prelude has SpendAllResourceOp)
+        var currentCost = SsaPrelude.TryMatchFixedEnergyCost(baseCard.Prelude, out var matchedCost)
+            ? matchedCost
+            : baseCard.Shell.Cost;
         if (!baseCard.Shell.Keywords.Contains(CardKeyword.Sly)
-            && SsaPrelude.TryMatchFixedEnergyCost(baseCard.Prelude, out var currentCost)
+            && SsaPrelude.TryMatchFixedEnergyCost(baseCard.Prelude, out _)
             && currentCost > 0
             && SsaPrelude.TryRewriteFixedEnergyCost(baseCard, c => c - 1, out var reduced))
         {
@@ -49,7 +52,53 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
         if (kws.Contains(CardKeyword.Ethereal))
             TryAdd("RemoveKeyword", "-Ethereal", baseCard with { Shell = baseCard.Shell with { Keywords = kws.Where(k => k != CardKeyword.Ethereal).ToArray() } }, baseEval.EfficiencyScore, candidates);
 
-        return candidates.OrderByDescending(c => c.EfficiencyGain).ToArray();
+        return RankCandidatesForVariety(baseCard, currentCost, candidates);
+    }
+
+    private static IReadOnlyList<UpgradeCandidate> RankCandidatesForVariety(
+        SsaCard baseCard,
+        int currentCost,
+        List<UpgradeCandidate> raw)
+    {
+        if (raw.Count <= 1) return raw;
+
+        static bool IsMetaUpgrade(UpgradeCandidate c) => c.RewriteKind is "ReduceCost" or "AddKeyword";
+
+        var effectUpgrades = raw
+            .Where(c => !IsMetaUpgrade(c))
+            .OrderByDescending(c => c.EfficiencyGain)
+            .ToList();
+        var metaUpgrades = raw
+            .Where(IsMetaUpgrade)
+            .OrderByDescending(c => c.EfficiencyGain)
+            .ToList();
+
+        // Only allow ReduceCost to lead when there are no effect upgrades (e.g. pure Rule/Power),
+        // or deterministically on ~25% of >=2-cost cards and ~10% of 1-cost utility cards so upgrades aren't monotonically "-1 Cost".
+        if (effectUpgrades.Count == 0)
+            return metaUpgrades;
+
+        var hash = Math.Abs(StringComparer.Ordinal.GetHashCode(baseCard.Shell.Id));
+        var reduceCostCandidate = metaUpgrades.FirstOrDefault(c => c.RewriteKind == "ReduceCost");
+        var preferCostReduction = reduceCostCandidate is not null && currentCost switch
+        {
+            >= 2 => (hash % 4) == 0,   // ~25% on high-cost cards
+            1 => (hash % 10) == 0,     // ~10% on 1-cost cards
+            _ => false
+        };
+
+        if (preferCostReduction && reduceCostCandidate is not null)
+            return [reduceCostCandidate, .. effectUpgrades, .. metaUpgrades.Where(c => c != reduceCostCandidate)];
+
+        // Add subtle variety among multi-clause effect upgrades (e.g. upgrading secondary Block/Power/Draw/-Exhaust on ~25% of cards).
+        if (effectUpgrades.Count >= 2 && (hash % 4) == 1)
+        {
+            var rotated = effectUpgrades.ToList();
+            (rotated[0], rotated[1]) = (rotated[1], rotated[0]);
+            return [.. rotated, .. metaUpgrades];
+        }
+
+        return [.. effectUpgrades, .. metaUpgrades];
     }
 
     private void CollectRegionRewrites(
@@ -88,11 +137,20 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     break;
 
                 case SelectCardsOp sel:
+                {
+                    // Discard retrieval stays fixed at 1 card (Hologram/Headbutt/CosmicIndifference): never jump from 1 -> All or 1 -> 2!
+                    if (sel.Zone == ZoneId.Discard)
+                        break;
+
+                    var usedForUpgrade = region.Operations.Any(o => o is UpgradeCardsOp upg && upg.Cards.Name == sel.Result.Name);
                     if (sel.Mode == SelectionMode.Exact)
                     {
-                        EmitOpRewrite("WidenSelectToAll", "Selection Exact -> All",
-                            sel with { Mode = SelectionMode.All });
-                        if (sel.Count is IntExpr.Const { Value: > 1 } c)
+                        if (usedForUpgrade)
+                        {
+                            EmitOpRewrite("WidenSelectToAll", "Selection Exact -> All",
+                                sel with { Mode = SelectionMode.All });
+                        }
+                        if (sel.Count is IntExpr.Const { Upgradable: true, Value: >= 2 } c)
                         {
                             EmitOpRewrite("WidenSelectCount", $"Selection {c.Value} -> {c.Value + 1}",
                                 sel with { Count = c with { Value = c.Value + 1 } });
@@ -104,11 +162,12 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                             sel with { Count = cu with { Value = cu.Value + 1 } });
                     }
                     break;
+                }
 
                 case DealDamageOp dmg:
                     if (dmg.Amount is IntExpr.Const { Upgradable: true } da)
                     {
-                        var delta = Math.Max(2, (int)Math.Ceiling(da.Value * 0.3));
+                        var delta = Math.Max(da.Value >= 5 ? 3 : 2, (int)Math.Ceiling(da.Value * 0.35));
                         EmitOpRewrite("BoostDamage", $"Damage {da.Value} -> {da.Value + delta}",
                             dmg with { Amount = da with { Value = da.Value + delta } });
                     }
@@ -121,7 +180,7 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
 
                 case GainBlockOp blk when blk.Amount is IntExpr.Const { Upgradable: true } ba:
                 {
-                    var delta = Math.Max(2, (int)Math.Ceiling(ba.Value * 0.3));
+                    var delta = Math.Max(ba.Value >= 5 ? 3 : 2, (int)Math.Ceiling(ba.Value * 0.35));
                     EmitOpRewrite("BoostBlock", $"Block {ba.Value} -> {ba.Value + delta}",
                         blk with { Amount = ba with { Value = ba.Value + delta } });
                     break;

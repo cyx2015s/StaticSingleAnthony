@@ -334,6 +334,7 @@ public sealed class SsaNecrobinderCard077 : SsaNecrobinderCardModel { protected 
 public sealed class SsaNecrobinderCard078 : SsaNecrobinderCardModel { protected override int Slot => 78; }
 public sealed class SsaNecrobinderCard079 : SsaNecrobinderCardModel { protected override int Slot => 79; }
 public sealed class SsaNecrobinderCard080 : SsaNecrobinderCardModel { protected override int Slot => 80; }
+public sealed class SsaNecrobinderCard081 : SsaNecrobinderCardModel { protected override int Slot => 81; }
 
 public abstract class SsaRegentCardModel : SsaCardModel { public override string CharacterId => "regent"; }
 public sealed class SsaRegentCard000 : SsaRegentCardModel { protected override int Slot => 0; }
@@ -501,6 +502,7 @@ public sealed class SsaFoolCard077 : SsaFoolCardModel { protected override int S
 public sealed class SsaFoolCard078 : SsaFoolCardModel { protected override int Slot => 78; }
 public sealed class SsaFoolCard079 : SsaFoolCardModel { protected override int Slot => 79; }
 public sealed class SsaFoolCard080 : SsaFoolCardModel { protected override int Slot => 80; }
+public sealed class SsaFoolCard081 : SsaFoolCardModel { protected override int Slot => 81; }
 
 public abstract class SsaColorlessCardModel : SsaCardModel { public override string CharacterId => "colorless"; }
 public sealed class SsaColorlessCard000 : SsaColorlessCardModel { protected override int Slot => 0; }

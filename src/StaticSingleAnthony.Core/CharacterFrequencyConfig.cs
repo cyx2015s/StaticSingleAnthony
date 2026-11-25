@@ -99,6 +99,14 @@ public sealed record CharacterFrequencyConfig
     /// </summary>
     public double CorpusBlendWeight { get; init; } = 0.10;
 
+    /// <summary>
+    /// When true (Standard vanilla profiles), omitted Powers/Events/Counters/Rules/Predicates/Resources/Keywords/Tokens/Orbs
+    /// default to 0.0 instead of 1.0 so unmentioned global primitives cannot silently leak across characters.
+    /// </summary>
+    public bool StrictAllowlists { get; init; } = false;
+
+    public double UnlistedSlotFallback => StrictAllowlists ? 0.0 : 1.0;
+
     public double GetPatternWeight(CardType type, SsaPatternKind pattern)
     {
         var map = type switch
@@ -111,8 +119,8 @@ public sealed record CharacterFrequencyConfig
     }
 
     public double GetActionWeight(string family) =>
-        ActionFamilyWeights.GetValueOrDefault(family, 1.0);
+        ActionFamilyWeights.GetValueOrDefault(family, UnlistedSlotFallback);
 
-    public double GetMultiplier(IReadOnlyDictionary<string, double> map, string id, double fallback = 1.0) =>
-        map.TryGetValue(id, out var w) ? Math.Max(0.0, w) : fallback;
+    public double GetMultiplier(IReadOnlyDictionary<string, double> map, string id, double? fallback = null) =>
+        map.TryGetValue(id, out var w) ? Math.Max(0.0, w) : (fallback ?? UnlistedSlotFallback);
 }

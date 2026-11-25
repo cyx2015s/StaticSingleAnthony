@@ -148,8 +148,10 @@ public sealed class SsaFrequencyTracker
 
     public SynthesisFreedomMode FreedomMode => _config.FreedomMode;
 
+    public bool StrictAllowlists => _config.StrictAllowlists;
+
     public double KeywordWeight(string keywordId) =>
-        _config.GetMultiplier(_config.KeywordWeights, keywordId, 1.0);
+        _config.GetMultiplier(_config.KeywordWeights, keywordId);
 
     public double CounterSlotWeight(CounterDescriptor counter)
     {
@@ -158,7 +160,7 @@ public sealed class SsaFrequencyTracker
     }
 
     public double RuleSlotWeight(string ruleId, double defaultWeight = 1.0) =>
-        _config.GetMultiplier(_config.RuleWeights, ruleId, defaultWeight);
+        _config.GetMultiplier(_config.RuleWeights, ruleId, _config.StrictAllowlists ? 0.0 : defaultWeight);
 
     public double IdiomWeight(string idiomId, double defaultWeight = 1.0) =>
         _config.GetMultiplier(_config.IdiomWeights, idiomId, defaultWeight);

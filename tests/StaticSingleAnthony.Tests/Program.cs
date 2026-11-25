@@ -1230,10 +1230,10 @@ Console.WriteLine("\n=== 8. Exact Singleplayer 6-Character + Colorless Rarity Di
         ["ironclad"] = 82,
         ["silent"] = 82,
         ["defect"] = 82,
-        ["necrobinder"] = 81,
+        ["necrobinder"] = 82,
         ["regent"] = 82,
-        ["fool"] = 81,
-        ["colorless"] = 54
+        ["fool"] = 82,
+        ["colorless"] = 53
     };
 
     Assert(CharacterPoolProfile.AllPlayableCharacters.Count == 6 && CharacterPoolProfile.AllBuiltIns.Count == 7,
@@ -1333,8 +1333,13 @@ Console.WriteLine("\n=== 8. Exact Singleplayer 6-Character + Colorless Rarity Di
                 Assert(tokens.Contains("joy") && resources.Contains("arrow_slot"),
                     $"Fool missing Joy token or ArrowSlot resource (tokens=[{string.Join(',', tokens.Distinct())}], res=[{string.Join(',', resources.Distinct())}]).");
                 var foolOps = report.Entries.SelectMany(e => e.BaseCard.Body.Operations).ToList();
+                var foolAllOps = report.Entries.SelectMany(e => CollectAllOps(e.BaseCard.Body)).ToList();
                 Assert(foolOps.OfType<CustomOp>().Any(c => c.Namespace == "sts2" && c.Opcode == "shoot_arrow"),
                     "Fool pool must synthesize compound sts2:shoot_arrow Attack cards.");
+                Assert(foolAllOps.OfType<QueryCounterOp>().Any(q => q.CounterId == "melodies_played_this_turn"),
+                    "Fool pool must synthesize melody-count scaling (melodies_played_this_turn).");
+                Assert(foolAllOps.OfType<QueryPowerOp>().Any(q => q.PowerId == "impaled"),
+                    "Fool pool must synthesize Impaled state condition checks.");
                 Assert(!powers.Contains("impaled"),
                     "Non-additive Impaled must never be placed in ordinary ModifyPowerOp debuff slots.");
                 Assert(!powers.Contains("poison") && !powers.Contains("focus") && !powers.Contains("doom") && !resources.Contains("star") && orbs.Count == 0,
@@ -1346,6 +1351,83 @@ Console.WriteLine("\n=== 8. Exact Singleplayer 6-Character + Colorless Rarity Di
                 Assert(!powers.Contains("poison") && !powers.Contains("doom") && !resources.Contains("star") && !resources.Contains("arrow_slot") && orbs.Count == 0,
                     "Colorless leaked character-exclusive resources/orbs.");
                 break;
+        }
+
+        var charAllOps = report.Entries.SelectMany(e => CollectAllOps(e.BaseCard.Body).Concat(CollectAllOps(e.BaseCard.Passives))).ToList();
+        if (profile.CharacterId != "ironclad")
+        {
+            Assert(!charAllOps.OfType<SpendResourceOp>().Any(s => s.ResourceId == "hp"),
+                $"{profile.CharacterId} must NOT leak Ironclad self-HP loss.");
+        }
+        if (profile.CharacterId != "silent")
+        {
+            Assert(!charAllOps.OfType<DiscardCardsOp>().Any(),
+                $"{profile.CharacterId} must NOT leak Silent Discard mechanics.");
+        }
+        if (profile.CharacterId == "defect")
+        {
+            Assert(charAllOps.OfType<QueryStatOp>().Any(q => q.StatId is "orb_count" or "unique_orb_count"),
+                "Defect pool must synthesize orb_count / unique_orb_count queries.");
+        }
+
+        // Verify exact vanilla X-cost counts, Regent Star density, Discard-retrieval fixed count, zero Power Vigor/BlockNextTurn leaks, and non-monotonous upgrades
+        var xEnergyCount = report.Entries.Count(e => SsaPrelude.HasEnergyCostX(e.BaseCard.Prelude));
+        var xStarCount = report.Entries.Count(e => SsaPrelude.HasStarCostX(e.BaseCard.Prelude));
+        var expectedEnergyX = profile.CharacterId switch { "regent" or "colorless" => 1, _ => 2 };
+        Assert(xEnergyCount == expectedEnergyX,
+            $"{profile.CharacterId} pool must contain exact {expectedEnergyX} Energy X-cost cards, got {xEnergyCount}.");
+        if (profile.CharacterId == "regent")
+        {
+            var starCostCount = report.Entries.Count(e => e.BaseCard.Shell.StarCost > 0);
+            Assert(starCostCount >= 12 && xStarCount == 1,
+                $"Regent pool must synthesize plentiful StarCost and exact 1 Star-X card (starCost={starCostCount}, starX={xStarCount}).");
+        }
+        if (profile.CharacterId is not ("regent" or "colorless"))
+            Assert(!powers.Contains("vigor"), $"{profile.CharacterId} must NOT leak Regent/Colorless Vigor.");
+        foreach (var pwrEntry in report.Entries.Where(e => e.BaseCard.Shell.Type == CardType.Power))
+        {
+            var topPowers = pwrEntry.BaseCard.Body.Operations.OfType<ModifyPowerOp>().Select(p => p.PowerId).ToArray();
+            Assert(!topPowers.Contains("vigor") && !topPowers.Contains("block_next_turn") && !topPowers.Contains("focus_this_turn") && !topPowers.Contains("star_next_turn"),
+                $"{profile.CharacterId} Power card must NEVER carry one-shot transient buff directly: {printer.RenderChinese(pwrEntry.BaseCard)}");
+        }
+        if (profile.CharacterId == "fool")
+        {
+            Assert(report.Entries.Any(e => e.BaseCard.Shell.CustomKeywords.Any(k => k is "wah" or "cho" or "ki")),
+                "Fool pool must generate cards carrying melody custom keywords (wah/cho/ki).");
+        }
+        foreach (var xe in report.Entries.Where(e => SsaPrelude.HasEnergyCostX(e.BaseCard.Prelude) || SsaPrelude.HasStarCostX(e.BaseCard.Prelude)))
+        {
+            foreach (var dmgOp in xe.BaseCard.Body.Operations.OfType<DealDamageOp>())
+            {
+                if (dmgOp.Amount is IntExpr.Const dc)
+                    Assert(dc.Value <= 15, $"{profile.CharacterId} X-cost DealDamage per X must stay bounded (<=15), got {dc.Value}: {printer.RenderChinese(xe.BaseCard)}");
+            }
+            foreach (var repOp in xe.BaseCard.Body.Operations.OfType<RepeatOp>())
+            {
+                foreach (var blkOp in repOp.Body.Operations.OfType<GainBlockOp>())
+                {
+                    if (blkOp.Amount is IntExpr.Const bc)
+                        Assert(bc.Value <= 14, $"{profile.CharacterId} X-cost Repeat GainBlock per X must stay bounded (<=14), got {bc.Value}: {printer.RenderChinese(xe.BaseCard)}");
+                }
+            }
+        }
+        if (profile.CharacterId == "regent")
+        {
+            Assert(xStarCount == 1, $"Regent Star-X verified ({xStarCount}).");
+        }
+        var nonCostUpgrades = report.Entries.Count(e =>
+            SsaPrelude.GetDisplayEnergyCost(e.UpgradedCard) == SsaPrelude.GetDisplayEnergyCost(e.BaseCard));
+        Assert(nonCostUpgrades >= (int)(report.Entries.Count * 0.65),
+            $"{profile.CharacterId} upgrades must not overly default to cost reduction ({nonCostUpgrades}/{report.Entries.Count} keep same cost).");
+        foreach (var e in report.Entries)
+        {
+            if (e.BaseCard.Body.Operations.OfType<SelectCardsOp>().Any(s => s.Zone == ZoneId.Discard))
+            {
+                var upgDiscardSelect = e.UpgradedCard.Body.Operations.OfType<SelectCardsOp>().FirstOrDefault(s => s.Zone == ZoneId.Discard);
+                Assert(upgDiscardSelect is not null && upgDiscardSelect.Mode == SelectionMode.Exact
+                    && upgDiscardSelect.Count is IntExpr.Const { Value: 1 },
+                    $"Discard retrieval count must stay fixed at 1 on upgrade: {printer.RenderChinese(e.UpgradedCard)}");
+            }
         }
 
         var skillEntries = report.Entries.Where(e => e.BaseCard.Shell.Type == CardType.Skill).ToList();
@@ -1911,6 +1993,127 @@ Console.WriteLine("\n=== 10. Keyword Multipliers, Sly Template Cost, Fatal 0.18,
     interp106.PlayCard(rt106, new MockCardInstance(modCompoundCard));
     Assert(rt106.Player.Actor.Block == blkBefore + 6 && rt106.Player.GetResource("energy") == enBefore + 1,
         $"External compound CustomOp runtime execution mismatch: blk={rt106.Player.Actor.Block}, energy={rt106.Player.GetResource("energy")}.");
+
+    // 10.7 Defect orb_count/unique_orb_count + Fool melodies_played_this_turn + Impaled condition + Wrest dislodge_arrows
+    var rt107 = new MockCombatState();
+    rt107.Enemies.Add(new MockActor("Boss", 80, 80));
+    rt107.Player.AddResource("arrow_slot", 1); // 2 slots, 2 arrows
+    rt107.Player.Orbs.AddRange(["lightning", "lightning", "frost"]); // orb_count=3, unique=2
+    for (var k = 0; k < 4; k++)
+    {
+        rt107.Player.Draw.Add(new MockCardInstance(new SsaCard(
+            new CardShell($"t_drw{k}", "抽牌测试", "Draw Test", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+            SsaCard.DefaultEnvironment(TargetMode.Other),
+            SsaRegion.FromOps()), ZoneId.Draw));
+    }
+
+    var ocVar = new SsaValue("%oc", SsaType.Int);
+    var uocVar = new SsaValue("%uoc", SsaType.Int);
+    var barrageCompile = new SsaCard(
+        new CardShell("t_bc", "充能测试", "Orb Count Test", 1, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+        SsaRegion.FromOps(
+            new QueryStatOp(new TargetExpr.PlayerSelf(), "orb_count", ocVar),
+            new DealDamageOp(new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor)), new IntExpr.Const(4), new IntExpr.Var(ocVar), DamageProps.Powered),
+            new QueryStatOp(new TargetExpr.PlayerSelf(), "unique_orb_count", uocVar),
+            new DrawCardsOp(new IntExpr.Var(uocVar))));
+    var interp107 = new SsaInterpreter(registry);
+    interp107.PlayCard(rt107, new MockCardInstance(barrageCompile), rt107.Enemies[0]);
+    Assert(rt107.Enemies[0].Hp == 80 - 12 && rt107.Player.Hand.Count == 2,
+        $"orb_count=3 must deal 12 dmg and unique_orb_count=2 must draw 2, got hp={rt107.Enemies[0].Hp}, hand={rt107.Player.Hand.Count}.");
+
+    // Fool melodies: 2x Wah + 1x Cho = 2 distinct melodies this turn
+    var wahCard = new SsaCard(new CardShell("t_wah", "哇", "Wah", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], ["wah"]),
+        SsaCard.DefaultEnvironment(TargetMode.Other), SsaRegion.FromOps(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(2), DamageProps.Powered)));
+    var choCard = new SsaCard(new CardShell("t_cho", "乔", "Cho", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], ["cho"]),
+        SsaCard.DefaultEnvironment(TargetMode.Other), SsaRegion.FromOps(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(2), DamageProps.Powered)));
+    interp107.PlayCard(rt107, new MockCardInstance(wahCard));
+    interp107.PlayCard(rt107, new MockCardInstance(wahCard));
+    interp107.PlayCard(rt107, new MockCardInstance(choCard));
+    Assert(rt107.GetCounter("melodies_played_this_turn") == 2,
+        $"Distinct melodies played this turn must be 2, got {rt107.GetCounter("melodies_played_this_turn")}.");
+
+    // MelodicShot: Shoot 1 Arrow with 1 + 2 = 3 hits (3 hits dislodge that same arrow!)
+    var melVar = new SsaValue("%mel", SsaType.Int);
+    var mHitsVar = new SsaValue("%mh", SsaType.Int);
+    var melodicShot = new SsaCard(
+        new CardShell("t_mshot", "旋律射击", "Melodic Shot", 0, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Rare, [], ["shoot"]),
+        SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+        SsaRegion.FromOps(
+            new QueryCounterOp("melodies_played_this_turn", melVar),
+            new AddIntOp(new IntExpr.Const(1, false), new IntExpr.Var(melVar), mHitsVar),
+            ShootArrowCustomOpHandler.Create(new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor)), 5, new IntExpr.Var(mHitsVar))));
+    interp107.PlayCard(rt107, new MockCardInstance(melodicShot), rt107.Enemies[0]);
+    Assert(rt107.Enemies[0].Hp == 68 - 15 && rt107.Player.GetResource("arrow") == 2 && rt107.Enemies[0].Powers.GetValueOrDefault("impaled") == 0,
+        $"3-hit MelodicShot must deal 15 & immediately dislodge its arrow: hp={rt107.Enemies[0].Hp}, arrow={rt107.Player.GetResource("arrow")}, imp={rt107.Enemies[0].Powers.GetValueOrDefault("impaled")}");
+
+    // Shoot 1 Arrow (1-hit -> target stays Impaled=2), then BowSmack impaled condition triggers, then Wrest dislodges & grants +2 Energy!
+    interp107.PlayCard(rt107, new MockCardInstance(shootCard), rt107.Enemies[0]); // 53 - 6 = 47, arrow=1, impaled=2
+    var impQ = new SsaValue("%iq", SsaType.Int);
+    var impCond = new SsaValue("%ic", SsaType.Bool);
+    var bowSmackCard = new SsaCard(
+        new CardShell("t_bs", "弓击", "Bow Smack", 0, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+        SsaRegion.FromOps(
+            new DealDamageOp(new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor)), new IntExpr.Const(3), new IntExpr.Const(1), DamageProps.Powered),
+            new QueryPowerOp(new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor)), "impaled", impQ),
+            new CompareIntOp(new IntExpr.Var(impQ), CompareOp.GreaterThan, new IntExpr.Const(0, false), impCond),
+            new IfOp(impCond, SsaRegion.FromOps(new GainResourceOp("energy", new IntExpr.Const(1))))));
+    var eBefore = rt107.Player.GetResource("energy");
+    interp107.PlayCard(rt107, new MockCardInstance(bowSmackCard), rt107.Enemies[0]);
+    Assert(rt107.Player.GetResource("energy") == eBefore + 1 && rt107.Enemies[0].Powers.GetValueOrDefault("impaled") == 1,
+        $"BowSmack on Impaled target must grant +1 Energy & reduce Impaled 2->1: energy={rt107.Player.GetResource("energy")}, imp={rt107.Enemies[0].Powers.GetValueOrDefault("impaled")}");
+
+    var wrestCard = new SsaCard(
+        new CardShell("t_wrest", "拔箭", "Wrest", 0, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(DislodgeArrowsCustomOpHandler.Create(new TargetExpr.AllEnemies(new SsaValue("%all_enemies", SsaType.EnemyGroup)),
+            SsaRegion.FromOps(new GainResourceOp("energy", new IntExpr.Const(2))))));
+    interp107.PlayCard(rt107, new MockCardInstance(wrestCard));
+    Assert(rt107.Player.GetResource("arrow") == 2 && rt107.Enemies[0].Powers.GetValueOrDefault("impaled") == 0 && rt107.Player.GetResource("energy") == eBefore + 3,
+        $"Wrest must dislodge remaining arrow, clear Impaled, and grant +2 Energy: arrow={rt107.Player.GetResource("arrow")}, imp={rt107.Enemies[0].Powers.GetValueOrDefault("impaled")}, en={rt107.Player.GetResource("energy")}");
+
+    // 10.8 Discard retrieval never widens to All, ReduceCost does not overtake 1-cost Damage, and Star-X runtime works
+    var retDiscardVar = new SsaValue("%retd", SsaType.CardBag);
+    var retDiscardCard = new SsaCard(
+        new CardShell("t_hologram", "全息", "Hologram Test", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(5), DamageProps.Powered),
+            new SelectCardsOp(ZoneId.Discard, SelectionMode.Exact, new IntExpr.Const(1, false), "any", retDiscardVar),
+            new MoveCardsOp(retDiscardVar, ZoneId.Hand, ExplicitSource: ZoneId.Discard)));
+    var holoUpgrades = upgrader.GenerateCandidates(retDiscardCard);
+    Assert(holoUpgrades.Count > 0 && holoUpgrades.All(u => u.RewriteKind is not ("WidenSelectToAll" or "WidenSelectCount")),
+        $"Discard retrieval card must never generate WidenSelectToAll/WidenSelectCount, got [{string.Join(',', holoUpgrades.Select(u => u.RewriteKind))}].");
+    Assert(holoUpgrades[0].RewriteKind == "BoostBlock",
+        $"1-cost Hologram-style Skill should prefer BoostBlock over ReduceCost, got {holoUpgrades[0].RewriteKind}.");
+
+    var stardustCard = new SsaCard(
+        new CardShell("t_stardust", "星尘", "Stardust", 0, CardType.Attack, TargetMode.Other, CardRarity.Uncommon, [], [], HasStarCostX: true),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(new DealDamageOp(new TargetExpr.RandomEnemy(), new IntExpr.Const(5), new IntExpr.Var(SsaPrelude.StarXValue), DamageProps.Powered)));
+    rt107.Player.Resources["star"] = 3;
+    var starEventCount = 0;
+    var blackHoleCard = new MockCardInstance(new SsaCard(
+        new CardShell("t_bh", "黑洞", "Black Hole", 1, CardType.Power, TargetMode.Other, CardRarity.Uncommon, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(new OnEventOp("star_spent", EventLifetime.Combat, SsaRegion.FromOps(
+            new ModifyPowerOp(new TargetExpr.PlayerSelf(), "strength", new IntExpr.Const(1)))))));
+    interp107.PlayCard(rt107, blackHoleCard);
+    var bossHpBefore = rt107.Enemies[0].Hp;
+    interp107.PlayCard(rt107, new MockCardInstance(stardustCard));
+    starEventCount = rt107.Player.Actor.Powers.GetValueOrDefault("strength");
+    // Spending 3 stars in Prelude fires star_spent (+1 Strength) before Body executes: (5 + 1) * 3 = 18 damage.
+    Assert(rt107.Player.GetResource("star") == 0 && rt107.Enemies[0].Hp == bossHpBefore - 18 && starEventCount == 1,
+        $"Star-X card must spend all 3 Stars, deal 18 dmg (with +1 Str from star_spent), and trigger star_spent: star={rt107.Player.GetResource("star")}, hp={rt107.Enemies[0].Hp}, str={starEventCount}");
+
+    var xWhirlwindCheck = new SsaCard(
+        new CardShell("t_ww_eval", "旋风测试", "Whirlwind Eval", -1, CardType.Attack, TargetMode.Other, CardRarity.Uncommon, [], [], HasEnergyCostX: true),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(new DealDamageOp(new TargetExpr.AllEnemies(new SsaValue("%all_enemies", SsaType.EnemyGroup)), new IntExpr.Const(5), new IntExpr.Var(SsaPrelude.EnergyXValue), DamageProps.Powered)));
+    var wwEval = costModel.Evaluate(xWhirlwindCheck);
+    Assert(Math.Abs(wwEval.EffectValue - 3100.0) < 1e-6 && Math.Abs(costModel.Evaluate(stardustCard).EffectValue - 2000.0) < 1e-6,
+        $"Expected X=4 must price Whirlwind(5 AoE * X)=3100 and Stardust(5 * X)=2000, got ww={wwEval.EffectValue}, sd={costModel.Evaluate(stardustCard).EffectValue}");
 }
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");

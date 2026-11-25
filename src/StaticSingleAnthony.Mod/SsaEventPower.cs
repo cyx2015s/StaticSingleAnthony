@@ -420,6 +420,18 @@ public sealed class SsaEventPower : PowerModel
         await TryFireAsync("card_exhausted", choiceContext, eventCard: card);
     }
 
+    public override async Task AfterCardDiscarded(PlayerChoiceContext choiceContext, CardModel card)
+    {
+        if (card.Owner != Owner.Player) return;
+        await TryFireAsync("card_discarded", choiceContext, eventCard: card);
+    }
+
+    public override async Task AfterCardGeneratedForCombat(CardModel card, Player? creator)
+    {
+        if ((creator ?? card.Owner) != Owner.Player) return;
+        await TryFireAsync("card_generated", new ThrowingPlayerChoiceContext(), eventCard: card);
+    }
+
     public override async Task AfterBlockGained(Creature creature, decimal amount, ValueProp props, CardModel? cardSource)
     {
         if (creature != Owner || amount <= 0m) return;
@@ -443,6 +455,18 @@ public sealed class SsaEventPower : PowerModel
     {
         if (power is VulnerablePower && applier == Owner && amount > 0m)
             await TryFireAsync("vulnerable_applied", choiceContext, eventActor: power.Owner);
+    }
+
+    public override async Task AfterStarsGained(int amount, Player gainer)
+    {
+        if (amount > 0 && gainer == Owner.Player)
+            await TryFireAsync("star_gained", new ThrowingPlayerChoiceContext(), eventActor: Owner);
+    }
+
+    public override async Task AfterStarsSpent(int amount, Player spender)
+    {
+        if (amount > 0 && spender == Owner.Player)
+            await TryFireAsync("star_spent", new ThrowingPlayerChoiceContext(), eventActor: Owner);
     }
 
     private async Task TryFireAsync(

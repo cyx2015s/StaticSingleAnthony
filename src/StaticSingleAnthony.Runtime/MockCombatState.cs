@@ -217,6 +217,7 @@ public sealed class MockCombatState
     public int AttacksPlayedThisTurn { get; internal set; }
     public int SkillsPlayedThisTurn { get; internal set; }
     public int EnergySpentThisTurn { get; internal set; }
+    public int StarsGainedThisTurn { get; internal set; }
     public int CardsDiscardedThisTurn { get; internal set; }
     public int HpLossEventsThisTurn { get; internal set; }
     public int HpLossEventsCombat { get; internal set; }
@@ -237,12 +238,17 @@ public sealed class MockCombatState
         "attacks_played_this_turn" => AttacksPlayedThisTurn,
         "skills_played_this_turn" => SkillsPlayedThisTurn,
         "energy_spent_this_turn" => EnergySpentThisTurn,
+        "stars_gained_this_turn" => StarsGainedThisTurn,
         "cards_discarded_this_turn" => CardsDiscardedThisTurn,
         "hp_loss_events_this_turn" => HpLossEventsThisTurn,
         "hp_loss_events_combat" => HpLossEventsCombat,
         "melody_wah_played_this_turn" => MelodyWahPlayedThisTurn,
         "melody_cho_played_this_turn" => MelodyChoPlayedThisTurn,
         "melody_ki_played_this_turn" => MelodyKiPlayedThisTurn,
+        "melodies_played_this_turn" =>
+            (MelodyWahPlayedThisTurn > 0 ? 1 : 0)
+            + (MelodyChoPlayedThisTurn > 0 ? 1 : 0)
+            + (MelodyKiPlayedThisTurn > 0 ? 1 : 0),
         "cards_with_strike_tag_or_name" => AllDeckZones().Count(IsStrikeCard),
         _ => 0
     };
@@ -277,6 +283,7 @@ public sealed class MockCombatState
         PredicateEvaluators["status"] = c =>
             c.CurrentCardDefinition.Shell.Id is "tok_wound" or "tok_burn" or "tok_dazed" or "tok_void" or "tok_slimed" or "tok_debris" or "tok_sadness"
             || c.CurrentCardDefinition.Shell.Id.StartsWith("tok_curse_", StringComparison.Ordinal);
+        PredicateEvaluators["ethereal"] = c => c.CurrentCardDefinition.Shell.Keywords.Contains(CardKeyword.Ethereal);
 
         EventDetectors["card_played"] = _ => true;
     }

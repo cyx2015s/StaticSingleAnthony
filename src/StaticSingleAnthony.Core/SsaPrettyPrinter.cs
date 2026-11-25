@@ -129,6 +129,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         "block" => new("当前格挡", "your current Block"),
                         "base_damage" => new("那张牌的基础伤害", "that card's base damage"),
                         "hand_space" => new("手牌空余数量", "your Hand space"),
+                        "orb_count" => new("充能球数量", "your Orb count"),
+                        "unique_orb_count" => new("不同种类充能球数量", "unique Orbs you have"),
                         _ => new(q.StatId, q.StatId)
                     };
                     break;
@@ -194,6 +196,13 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         && c.Op == CompareOp.GreaterThan && c.Right is IntExpr.Const { Value: 0 })
                     {
                         exprs[c.Result.Name] = new("致命", "Fatal");
+                        break;
+                    }
+                    if (c.Left is IntExpr.Var limp
+                        && FindOpByResult(region, limp.Value.Name) is QueryPowerOp { PowerId: "impaled" }
+                        && c.Op == CompareOp.GreaterThan && c.Right is IntExpr.Const { Value: 0 })
+                    {
+                        exprs[c.Result.Name] = new("目标处于穿刺状态", "the enemy is Impaled");
                         break;
                     }
                     var l = FmtInt(c.Left, exprs, chinese);
@@ -567,6 +576,11 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         sentences.Add(chinese
                             ? $"获得{amt}个充能球栏位。"
                             : $"Gain {amt} Orb {(amt == "1" ? "Slot" : "Slots")}.");
+                        break;
+                    }
+                    if (gr.ResourceId == "forge")
+                    {
+                        sentences.Add(chinese ? $"铸造{amt}。" : $"Forge {amt}.");
                         break;
                     }
                     sentences.Add(chinese

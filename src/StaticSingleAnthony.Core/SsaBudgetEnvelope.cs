@@ -35,18 +35,20 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
     public static double EffectiveCost(SsaCard card)
     {
         var energy = SsaPrelude.HasEnergyCostX(card.Prelude)
-            ? 2.0
+            ? 2.5
             : SsaPrelude.TryMatchFixedEnergyCost(card.Prelude, out var preludeCost)
                 ? preludeCost
-                : (card.Shell.HasEnergyCostX ? 2.0 : Math.Max(0, card.Shell.Cost));
-        var stars = card.Shell.HasStarCostX ? 2.0 : Math.Max(0, card.Shell.StarCost) * 0.5;
+                : (card.Shell.HasEnergyCostX ? 2.5 : Math.Max(0, card.Shell.Cost));
+        var stars = (SsaPrelude.HasStarCostX(card.Prelude) || card.Shell.HasStarCostX)
+            ? 1.5
+            : Math.Max(0, card.Shell.StarCost) * 0.5;
         return energy + stars;
     }
 
     public static double EffectiveCost(CardShell shell)
     {
-        var energy = shell.HasEnergyCostX ? 2.0 : Math.Max(0, shell.Cost);
-        var stars = shell.HasStarCostX ? 2.0 : Math.Max(0, shell.StarCost) * 0.5;
+        var energy = shell.HasEnergyCostX ? 2.5 : Math.Max(0, shell.Cost);
+        var stars = shell.HasStarCostX ? 1.5 : Math.Max(0, shell.StarCost) * 0.5;
         return energy + stars;
     }
 
@@ -59,7 +61,9 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
         var printedEnergy = SsaPrelude.TryMatchFixedEnergyCost(card.Prelude, out var preludeCost)
             ? preludeCost
             : Math.Max(0, card.Shell.Cost);
-        var stars = card.Shell.HasStarCostX ? 2.0 : Math.Max(0, card.Shell.StarCost) * 0.5;
+        var stars = (SsaPrelude.HasStarCostX(card.Prelude) || card.Shell.HasStarCostX)
+            ? 1.5
+            : Math.Max(0, card.Shell.StarCost) * 0.5;
         if (printedEnergy == 1) return stars;
         if (printedEnergy == 3) return 1.0 + stars;
         if (printedEnergy != 2) return baseCost;
@@ -151,7 +155,7 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
                     {
                         Value = ScaleConst(r.Value,
                             gr.ResourceId is "gold" ? 5 : 1,
-                            gr.ResourceId is "gold" ? 40 : gr.ResourceId is "forge" or "osty_summon" ? 16 : 4)
+                            gr.ResourceId is "gold" ? 40 : gr.ResourceId is "forge" or "osty_summon" ? 16 : gr.ResourceId == "star" ? 6 : 4)
                     }
                 },
             AddIntOp { Left: IntExpr.Const { Upgradable: true, Value: > 0 } lc } ai =>
