@@ -78,12 +78,12 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
         if (effectUpgrades.Count == 0)
             return metaUpgrades;
 
-        var hash = Math.Abs(StringComparer.Ordinal.GetHashCode(baseCard.Shell.Id));
+        var hash = DeterministicIdHash(baseCard.Shell.Id);
         var reduceCostCandidate = metaUpgrades.FirstOrDefault(c => c.RewriteKind == "ReduceCost");
         var preferCostReduction = reduceCostCandidate is not null && currentCost switch
         {
-            >= 2 => (hash % 4) == 0,   // ~25% on high-cost cards
-            1 => (hash % 10) == 0,     // ~10% on 1-cost cards
+            >= 2 => (hash % 6) == 0,   // ~17% on high-cost cards (deterministic across processes)
+            1 => (hash % 12) == 0,     // ~8% on 1-cost cards
             _ => false
         };
 
@@ -99,6 +99,20 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
         }
 
         return [.. effectUpgrades, .. metaUpgrades];
+    }
+
+    private static uint DeterministicIdHash(string id)
+    {
+        unchecked
+        {
+            uint hash = 2166136261u;
+            foreach (var ch in id)
+            {
+                hash ^= ch;
+                hash *= 16777619u;
+            }
+            return hash;
+        }
     }
 
     private void CollectRegionRewrites(
@@ -203,6 +217,15 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     EmitOpRewrite("BoostResource", $"{res.ResourceId} {ra.Value} -> {ra.Value + 1}",
                         res with { Amount = ra with { Value = ra.Value + 1 } });
                     break;
+
+                case ModifyCardOp mc when mc.Kind is CardModKind.DamageDelta or CardModKind.BlockDelta
+                    && mc.Amount is IntExpr.Const { Upgradable: true, Value: > 0 } ma:
+                {
+                    var delta = Math.Max(1, (int)Math.Ceiling(ma.Value * 0.4));
+                    EmitOpRewrite($"Boost{mc.Kind}", $"{mc.Kind} +{ma.Value} -> +{ma.Value + delta}",
+                        mc with { Amount = ma with { Value = ma.Value + delta } });
+                    break;
+                }
 
                 case SpendResourceOp sp when sp.Amount is IntExpr.Const { Upgradable: true, Value: > 1 } sa:
                     EmitOpRewrite("ReduceSpendCost", $"Spend {sp.ResourceId} {sa.Value} -> {sa.Value - 1}",

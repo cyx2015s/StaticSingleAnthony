@@ -529,7 +529,10 @@ public sealed record CharacterPoolProfile(
 
     public IReadOnlyList<ShellSpec> BuildDetailedShellPlan(int seed)
     {
-        var rng = new Random(seed ^ StringComparer.Ordinal.GetHashCode(CharacterId));
+        var charHash = 2166136261u;
+        foreach (var ch in CharacterId)
+            charHash = (charHash ^ ch) * 16777619u;
+        var rng = new Random(seed ^ unchecked((int)charHash));
         var plan = new List<ShellSpec>(TotalCards);
         var isRegent = string.Equals(CharacterId, "regent", StringComparison.OrdinalIgnoreCase);
 
@@ -548,70 +551,18 @@ public sealed record CharacterPoolProfile(
             }
         }
 
-        // Assign exact vanilla X-cost card counts & types per character (2 per playable character; 1 Attack for Colorless).
-        var idLower = CharacterId.ToLowerInvariant();
-        if (isRegent)
-        {
-            // Regent: 1 Rare Energy-X Attack (Heavenly Drill) + 1 Uncommon Star-X Attack (Stardust); 0 X-cost Skills.
-            var energyPool = plan.Select((spec, idx) => (spec, idx))
-                .Where(t => t.spec.Rarity == CardRarity.Rare && t.spec.Type == CardType.Attack && t.spec.StarCost <= 0)
-                .ToList();
-            if (energyPool.Count == 0)
-                energyPool = plan.Select((spec, idx) => (spec, idx)).Where(t => t.spec.Rarity >= CardRarity.Uncommon && t.spec.Type == CardType.Attack).ToList();
-            if (energyPool.Count > 0)
-            {
-                var chosenE = energyPool[rng.Next(energyPool.Count)];
-                plan[chosenE.idx] = chosenE.spec with { Cost = 0, StarCost = -1, HasEnergyCostX = true };
-            }
-
-            var starPool = plan.Select((spec, idx) => (spec, idx))
-                .Where(t => !t.spec.HasEnergyCostX && t.spec.Rarity == CardRarity.Uncommon && t.spec.Type == CardType.Attack)
-                .ToList();
-            if (starPool.Count == 0)
-                starPool = plan.Select((spec, idx) => (spec, idx)).Where(t => !t.spec.HasEnergyCostX && t.spec.Rarity >= CardRarity.Uncommon && t.spec.Type == CardType.Attack).ToList();
-            if (starPool.Count > 0)
-            {
-                var chosenS = starPool[rng.Next(starPool.Count)];
-                plan[chosenS.idx] = chosenS.spec with { Cost = 0, StarCost = -1, HasStarCostX = true };
-            }
-        }
-        else
-        {
-            (CardRarity Rarity, CardType Type)[] xSpecs = idLower switch
-            {
-                "ironclad" => [(CardRarity.Uncommon, CardType.Attack), (CardRarity.Rare, CardType.Skill)],
-                "silent" => [(CardRarity.Uncommon, CardType.Attack), (CardRarity.Rare, CardType.Skill)],
-                "defect" => [(CardRarity.Uncommon, CardType.Skill), (CardRarity.Rare, CardType.Skill)],
-                "necrobinder" => [(CardRarity.Uncommon, CardType.Skill), (CardRarity.Rare, CardType.Attack)],
-                "fool" => [(CardRarity.Rare, CardType.Attack), (CardRarity.Uncommon, CardType.Skill)],
-                "colorless" => [(CardRarity.Uncommon, CardType.Attack)],
-                _ => [(CardRarity.Uncommon, CardType.Attack), (CardRarity.Rare, CardType.Skill)]
-            };
-
-            foreach (var (targetRarity, targetType) in xSpecs)
-            {
-                var pool = plan.Select((spec, idx) => (spec, idx))
-                    .Where(t => !t.spec.HasEnergyCostX && t.spec.Rarity == targetRarity && t.spec.Type == targetType)
-                    .ToList();
-                if (pool.Count == 0)
-                {
-                    pool = plan.Select((spec, idx) => (spec, idx))
-                        .Where(t => !t.spec.HasEnergyCostX && t.spec.Rarity is CardRarity.Uncommon or CardRarity.Rare && t.spec.Type == targetType)
-                        .ToList();
-                }
-                if (pool.Count > 0)
-                {
-                    var chosen = pool[rng.Next(pool.Count)];
-                    plan[chosen.idx] = chosen.spec with { Cost = 0, HasEnergyCostX = true };
-                }
-            }
-        }
-
         return plan;
     }
 
     private static ShellSpec BuildSpec(CardRarity rarity, CardType type, int index, Random rng, bool isRegent)
     {
+        if (type != CardType.Power && rarity is CardRarity.Uncommon or CardRarity.Rare && rng.Next(100) < 3)
+        {
+            if (isRegent && rng.Next(2) == 0)
+                return new ShellSpec(rarity, type, Cost: 0, StarCost: -1, HasStarCostX: true);
+            return new ShellSpec(rarity, type, Cost: 0, StarCost: -1, HasEnergyCostX: true);
+        }
+
         var cost = SampleCost(rarity, type, index, rng);
         if (!isRegent || (rarity == CardRarity.Common && index < 2))
             return new ShellSpec(rarity, type, cost);

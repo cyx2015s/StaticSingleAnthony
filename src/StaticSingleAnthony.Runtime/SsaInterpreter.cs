@@ -70,14 +70,26 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         return CheckPreludeGuards(state, def, def.Prelude, frame);
     }
 
-    private static bool TryGetOverrideCost(MockCombatState state, MockCardInstance card, out int newCost)
+    private Func<MockCardInstance, bool> ResolvePredicate(
+        MockCombatState state,
+        string predicateId,
+        bool defaultIfUnknown)
+    {
+        if (state.PredicateEvaluators.TryGetValue(predicateId, out var fn))
+            return fn;
+        if (registry.Predicates.TryGetValue(predicateId, out var desc) && desc.CardMatcher is not null)
+            return c => desc.CardMatcher(c.CurrentCardDefinition);
+        return _ => defaultIfUnknown;
+    }
+
+    private bool TryGetOverrideCost(MockCombatState state, MockCardInstance card, out int newCost)
     {
         newCost = card.CurrentCardDefinition.Shell.Cost;
         var matched = false;
         foreach (var rule in state.CardCostRules)
         {
             if (rule.RemainingCount is <= 0) continue;
-            var pred = state.PredicateEvaluators.GetValueOrDefault(rule.PredicateId, _ => false);
+            var pred = ResolvePredicate(state, rule.PredicateId, defaultIfUnknown: false);
             if (!pred(card)) continue;
             if (!matched || rule.NewCost < newCost)
                 newCost = rule.NewCost;
@@ -86,7 +98,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         return matched;
     }
 
-    private static bool IsEnergyCostZeroByRule(MockCombatState state, MockCardInstance card) =>
+    private bool IsEnergyCostZeroByRule(MockCombatState state, MockCardInstance card) =>
         TryGetOverrideCost(state, card, out var overridden) && overridden == 0;
 
     private bool CheckPreludeGuards(MockCombatState state, SsaCard def, SsaRegion region, SsaRuntimeFrame frame)
@@ -122,13 +134,13 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 }
                 case FilterZoneOp fz:
                 {
-                    var pred = state.PredicateEvaluators.GetValueOrDefault(fz.PredicateId, _ => true);
+                    var pred = ResolvePredicate(state, fz.PredicateId, defaultIfUnknown: true);
                     frame.Values[fz.Result.Name] = state.Player.GetZone(fz.Zone).Where(pred).ToList();
                     break;
                 }
                 case CheckCardOp chk:
                 {
-                    var pred = state.PredicateEvaluators.GetValueOrDefault(chk.PredicateId, _ => true);
+                    var pred = ResolvePredicate(state, chk.PredicateId, defaultIfUnknown: true);
                     var cardInst = frame.Values.GetValueOrDefault(chk.Card.Name) as MockCardInstance;
                     frame.Values[chk.Result.Name] = cardInst is not null && pred(cardInst);
                     break;
@@ -448,10 +460,17 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             switch (op)
             {
                 case QueryStatOp q:
-                    frame.Values[q.Result.Name] = q.Target is TargetExpr.BoundCard cardTarget
-                        && frame.Values.GetValueOrDefault(cardTarget.CardVar.Name) is MockCardInstance inst
-                        && q.StatId == "base_damage"
-                        ? ExtractBaseDamage(inst.CurrentCardDefinition.Body)
+                {
+                    var cardInst = q.Target is TargetExpr.BoundCard cardTarget
+                        ? frame.Values.GetValueOrDefault(cardTarget.CardVar.Name) as MockCardInstance
+                        : null;
+                    if (state.StatQueries.TryGetValue(q.StatId, out var customStat))
+                    {
+                        frame.Values[q.Result.Name] = customStat(state, q.Target, cardInst);
+                        break;
+                    }
+                    frame.Values[q.Result.Name] = cardInst is not null && q.StatId == "base_damage"
+                        ? ExtractBaseDamage(cardInst.CurrentCardDefinition.Body)
                         : q.StatId switch
                         {
                             "block" => state.Player.Actor.Block,
@@ -461,6 +480,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                             _ => 0
                         };
                     break;
+                }
 
                 case QueryResourceOp q:
                     frame.Values[q.Result.Name] = state.Player.GetResource(q.ResourceId);
@@ -580,14 +600,14 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
 
                 case FilterZoneOp f:
                 {
-                    var pred = state.PredicateEvaluators.GetValueOrDefault(f.PredicateId, _ => true);
+                    var pred = ResolvePredicate(state, f.PredicateId, defaultIfUnknown: true);
                     frame.Values[f.Result.Name] = state.Player.GetZone(f.Zone).Where(pred).ToList();
                     break;
                 }
 
                 case CheckCardOp chk:
                 {
-                    var pred = state.PredicateEvaluators.GetValueOrDefault(chk.PredicateId, _ => true);
+                    var pred = ResolvePredicate(state, chk.PredicateId, defaultIfUnknown: true);
                     var cardInst = frame.Values.GetValueOrDefault(chk.Card.Name) as MockCardInstance;
                     frame.Values[chk.Result.Name] = cardInst is not null && pred(cardInst);
                     break;
@@ -595,7 +615,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
 
                 case SelectCardsOp s:
                 {
-                    var pred = state.PredicateEvaluators.GetValueOrDefault(s.PredicateId, _ => true);
+                    var pred = ResolvePredicate(state, s.PredicateId, defaultIfUnknown: true);
                     var pool = state.Player.GetZone(s.Zone).Where(pred).ToList();
                     if (s.Mode == SelectionMode.All)
                     {
@@ -613,7 +633,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
 
                 case SampleZoneOp sz:
                 {
-                    var pred = state.PredicateEvaluators.GetValueOrDefault(sz.PredicateId, _ => true);
+                    var pred = ResolvePredicate(state, sz.PredicateId, defaultIfUnknown: true);
                     var pool = state.Player.GetZone(sz.Zone).Where(pred).ToList();
                     var cnt = Math.Min(pool.Count, Math.Max(0, EvalInt(sz.Count, frame)));
                     var picked = new List<MockCardInstance>(cnt);
@@ -641,6 +661,11 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 case SamplePoolOp sp:
                 {
                     var cnt = EvalInt(sp.Count, frame);
+                    if (state.PoolSamplers.TryGetValue(sp.PoolId, out var customSampler))
+                    {
+                        frame.Values[sp.Result.Name] = customSampler(state, sp.PredicateId, cnt).ToList();
+                        break;
+                    }
                     var created = new List<MockCardInstance>(cnt);
                     var isColorless = sp.PoolId == "colorless_pool";
                     for (var k = 0; k < cnt; k++)
@@ -669,8 +694,14 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     var created = new List<MockCardInstance>(cnt);
                     for (var k = 0; k < cnt; k++)
                     {
+                        var customKw = td?.Category switch
+                        {
+                            DerivedCardCategory.Status => (IReadOnlyList<string>)["status"],
+                            DerivedCardCategory.Curse => ["curse", "status"],
+                            _ => []
+                        };
                         var dummy = new SsaCard(new CardShell($"tok_{tk.TokenId}", td?.ChineseName ?? tk.TokenId, td?.EnglishSingular ?? tk.TokenId, 0,
-                                td?.IsAttack == true ? CardType.Attack : CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+                                td?.IsAttack == true ? CardType.Attack : CardType.Skill, TargetMode.Other, CardRarity.Common, [], customKw),
                             SsaCard.DefaultEnvironment(TargetMode.Other), SsaRegion.FromOps());
                         created.Add(new MockCardInstance(dummy, ZoneId.Play) { Upgraded = tk.Upgraded });
                     }
@@ -717,7 +748,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                         foreach (var r in state.TurnCardMultiplierRules)
                         {
                             if (r.Stat != CombatStatKind.Block) continue;
-                            var pred = state.PredicateEvaluators.GetValueOrDefault(r.PredicateId, _ => false);
+                            var pred = ResolvePredicate(state, r.PredicateId, defaultIfUnknown: false);
                             if (!pred(sourceCardInst)) continue;
                             var priorCount = state.PlayedCardsThisTurn.Count(pred);
                             if (priorCount < r.MaxCardsPerTurn)
@@ -745,7 +776,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
 
                 case DrawUntilOp du:
                 {
-                    var pred = state.PredicateEvaluators.GetValueOrDefault(du.PredicateId, _ => true);
+                    var pred = ResolvePredicate(state, du.PredicateId, defaultIfUnknown: true);
                     var drawn = new List<MockCardInstance>();
                     for (var k = 0; k < du.MaxSafetyLimit; k++)
                     {
@@ -1409,7 +1440,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         return Math.Max(0, (int)Math.Floor(d));
     }
 
-    private static int ComputeDamage(
+    private int ComputeDamage(
         MockCombatState state,
         MockActor source,
         MockActor target,
@@ -1426,7 +1457,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             foreach (var r in state.TurnCardMultiplierRules)
             {
                 if (r.Stat != CombatStatKind.Damage) continue;
-                var pred = state.PredicateEvaluators.GetValueOrDefault(r.PredicateId, _ => false);
+                var pred = ResolvePredicate(state, r.PredicateId, defaultIfUnknown: false);
                 if (!pred(sourceCard)) continue;
                 if (state.PlayedCardsThisTurn.Count(pred) < r.MaxCardsPerTurn)
                     cardMult += r.PercentDelta / 100.0;

@@ -236,15 +236,9 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     env.HandSpaceVars.Add(q.Result.Name);
                     return 0.0;
                 }
-                env.IntExpectation[q.Result.Name] = q.StatId switch
-                {
-                    "block" => ExpectedPlayerBlock,
-                    "missing_hp" => 15.0,
-                    "base_damage" => 8.0,
-                    "orb_count" => 2.2,
-                    "unique_orb_count" => 1.6,
-                    _ => 8.0
-                };
+                env.IntExpectation[q.Result.Name] = registry.Stats.TryGetValue(q.StatId, out var statDesc)
+                    ? statDesc.ExpectedValue
+                    : 8.0;
                 return 0.0;
 
             case QueryResourceOp q:
@@ -254,12 +248,9 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 return 0.0;
 
             case QueryPowerOp qp:
-                env.IntExpectation[qp.Result.Name] = qp.PowerId switch
-                {
-                    "strength" => 2.5,
-                    "vulnerable" => 2.0,
-                    _ => 2.0
-                };
+                env.IntExpectation[qp.Result.Name] = registry.Powers.TryGetValue(qp.PowerId, out var qpd)
+                    ? qpd.ExpectedQueryAmount
+                    : 2.0;
                 return 0.0;
 
             case QueryCounterOp qc:

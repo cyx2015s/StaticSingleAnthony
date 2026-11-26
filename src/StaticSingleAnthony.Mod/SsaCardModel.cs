@@ -2,6 +2,7 @@ using System.Reflection;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.HoverTips;
@@ -10,6 +11,7 @@ using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Cards;
 using MegaCrit.Sts2.Core.Models.Orbs;
 using MegaCrit.Sts2.Core.Models.Powers;
+using MegaCrit.Sts2.Core.ValueProps;
 using StaticSingleAnthony.Core;
 using StaticSingleAnthony.IR;
 using SsaCardKeyword = StaticSingleAnthony.IR.CardKeyword;
@@ -33,6 +35,8 @@ public abstract class SsaCardModel : CardModel
 
     private SsaCard? _upgradedSsaCard;
     private SsaCard? _combatModifiedCard;
+    private SsaCard? _turnModifiedCard;
+    internal Dictionary<string, object?>? LastSeriesPrePlayCommit { get; set; }
 
     protected abstract int Slot { get; }
     public abstract string CharacterId { get; }
@@ -44,15 +48,26 @@ public abstract class SsaCardModel : CardModel
 
     public SsaCard BaseSsaCard => SsaRunManager.GetSlot(CharacterId, Slot);
 
-    public SsaCard CurrentSsaCard => _combatModifiedCard ?? _upgradedSsaCard ?? BaseSsaCard;
+    public SsaCard CurrentSsaCard => _turnModifiedCard ?? _combatModifiedCard ?? _upgradedSsaCard ?? BaseSsaCard;
 
-    public void ApplyCombatModification(SsaCard modified)
+    public void ApplyCombatModification(SsaCard modified, CardModLifetime lifetime = CardModLifetime.Combat)
     {
-        _combatModifiedCard = modified;
-        var prevCost = EnergyCost.Canonical;
+        if (lifetime == CardModLifetime.ThisTurn)
+            _turnModifiedCard = modified;
+        else
+        {
+            _combatModifiedCard = modified;
+            if (_turnModifiedCard is not null && SsaPrelude.TryMatchFixedEnergyCost(modified.Prelude, out var combatCost))
+                _ = SsaPrelude.TryRewriteFixedEnergyCost(_turnModifiedCard, _ => combatCost, out _turnModifiedCard);
+        }
         var nextCost = SsaPrelude.GetDisplayEnergyCost(modified);
-        if (!HasEnergyCostX && nextCost >= 0 && nextCost != prevCost)
-            EnergyCost.SetThisCombat(nextCost);
+        if (!HasEnergyCostX && nextCost >= 0 && nextCost != EnergyCost.GetWithModifiers(CostModifiers.All))
+        {
+            if (lifetime == CardModLifetime.ThisTurn)
+                EnergyCost.SetThisTurn(nextCost);
+            else
+                EnergyCost.SetThisCombat(nextCost);
+        }
     }
 
     internal void ResetCachedShellProperties()
@@ -88,7 +103,8 @@ public abstract class SsaCardModel : CardModel
         _ => StsCardRarity.Common
     };
 
-    public override TargetType TargetType => CurrentSsaCard.Shell.Target == TargetMode.SingleEnemy
+    public override TargetType TargetType => (CurrentSsaCard.Shell.Target == TargetMode.SingleEnemy
+        || SsaSts2Executor.UsesSelectedEnemy(CurrentSsaCard.Body))
         ? TargetType.AnyEnemy
         : CurrentSsaCard.Shell.Type == SsaCardType.Attack
             ? TargetType.AllEnemies
@@ -103,6 +119,8 @@ public abstract class SsaCardModel : CardModel
                 if (TryMapKeyword(kw, out var mapped))
                     yield return mapped;
             }
+            foreach (var kw in SsaSts2Executor.EnumerateCustomKeywordFlags(CurrentSsaCard.Shell.CustomKeywords))
+                yield return kw;
         }
     }
 
@@ -120,6 +138,11 @@ public abstract class SsaCardModel : CardModel
             }
             foreach (var kw in sh.CustomKeywords)
             {
+                if (SsaSts2Executor.TryGetCustomKeywordTag(kw, out var mappedTag))
+                {
+                    tags.Add(mappedTag);
+                    continue;
+                }
                 switch (kw.ToLowerInvariant())
                 {
                     case "shiv": tags.Add(CardTag.Shiv); break;
@@ -152,8 +175,18 @@ public abstract class SsaCardModel : CardModel
 
     public override bool GainsBlock => SsaSts2Executor.ContainsOp<GainBlockOp>(CurrentSsaCard.Body);
 
+    public override bool HasTurnEndInHandEffect =>
+        CurrentSsaCard.Passives.Operations.OfType<OnEventOp>()
+            .Any(op => op.EventId == "turn_end" && op.RequiredSelfZone == ZoneId.Hand);
+
     protected override bool IsPlayable =>
         base.IsPlayable && SsaSts2Executor.EvaluatePreludeCanPlay(Owner, this, CurrentSsaCard);
+
+    protected override bool ShouldGlowGoldInternal =>
+        Owner is { } owner
+        && (CombatState ?? owner.Creature?.CombatState) is { } combatState
+        && Pile?.Type == PileType.Hand
+        && SsaSts2Executor.ShouldCardGlowGold(owner, combatState, this, CurrentSsaCard);
 
     protected override IEnumerable<IHoverTip> ExtraHoverTips
     {
@@ -161,10 +194,18 @@ public abstract class SsaCardModel : CardModel
         {
             var tips = new List<IHoverTip>();
             if (GainsBlock) tips.Add(HoverTipFactory.Static(StaticHoverTip.Block));
+            foreach (var kw in CurrentSsaCard.Shell.CustomKeywords)
+            {
+                if (SsaSts2Executor.TryGetCustomKeywordHoverTip(kw, out var kwTip))
+                    tips.Add(kwTip);
+            }
             foreach (var op in SsaSts2Executor.EnumerateAllOps(CurrentSsaCard.Body).Concat(SsaSts2Executor.EnumerateAllOps(CurrentSsaCard.Passives)))
             {
                 switch (op)
                 {
+                    case ModifyPowerOp mp when SsaSts2Executor.TryGetPowerHoverTip(mp.PowerId, null, out var powerTip):
+                        tips.Add(powerTip);
+                        break;
                     case ModifyPowerOp { PowerId: "vulnerable" }: tips.Add(HoverTipFactory.FromPower<VulnerablePower>()); break;
                     case ModifyPowerOp { PowerId: "weak" }: tips.Add(HoverTipFactory.FromPower<WeakPower>()); break;
                     case ModifyPowerOp { PowerId: "strength" or "strength_this_turn" }: tips.Add(HoverTipFactory.FromPower<StrengthPower>()); break;
@@ -178,44 +219,80 @@ public abstract class SsaCardModel : CardModel
                     case ModifyPowerOp { PowerId: "aim" }: tips.Add(HoverTipFactory.FromPower<AimPower>()); break;
                     case ModifyPowerOp { PowerId: "focus" }: tips.Add(HoverTipFactory.FromPower<FocusPower>()); break;
                     case ModifyPowerOp { PowerId: "doom" }: tips.Add(HoverTipFactory.FromPower<DoomPower>()); break;
+                    case ChannelOrbOp ch when SsaSts2Executor.TryGetOrbHoverTip(ch.OrbId, out var orbTip):
+                        tips.Add(orbTip);
+                        break;
                     case ChannelOrbOp { OrbId: "lightning" }: tips.Add(HoverTipFactory.FromOrb<LightningOrb>()); break;
                     case ChannelOrbOp { OrbId: "frost" }: tips.Add(HoverTipFactory.FromOrb<FrostOrb>()); break;
                     case ChannelOrbOp { OrbId: "dark" }: tips.Add(HoverTipFactory.FromOrb<DarkOrb>()); break;
                     case ChannelOrbOp { OrbId: "plasma" }: tips.Add(HoverTipFactory.FromOrb<PlasmaOrb>()); break;
                     case ChannelOrbOp { OrbId: "glass" }: tips.Add(HoverTipFactory.FromOrb<GlassOrb>()); break;
                     case ExhaustCardsOp: tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Exhaust)); break;
+                    case GainResourceOp gr when SsaSts2Executor.TryGetResourceHoverTip(gr.ResourceId, this, out var grTip):
+                        tips.Add(grTip);
+                        break;
                     case GainResourceOp { ResourceId: "energy" }: tips.Add(HoverTipFactory.ForEnergy(this)); break;
                     case GainResourceOp { ResourceId: "forge" }: tips.AddRange(HoverTipFactory.FromForge()); break;
-                    case InstantiateTokenOp { TokenId: "shiv" } tk: tips.Add(HoverTipFactory.FromCard<Shiv>(tk.Upgraded)); break;
-                    case InstantiateTokenOp { TokenId: "soul" } tk: tips.Add(HoverTipFactory.FromCard<Soul>(tk.Upgraded)); break;
-                    case InstantiateTokenOp { TokenId: "sweeping_gaze" } tk: tips.Add(HoverTipFactory.FromCard<SweepingGaze>(tk.Upgraded)); break;
-                    case InstantiateTokenOp { TokenId: "giant_rock" } tk: tips.Add(HoverTipFactory.FromCard<GiantRock>(tk.Upgraded)); break;
-                    case InstantiateTokenOp { TokenId: "fuel" } tk: tips.Add(HoverTipFactory.FromCard<Fuel>(tk.Upgraded)); break;
-                    case InstantiateTokenOp { TokenId: "luminesce" } tk: tips.Add(HoverTipFactory.FromCard<Luminesce>(tk.Upgraded)); break;
-                    case InstantiateTokenOp { TokenId: "sovereign_blade" } tk: tips.Add(HoverTipFactory.FromCard<SovereignBlade>(tk.Upgraded)); break;
-                    case InstantiateTokenOp { TokenId: "minion_strike" } tk: tips.Add(HoverTipFactory.FromCard<MinionStrike>(tk.Upgraded)); break;
-                    case InstantiateTokenOp { TokenId: "minion_dive_bomb" } tk: tips.Add(HoverTipFactory.FromCard<MinionDiveBomb>(tk.Upgraded)); break;
-                    case InstantiateTokenOp { TokenId: "minion_sacrifice" } tk: tips.Add(HoverTipFactory.FromCard<MinionSacrifice>(tk.Upgraded)); break;
-                    case InstantiateTokenOp { TokenId: "joy" } tk: tips.Add(HoverTipFactory.FromCard<Joy>(tk.Upgraded)); break;
-                    case InstantiateTokenOp { TokenId: "the_shot" } tk: tips.Add(HoverTipFactory.FromCard<TheShot>(tk.Upgraded)); break;
-                    case InstantiateTokenOp { TokenId: "sadness" }: tips.Add(HoverTipFactory.FromCard<Sadness>()); break;
-                    case InstantiateTokenOp { TokenId: "wound" }: tips.Add(HoverTipFactory.FromCard<Wound>()); break;
-                    case InstantiateTokenOp { TokenId: "burn" }: tips.Add(HoverTipFactory.FromCard<Burn>()); break;
-                    case InstantiateTokenOp { TokenId: "dazed" }: tips.Add(HoverTipFactory.FromCard<Dazed>()); break;
-                    case InstantiateTokenOp { TokenId: "void" }: tips.Add(HoverTipFactory.FromCard<MegaCrit.Sts2.Core.Models.Cards.Void>()); break;
-                    case InstantiateTokenOp { TokenId: "slimed" }: tips.Add(HoverTipFactory.FromCard<Slimed>()); break;
-                    case InstantiateTokenOp { TokenId: "debris" }: tips.Add(HoverTipFactory.FromCard<Debris>()); break;
-                    case InstantiateTokenOp { TokenId: "curse_clumsy" }: tips.Add(HoverTipFactory.FromCard<Clumsy>()); break;
-                    case InstantiateTokenOp { TokenId: "curse_decay" }: tips.Add(HoverTipFactory.FromCard<Decay>()); break;
-                    case InstantiateTokenOp { TokenId: "curse_doubt" }: tips.Add(HoverTipFactory.FromCard<Doubt>()); break;
-                    case InstantiateTokenOp { TokenId: "curse_injury" }: tips.Add(HoverTipFactory.FromCard<Injury>()); break;
-                    case InstantiateTokenOp { TokenId: "curse_regret" }: tips.Add(HoverTipFactory.FromCard<Regret>()); break;
-                    case InstantiateTokenOp { TokenId: "curse_shame" }: tips.Add(HoverTipFactory.FromCard<Shame>()); break;
-                    case InstantiateTokenOp { TokenId: "curse_writhe" }: tips.Add(HoverTipFactory.FromCard<Writhe>()); break;
-                    case InstantiateTokenOp { TokenId: "curse_bad_luck" }: tips.Add(HoverTipFactory.FromCard<BadLuck>()); break;
-                    case InstantiateTokenOp { TokenId: "curse_debt" }: tips.Add(HoverTipFactory.FromCard<Debt>()); break;
-                    case InstantiateTokenOp { TokenId: "curse_normality" }: tips.Add(HoverTipFactory.FromCard<Normality>()); break;
+                    case SpendResourceOp sr when SsaSts2Executor.TryGetResourceHoverTip(sr.ResourceId, this, out var srTip):
+                        tips.Add(srTip);
+                        break;
+                    case SpendAllResourceOp sar when SsaSts2Executor.TryGetResourceHoverTip(sar.ResourceId, this, out var sarTip):
+                        tips.Add(sarTip);
+                        break;
+                    case TrySpendResourceOp tsr when SsaSts2Executor.TryGetResourceHoverTip(tsr.ResourceId, this, out var tsrTip):
+                        tips.Add(tsrTip);
+                        break;
+                    case RequireResourceOp rr when SsaSts2Executor.TryGetResourceHoverTip(rr.ResourceId, this, out var rrTip):
+                        tips.Add(rrTip);
+                        break;
+                    case QueryResourceOp qr when SsaSts2Executor.TryGetResourceHoverTip(qr.ResourceId, this, out var qrTip):
+                        tips.Add(qrTip);
+                        break;
+                    case InstantiateTokenOp tk:
+                        if (SsaSts2Executor.TryGetTokenHoverTip(tk.TokenId, tk.Upgraded, out var tokTip))
+                            tips.Add(tokTip);
+                        else
+                        {
+                            switch (tk.TokenId)
+                            {
+                                case "shiv": tips.Add(HoverTipFactory.FromCard<Shiv>(tk.Upgraded)); break;
+                                case "soul": tips.Add(HoverTipFactory.FromCard<Soul>(tk.Upgraded)); break;
+                                case "sweeping_gaze": tips.Add(HoverTipFactory.FromCard<SweepingGaze>(tk.Upgraded)); break;
+                                case "giant_rock": tips.Add(HoverTipFactory.FromCard<GiantRock>(tk.Upgraded)); break;
+                                case "fuel": tips.Add(HoverTipFactory.FromCard<Fuel>(tk.Upgraded)); break;
+                                case "luminesce": tips.Add(HoverTipFactory.FromCard<Luminesce>(tk.Upgraded)); break;
+                                case "sovereign_blade": tips.Add(HoverTipFactory.FromCard<SovereignBlade>(tk.Upgraded)); break;
+                                case "minion_strike": tips.Add(HoverTipFactory.FromCard<MinionStrike>(tk.Upgraded)); break;
+                                case "minion_dive_bomb": tips.Add(HoverTipFactory.FromCard<MinionDiveBomb>(tk.Upgraded)); break;
+                                case "minion_sacrifice": tips.Add(HoverTipFactory.FromCard<MinionSacrifice>(tk.Upgraded)); break;
+                                case "joy": tips.Add(HoverTipFactory.FromCard<Joy>(tk.Upgraded)); break;
+                                case "the_shot": tips.Add(HoverTipFactory.FromCard<TheShot>(tk.Upgraded)); break;
+                                case "sadness": tips.Add(HoverTipFactory.FromCard<Sadness>()); break;
+                                case "wound": tips.Add(HoverTipFactory.FromCard<Wound>()); break;
+                                case "burn": tips.Add(HoverTipFactory.FromCard<Burn>()); break;
+                                case "dazed": tips.Add(HoverTipFactory.FromCard<Dazed>()); break;
+                                case "void": tips.Add(HoverTipFactory.FromCard<MegaCrit.Sts2.Core.Models.Cards.Void>()); break;
+                                case "slimed": tips.Add(HoverTipFactory.FromCard<Slimed>()); break;
+                                case "debris": tips.Add(HoverTipFactory.FromCard<Debris>()); break;
+                                case "curse_clumsy": tips.Add(HoverTipFactory.FromCard<Clumsy>()); break;
+                                case "curse_decay": tips.Add(HoverTipFactory.FromCard<Decay>()); break;
+                                case "curse_doubt": tips.Add(HoverTipFactory.FromCard<Doubt>()); break;
+                                case "curse_injury": tips.Add(HoverTipFactory.FromCard<Injury>()); break;
+                                case "curse_regret": tips.Add(HoverTipFactory.FromCard<Regret>()); break;
+                                case "curse_shame": tips.Add(HoverTipFactory.FromCard<Shame>()); break;
+                                case "curse_writhe": tips.Add(HoverTipFactory.FromCard<Writhe>()); break;
+                                case "curse_bad_luck": tips.Add(HoverTipFactory.FromCard<BadLuck>()); break;
+                                case "curse_debt": tips.Add(HoverTipFactory.FromCard<Debt>()); break;
+                                case "curse_normality": tips.Add(HoverTipFactory.FromCard<Normality>()); break;
+                            }
+                        }
+                        if (!string.IsNullOrEmpty(tk.EnchantId) && SsaSts2Executor.TryGetEnchantHoverTips(tk.EnchantId, 1, out var encTips))
+                            tips.AddRange(encTips);
+                        break;
                     case ModifyCardOp { Kind: CardModKind.AddEthereal }: tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Ethereal)); break;
+                    case CustomOp cu when SsaSts2Executor.TryGetCustomOpHoverTips(cu, out var cuTips):
+                        tips.AddRange(cuTips);
+                        break;
                     case CustomOp { Namespace: "sts2", Opcode: "shoot_arrow" } or CustomOp { Namespace: "sts2", Opcode: "dislodge_arrows" }:
                         if (Owner is not null) tips.Add(HoverTipFactory.ForArrow(Owner, false));
                         tips.Add(HoverTipFactory.FromPower<ImpaledPower>());
@@ -246,6 +323,8 @@ public abstract class SsaCardModel : CardModel
     {
         base.AfterCloned();
         _combatModifiedCard = null;
+        _turnModifiedCard = null;
+        LastSeriesPrePlayCommit = null;
         if (!IsUpgraded) _upgradedSsaCard = null;
     }
 
@@ -280,20 +359,35 @@ public abstract class SsaCardModel : CardModel
 
     public override async Task AfterCardDrawn(PlayerChoiceContext choiceContext, CardModel drawnCard, bool fromHandDraw)
     {
-        if (drawnCard != this || CurrentSsaCard.Passives.Operations.Count == 0) return;
-        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "self_drawn", choiceContext, eventCard: drawnCard);
+        if (CurrentSsaCard.Passives.Operations.Count == 0) return;
+        if (drawnCard == this)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "self_drawn", choiceContext, eventCard: drawnCard);
+        if (drawnCard.Owner == Owner)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "card_drawn", choiceContext, eventCard: drawnCard);
     }
 
     public override async Task AfterCardExhausted(PlayerChoiceContext choiceContext, CardModel card, bool causedByEthereal)
     {
-        if (card != this || CurrentSsaCard.Passives.Operations.Count == 0) return;
-        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "self_exhausted", choiceContext, eventCard: card);
+        if (CurrentSsaCard.Passives.Operations.Count == 0) return;
+        if (card == this)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "self_exhausted", choiceContext, eventCard: card);
+        if (card.Owner == Owner)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "card_exhausted", choiceContext, eventCard: card);
     }
 
     public override async Task AfterCardDiscarded(PlayerChoiceContext choiceContext, CardModel card)
     {
-        if (card != this || CurrentSsaCard.Passives.Operations.Count == 0) return;
-        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "self_discarded", choiceContext, eventCard: card);
+        if (CurrentSsaCard.Passives.Operations.Count == 0) return;
+        if (card == this)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "self_discarded", choiceContext, eventCard: card);
+        if (card.Owner == Owner)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "card_discarded", choiceContext, eventCard: card);
+    }
+
+    public override async Task AfterPlayerTurnStart(PlayerChoiceContext choiceContext, Player player)
+    {
+        if (player != Owner || CurrentSsaCard.Passives.Operations.Count == 0) return;
+        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "turn_start", choiceContext);
     }
 
     public override async Task AfterAutoPostPlayPhaseEntered(PlayerChoiceContext choiceContext, Player player)
@@ -302,10 +396,33 @@ public abstract class SsaCardModel : CardModel
         await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "turn_end", choiceContext);
     }
 
+    public override Task AfterSideTurnEnd(PlayerChoiceContext choiceContext, CombatSide side, IEnumerable<Creature> participants)
+    {
+        if (Owner?.Creature is { } ownerCreature && side == ownerCreature.Side)
+            _turnModifiedCard = null;
+        return Task.CompletedTask;
+    }
+
     public override async Task AfterCardPlayed(PlayerChoiceContext choiceContext, CardPlay cardPlay)
     {
         if (cardPlay.Card.Owner != Owner || CurrentSsaCard.Passives.Operations.Count == 0) return;
         await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "card_played", choiceContext, eventCard: cardPlay.Card);
+    }
+
+    public override async Task AfterBlockGained(Creature creature, decimal amount, ValueProp props, CardModel? cardSource)
+    {
+        if (Owner is null || creature != Owner.Creature || amount <= 0m || CurrentSsaCard.Passives.Operations.Count == 0) return;
+        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "block_gained", new ThrowingPlayerChoiceContext(), eventActor: creature);
+    }
+
+    public override async Task AfterDamageReceived(PlayerChoiceContext choiceContext, Creature target, DamageResult result, ValueProp props, Creature? dealer, CardModel? cardSource)
+    {
+        if (Owner is null || target != Owner.Creature || CurrentSsaCard.Passives.Operations.Count == 0) return;
+        if (dealer is not null && dealer != Owner.Creature && props.HasFlag(ValueProp.Move))
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "attack_received", choiceContext, eventActor: dealer);
+        var side = (CombatState ?? Owner.Creature.CombatState)?.CurrentSide;
+        if (result.UnblockedDamage > 0 && side == Owner.Creature.Side)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "owner_hp_lost_during_turn", choiceContext, eventActor: target);
     }
 
     private static bool TryMapKeyword(SsaCardKeyword kw, out StsCardKeyword sts)

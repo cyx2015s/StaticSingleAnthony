@@ -232,8 +232,12 @@ public sealed class SsaEventPower : PowerModel
         ExtraData = new Dictionary<string, object?>(StringComparer.Ordinal);
     }
 
-    public override bool ShouldClearBlock(Creature creature) =>
-        !(ActiveRuleId == "retain_block_between_turns" && creature == Owner);
+    public override bool ShouldClearBlock(Creature creature)
+    {
+        if (creature == Owner && SsaSts2Executor.TryCheckShouldClearBlock(ActiveRuleId, creature, out var allowClear))
+            return allowClear;
+        return !(ActiveRuleId == "retain_block_between_turns" && creature == Owner);
+    }
 
     public override bool ShouldDraw(Player player, bool fromHandDraw)
     {
@@ -403,16 +407,21 @@ public sealed class SsaEventPower : PowerModel
         await TryFireAsync("card_drawn", choiceContext, eventCard: card);
     }
 
-    private static bool MatchesActorCondition(Creature actor, string? conditionId) => conditionId switch
+    private static bool MatchesActorCondition(Creature actor, string? conditionId)
     {
-        null or "" or "any" => true,
-        "vulnerable" => actor.HasPower<VulnerablePower>(),
-        "weak" => actor.HasPower<WeakPower>(),
-        "poison" => actor.HasPower<PoisonPower>(),
-        "doom" => actor.HasPower<DoomPower>(),
-        "impaled" => actor.HasPower<ImpaledPower>(),
-        _ => false
-    };
+        if (SsaSts2Executor.TryMatchActorCondition(actor, conditionId, out var matched))
+            return matched;
+        return conditionId switch
+        {
+            null or "" or "any" => true,
+            "vulnerable" => actor.HasPower<VulnerablePower>(),
+            "weak" => actor.HasPower<WeakPower>(),
+            "poison" => actor.HasPower<PoisonPower>(),
+            "doom" => actor.HasPower<DoomPower>(),
+            "impaled" => actor.HasPower<ImpaledPower>(),
+            _ => false
+        };
+    }
 
     public override async Task AfterCardExhausted(PlayerChoiceContext choiceContext, CardModel card, bool causedByEthereal)
     {
@@ -469,7 +478,7 @@ public sealed class SsaEventPower : PowerModel
             await TryFireAsync("star_spent", new ThrowingPlayerChoiceContext(), eventActor: Owner);
     }
 
-    private async Task TryFireAsync(
+    internal async Task TryFireAsync(
         string eventId,
         PlayerChoiceContext choiceContext,
         CardModel? eventCard = null,

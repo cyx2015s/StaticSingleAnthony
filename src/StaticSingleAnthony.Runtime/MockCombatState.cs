@@ -82,15 +82,28 @@ public sealed class MockPlayer
         _ => throw new ArgumentOutOfRangeException(nameof(zone))
     };
 
-    public int GetResource(string id) => id switch
+    public Dictionary<string, Func<MockPlayer, int>> ResourceGetters { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, Action<MockPlayer, int>> ResourceAdders { get; } = new(StringComparer.Ordinal);
+
+    public int GetResource(string id)
     {
-        "hp" => Actor.Hp,
-        "max_hp" => Actor.MaxHp,
-        _ => Resources.GetValueOrDefault(id, 0)
-    };
+        if (ResourceGetters.TryGetValue(id, out var getter))
+            return getter(this);
+        return id switch
+        {
+            "hp" => Actor.Hp,
+            "max_hp" => Actor.MaxHp,
+            _ => Resources.GetValueOrDefault(id, 0)
+        };
+    }
 
     public void AddResource(string id, int delta)
     {
+        if (ResourceAdders.TryGetValue(id, out var adder))
+        {
+            adder(this, delta);
+            return;
+        }
         switch (id)
         {
             case "hp":
@@ -205,6 +218,9 @@ public sealed class MockCombatState
     public int? TurnPlayLimitRemaining { get; set; }
     public List<string> EventLog { get; } = [];
     public Dictionary<string, Func<MockCardInstance, bool>> PredicateEvaluators { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, Func<MockCombatState, TargetExpr, MockCardInstance?, int>> StatQueries { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, Func<MockCombatState, int>> CounterQueries { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, Func<MockCombatState, string, int, IReadOnlyList<MockCardInstance>>> PoolSamplers { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, Func<MockCardInstance, bool>> EventDetectors { get; } = new(StringComparer.Ordinal);
     public List<IResourceXModifier> ResourceXModifiers { get; } = [];
     public List<IPostPlayLifecycleHook> PostPlayHooks { get; } = [];
@@ -230,8 +246,12 @@ public sealed class MockCombatState
     public IEnumerable<MockCardInstance> AllDeckZones() =>
         Player.Hand.Concat(Player.Draw).Concat(Player.Discard);
 
-    public int GetCounter(string counterId) => counterId switch
+    public int GetCounter(string counterId)
     {
+        if (CounterQueries.TryGetValue(counterId, out var fn))
+            return fn(this);
+        return counterId switch
+        {
         "cards_exhausted_this_turn" => CardsExhaustedThisTurn,
         "ethereal_cards_played_combat" => EtherealCardsPlayedCombat,
         "cards_played_this_turn" => CardsPlayedThisTurn,
@@ -251,7 +271,8 @@ public sealed class MockCombatState
             + (MelodyKiPlayedThisTurn > 0 ? 1 : 0),
         "cards_with_strike_tag_or_name" => AllDeckZones().Count(IsStrikeCard),
         _ => 0
-    };
+        };
+    }
 
     private static bool IsStrikeCard(MockCardInstance c) =>
         c.CurrentCardDefinition.Shell.Id.Contains("Strike", StringComparison.OrdinalIgnoreCase)
@@ -282,7 +303,12 @@ public sealed class MockCombatState
         PredicateEvaluators["shoot"] = c => HasKeywordTag(c, "shoot") || string.Equals(c.CurrentCardDefinition.Shell.Id, "tok_the_shot", StringComparison.Ordinal);
         PredicateEvaluators["status"] = c =>
             c.CurrentCardDefinition.Shell.Id is "tok_wound" or "tok_burn" or "tok_dazed" or "tok_void" or "tok_slimed" or "tok_debris" or "tok_sadness"
-            || c.CurrentCardDefinition.Shell.Id.StartsWith("tok_curse_", StringComparison.Ordinal);
+            || c.CurrentCardDefinition.Shell.Id.StartsWith("tok_curse_", StringComparison.Ordinal)
+            || HasKeywordTag(c, "status")
+            || HasKeywordTag(c, "curse");
+        PredicateEvaluators["curse"] = c =>
+            c.CurrentCardDefinition.Shell.Id.StartsWith("tok_curse_", StringComparison.Ordinal)
+            || HasKeywordTag(c, "curse");
         PredicateEvaluators["ethereal"] = c => c.CurrentCardDefinition.Shell.Keywords.Contains(CardKeyword.Ethereal);
 
         EventDetectors["card_played"] = _ => true;

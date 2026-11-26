@@ -19,13 +19,30 @@ public sealed record ResourceDescriptor(
     bool IsSpendableCost = false,
     bool AllowRandomGain = true,
     bool AllowRandomThreshold = true,
-    IReadOnlyList<string>? AllowedCharacters = null);
+    IReadOnlyList<string>? AllowedCharacters = null,
+    string? GainChineseTemplate = null,
+    string? GainEnglishTemplate = null,
+    string? SpendChineseTemplate = null,
+    string? SpendEnglishTemplate = null);
 
 public sealed record CounterDescriptor(
     string Id,
     string ChineseName,
     string EnglishName,
     double ExpectedValue,
+    IReadOnlyList<string>? AllowedCharacters = null);
+
+public sealed record StatDescriptor(
+    string Id,
+    string ChineseText,
+    string EnglishText,
+    double ExpectedValue = 8.0,
+    IReadOnlyList<string>? AllowedCharacters = null);
+
+public sealed record PoolDescriptor(
+    string Id,
+    string ChineseAdjective,
+    string EnglishAdjective,
     IReadOnlyList<string>? AllowedCharacters = null);
 
 public sealed record TokenDescriptor(
@@ -58,7 +75,11 @@ public sealed record PowerDescriptor(
     string ChineseUnit = "层",
     IReadOnlyList<string>? AllowedCharacters = null,
     PowerAlgebraKind Algebra = PowerAlgebraKind.AdditiveGroup,
-    IReadOnlyList<string>? ExtraStateKeys = null);
+    IReadOnlyList<string>? ExtraStateKeys = null,
+    double ExpectedQueryAmount = 2.0,
+    string? SelfGainChineseTemplate = null,
+    string? SelfGainEnglishTemplate = null,
+    string? PluralSelfGainEnglishTemplate = null);
 
 public sealed record OrbDescriptor(
     string Id,
@@ -72,7 +93,8 @@ public sealed record CardPredicateDescriptor(
     string ChineseAdjective,
     string EnglishAdjective,
     double ExpectedZoneFraction,
-    IReadOnlyList<string>? AllowedCharacters = null);
+    IReadOnlyList<string>? AllowedCharacters = null,
+    Func<SsaCard, bool>? CardMatcher = null);
 
 public sealed record EventDescriptor(
     string Id,
@@ -385,6 +407,9 @@ public sealed class SsaExtensionRegistry
     public Dictionary<string, RuleDescriptor> Rules { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, CustomKeywordDescriptor> CustomKeywords { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, CounterDescriptor> Counters { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, StatDescriptor> Stats { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, PoolDescriptor> Pools { get; } = new(StringComparer.Ordinal);
+    public List<CuratedRecipe> CuratedRecipes { get; } = [];
     public Dictionary<string, ISnippetHandler> Snippets { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, ICustomOpHandler> CustomOps { get; } = new(StringComparer.Ordinal);
 
@@ -395,14 +420,31 @@ public sealed class SsaExtensionRegistry
         // Resources
         reg.RegisterResource(new("energy", "能量", "Energy", ValuePerPoint: 650, ExpectedPoolAmount: 3.0, IsSpendableCost: true));
         reg.RegisterResource(new("star", "蓝星", "Star", ValuePerPoint: 420, ExpectedPoolAmount: 3.0, IsSpendableCost: true, AllowedCharacters: ["regent"]));
-        reg.RegisterResource(new("forge", "锻造", "Forge", ValuePerPoint: 165, ExpectedPoolAmount: 10.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["regent"]));
+        reg.RegisterResource(new("forge", "锻造", "Forge", ValuePerPoint: 165, ExpectedPoolAmount: 10.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["regent"],
+            GainChineseTemplate: "铸造{0}。", GainEnglishTemplate: "Forge {0}."));
         reg.RegisterResource(new("arrow_slot", "箭矢槽位", "Arrow Slot", ValuePerPoint: 650, ExpectedPoolAmount: 1.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["fool"]));
         reg.RegisterResource(new("arrow", "箭矢", "Arrow", ValuePerPoint: 450, ExpectedPoolAmount: 1.5, AllowRandomGain: false, AllowRandomThreshold: false, AllowedCharacters: ["fool"]));
-        reg.RegisterResource(new("orb_slot", "充能球栏位", "Orb Slot", ValuePerPoint: 580, ExpectedPoolAmount: 3.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["defect"]));
-        reg.RegisterResource(new("osty_summon", "奥斯提", "Osty", ValuePerPoint: 230, ExpectedPoolAmount: 5.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["necrobinder"]));
+        reg.RegisterResource(new("orb_slot", "充能球栏位", "Orb Slot", ValuePerPoint: 580, ExpectedPoolAmount: 3.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["defect"],
+            GainChineseTemplate: "获得{0}个充能球栏位。", GainEnglishTemplate: "Gain {0} Orb {slot}."));
+        reg.RegisterResource(new("osty_summon", "奥斯提", "Osty", ValuePerPoint: 230, ExpectedPoolAmount: 5.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["necrobinder"],
+            GainChineseTemplate: "召唤{0}点奥斯提。", GainEnglishTemplate: "Summon {0} Osty."));
         reg.RegisterResource(new("gold", "金币", "Gold", ValuePerPoint: 50, ExpectedPoolAmount: 150.0, AllowRandomGain: false, AllowRandomThreshold: false, AllowedCharacters: ["colorless"]));
         reg.RegisterResource(new("hp", "生命", "HP", ValuePerPoint: 220, ExpectedPoolAmount: 65.0, AllowRandomGain: false, AllowRandomThreshold: false));
         reg.RegisterResource(new("max_hp", "最大生命", "Max HP", ValuePerPoint: 450, ExpectedPoolAmount: 80.0, AllowRandomGain: false, AllowRandomThreshold: false));
+
+        // Stats (unified actor/deck/combat stats for QueryStatOp)
+        reg.RegisterStat(new("block", "当前格挡", "your current Block", ExpectedValue: 10.0));
+        reg.RegisterStat(new("base_damage", "那张牌的基础伤害", "that card's base damage", ExpectedValue: 8.0));
+        reg.RegisterStat(new("hand_space", "手牌空余数量", "your Hand space", ExpectedValue: 5.0));
+        reg.RegisterStat(new("orb_count", "充能球数量", "your Orb count", ExpectedValue: 2.2, AllowedCharacters: ["defect"]));
+        reg.RegisterStat(new("unique_orb_count", "不同种类充能球数量", "unique Orbs you have", ExpectedValue: 1.6, AllowedCharacters: ["defect"]));
+        reg.RegisterStat(new("hp", "当前生命", "your current HP", ExpectedValue: 65.0));
+        reg.RegisterStat(new("max_hp", "最大生命", "your Max HP", ExpectedValue: 80.0));
+        reg.RegisterStat(new("missing_hp", "已损失生命", "your missing HP", ExpectedValue: 15.0));
+
+        // Pools (for SamplePoolOp)
+        reg.RegisterPool(new("colorless_pool", "无色", "Colorless"));
+        reg.RegisterPool(new("current_character_pool", "", ""));
 
         // Counters (unified combat/turn counters for QueryCounterOp)
         reg.RegisterCounter(new("cards_exhausted_this_turn", "本回合消耗牌数", "cards Exhausted this turn", ExpectedValue: 0.7, AllowedCharacters: ["ironclad"]));
@@ -465,27 +507,27 @@ public sealed class SsaExtensionRegistry
         reg.RegisterToken(new("sadness", "悲伤", "Sadness", "Sadnesses", BaseValue: -300, UpgradedValue: -300,
             CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Status, AllowedCharacters: ["fool"]));
 
-        // Curse cards (Regent FillHand Easter egg, Status/Curse transformations)
+        // Curse cards (shared curse pool — enabled as downsides / FillHand Easter egg in FreeChaos mode)
         reg.RegisterToken(new("curse_clumsy", "笨拙", "Clumsy", "Clumsies", BaseValue: -380, UpgradedValue: -380,
-            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse));
         reg.RegisterToken(new("curse_decay", "腐朽", "Decay", "Decays", BaseValue: -480, UpgradedValue: -480,
-            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse));
         reg.RegisterToken(new("curse_doubt", "疑虑", "Doubt", "Doubts", BaseValue: -460, UpgradedValue: -460,
-            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse));
         reg.RegisterToken(new("curse_injury", "受伤", "Injury", "Injuries", BaseValue: -340, UpgradedValue: -340,
-            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse));
         reg.RegisterToken(new("curse_regret", "悔恨", "Regret", "Regrets", BaseValue: -520, UpgradedValue: -520,
-            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse));
         reg.RegisterToken(new("curse_shame", "羞耻", "Shame", "Shames", BaseValue: -460, UpgradedValue: -460,
-            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse));
         reg.RegisterToken(new("curse_writhe", "苦恼", "Writhe", "Writhes", BaseValue: -420, UpgradedValue: -420,
-            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse));
         reg.RegisterToken(new("curse_bad_luck", "霉运", "Bad Luck", "Bad Lucks", BaseValue: -500, UpgradedValue: -500,
-            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse));
         reg.RegisterToken(new("curse_debt", "债务", "Debt", "Debts", BaseValue: -480, UpgradedValue: -480,
-            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse));
         reg.RegisterToken(new("curse_normality", "凡庸", "Normality", "Normalities", BaseValue: -540, UpgradedValue: -540,
-            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse, AllowedCharacters: ["regent"]));
+            CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Curse));
 
         // Watcher (deferred character token)
         reg.RegisterToken(new("miracle", "奇迹", "Miracle", "Miracles", BaseValue: 680, UpgradedValue: 680,
@@ -496,7 +538,7 @@ public sealed class SsaExtensionRegistry
         reg.RegisterEnchant(new("sown", "播撒", "Sown", 2.20));
 
         // Built-in Powers (explicitly distinguishing AdditiveGroup vs InstancedStateful)
-        reg.RegisterPower(new("strength", "力量", "Strength", ValuePerStack: 525, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("strength", "力量", "Strength", ValuePerStack: 525, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup, ExpectedQueryAmount: 2.5));
         reg.RegisterPower(new("strength_this_turn", "本回合力量", "Strength this turn", ValuePerStack: 210, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("strength_gain", "获得力量", "Strength Gain", ValuePerStack: 525, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("strength_loss_this_turn", "失去力量", "Strength loss this turn", ValuePerStack: 180, IsDebuff: true, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
@@ -507,9 +549,12 @@ public sealed class SsaExtensionRegistry
         reg.RegisterPower(new("focus_this_turn", "本回合集中", "Focus this turn", ValuePerStack: 260, ChineseUnit: "点", AllowedCharacters: ["defect"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("plating", "覆甲", "Plating", ValuePerStack: 320, ChineseUnit: "层", AllowedCharacters: ["ironclad", "regent", "colorless"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("intangible", "无实体", "Intangible", ValuePerStack: 1050, ChineseUnit: "层", AllowedCharacters: ["silent"], Algebra: PowerAlgebraKind.AdditiveGroup));
-        reg.RegisterPower(new("energy_next_turn", "下回合能量", "Energy next turn", ValuePerStack: 480, ChineseUnit: "点", AllowedCharacters: ["silent", "defect", "necrobinder", "regent", "fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
-        reg.RegisterPower(new("draw_next_turn", "下回合抽牌", "Draw Next Turn", ValuePerStack: 380, ChineseUnit: "张", AllowedCharacters: ["silent", "regent"], Algebra: PowerAlgebraKind.AdditiveGroup));
-        reg.RegisterPower(new("block_next_turn", "下回合格挡", "Block Next Turn", ValuePerStack: 170, ChineseUnit: "点", AllowedCharacters: ["silent", "regent", "colorless"], Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("energy_next_turn", "下回合能量", "Energy next turn", ValuePerStack: 480, ChineseUnit: "点", AllowedCharacters: ["silent", "defect", "necrobinder", "regent", "fool"], Algebra: PowerAlgebraKind.AdditiveGroup,
+            SelfGainChineseTemplate: "下回合获得{0}点能量。", SelfGainEnglishTemplate: "Gain {0} Energy next turn."));
+        reg.RegisterPower(new("draw_next_turn", "下回合抽牌", "Draw Next Turn", ValuePerStack: 380, ChineseUnit: "张", AllowedCharacters: ["silent", "regent"], Algebra: PowerAlgebraKind.AdditiveGroup,
+            SelfGainChineseTemplate: "下回合多抽{0}张牌。", SelfGainEnglishTemplate: "Draw {0} additional card next turn.", PluralSelfGainEnglishTemplate: "Draw {0} additional cards next turn."));
+        reg.RegisterPower(new("block_next_turn", "下回合格挡", "Block Next Turn", ValuePerStack: 170, ChineseUnit: "点", AllowedCharacters: ["silent", "regent", "colorless"], Algebra: PowerAlgebraKind.AdditiveGroup,
+            SelfGainChineseTemplate: "下回合获得{0}点格挡。", SelfGainEnglishTemplate: "Next turn, gain {0} Block."));
         reg.RegisterPower(new("star_next_turn", "下回合蓝星", "Stars next turn", ValuePerStack: 280, ChineseUnit: "点", AllowedCharacters: ["regent"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("stretch", "伸展", "Stretch", ValuePerStack: 190, ChineseUnit: "点", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("aim", "瞄准", "Aim", ValuePerStack: 210, ChineseUnit: "点", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
@@ -526,22 +571,37 @@ public sealed class SsaExtensionRegistry
         reg.RegisterOrb(new("plasma", "等离子", "Plasma", ChannelValue: 900, AllowedCharacters: ["defect"]));
         reg.RegisterOrb(new("glass", "玻璃", "Glass", ChannelValue: 540, AllowedCharacters: ["defect"]));
 
-        // Built-in Predicates
-        reg.RegisterPredicate(new("any", "", "", 1.0));
-        reg.RegisterPredicate(new("attack", "攻击", "Attack", 0.45));
-        reg.RegisterPredicate(new("skill", "技能", "Skill", 0.40));
-        reg.RegisterPredicate(new("power", "能力", "Power", 0.15));
-        reg.RegisterPredicate(new("non_attack", "非攻击", "non-Attack", 0.55));
-        reg.RegisterPredicate(new("gains_block", "提供格挡的", "Block", 0.40));
-        reg.RegisterPredicate(new("strike", "名称含“打击”的", "containing \"Strike\"", 0.25, AllowedCharacters: ["ironclad"]));
-        reg.RegisterPredicate(new("shiv", "小刀", "Shiv", 0.25, AllowedCharacters: ["silent"]));
-        reg.RegisterPredicate(new("status", "状态", "Status", 0.20, AllowedCharacters: ["defect", "regent", "fool"]));
-        reg.RegisterPredicate(new("ethereal", "虚无", "Ethereal", 0.35, AllowedCharacters: ["necrobinder"]));
-        reg.RegisterPredicate(new("minion", "仆从", "Minion", 0.25, AllowedCharacters: ["regent"]));
-        reg.RegisterPredicate(new("wah", "“哇”", "Wah", 0.22, AllowedCharacters: ["fool"]));
-        reg.RegisterPredicate(new("cho", "“乔”", "Cho", 0.22, AllowedCharacters: ["fool"]));
-        reg.RegisterPredicate(new("ki", "“奇”", "Ki", 0.22, AllowedCharacters: ["fool"]));
-        reg.RegisterPredicate(new("shoot", "射击", "Shoot", 0.25, AllowedCharacters: ["fool"]));
+        // Built-in Predicates (first-class fn(SsaCard) -> bool matchers, extensible without abusing CardTag)
+        reg.RegisterPredicate(new("any", "", "", 1.0, CardMatcher: _ => true));
+        reg.RegisterPredicate(new("attack", "攻击", "Attack", 0.45, CardMatcher: c => c.Shell.Type == CardType.Attack));
+        reg.RegisterPredicate(new("skill", "技能", "Skill", 0.40, CardMatcher: c => c.Shell.Type == CardType.Skill));
+        reg.RegisterPredicate(new("power", "能力", "Power", 0.15, CardMatcher: c => c.Shell.Type == CardType.Power));
+        reg.RegisterPredicate(new("non_attack", "非攻击", "non-Attack", 0.55, CardMatcher: c => c.Shell.Type != CardType.Attack));
+        reg.RegisterPredicate(new("gains_block", "提供格挡的", "Block", 0.40, CardMatcher: c => HasRegionOp<GainBlockOp>(c.Body)));
+        reg.RegisterPredicate(new("strike", "名称含“打击”的", "containing \"Strike\"", 0.25, AllowedCharacters: ["ironclad"],
+            CardMatcher: c => c.Shell.Id.Contains("Strike", StringComparison.OrdinalIgnoreCase)
+                || c.Shell.EnglishTitle.Contains("Strike", StringComparison.OrdinalIgnoreCase)
+                || c.Shell.ChineseTitle.Contains("打击", StringComparison.Ordinal)));
+        reg.RegisterPredicate(new("shiv", "小刀", "Shiv", 0.25, AllowedCharacters: ["silent"],
+            CardMatcher: c => MatchesTagOrId(c, "shiv")));
+        reg.RegisterPredicate(new("status", "状态", "Status", 0.20, AllowedCharacters: ["defect", "regent", "fool"],
+            CardMatcher: c => c.Shell.Id is "tok_wound" or "tok_burn" or "tok_dazed" or "tok_void" or "tok_slimed" or "tok_debris" or "tok_sadness"
+                || c.Shell.Id.StartsWith("tok_curse_", StringComparison.Ordinal)
+                || MatchesTagOrId(c, "status") || MatchesTagOrId(c, "curse")));
+        reg.RegisterPredicate(new("curse", "诅咒", "Curse", 0.10, AllowedCharacters: [],
+            CardMatcher: c => c.Shell.Id.StartsWith("tok_curse_", StringComparison.Ordinal) || MatchesTagOrId(c, "curse")));
+        reg.RegisterPredicate(new("ethereal", "虚无", "Ethereal", 0.35, AllowedCharacters: ["necrobinder"],
+            CardMatcher: c => c.Shell.Keywords.Contains(CardKeyword.Ethereal)));
+        reg.RegisterPredicate(new("minion", "仆从", "Minion", 0.25, AllowedCharacters: ["regent"],
+            CardMatcher: c => MatchesTagOrId(c, "minion")));
+        reg.RegisterPredicate(new("wah", "“哇”", "Wah", 0.22, AllowedCharacters: ["fool"],
+            CardMatcher: c => MatchesTagOrId(c, "wah")));
+        reg.RegisterPredicate(new("cho", "“乔”", "Cho", 0.22, AllowedCharacters: ["fool"],
+            CardMatcher: c => MatchesTagOrId(c, "cho")));
+        reg.RegisterPredicate(new("ki", "“奇”", "Ki", 0.22, AllowedCharacters: ["fool"],
+            CardMatcher: c => MatchesTagOrId(c, "ki")));
+        reg.RegisterPredicate(new("shoot", "射击", "Shoot", 0.25, AllowedCharacters: ["fool"],
+            CardMatcher: c => MatchesTagOrId(c, "shoot") || string.Equals(c.Shell.Id, "tok_the_shot", StringComparison.Ordinal)));
 
         // Built-in Fool melody tags as character-scoped CustomKeywords
         reg.RegisterCustomKeyword(new("wah", "哇", "Wah", AllowedCharacters: ["fool"]));
@@ -614,6 +674,13 @@ public sealed class SsaExtensionRegistry
     public void RegisterRule(RuleDescriptor d) => Rules[d.Id] = d;
     public void RegisterCustomKeyword(CustomKeywordDescriptor d) => CustomKeywords[d.Id] = d;
     public void RegisterCounter(CounterDescriptor d) => Counters[d.Id] = d;
+    public void RegisterStat(StatDescriptor d) => Stats[d.Id] = d;
+    public void RegisterPool(PoolDescriptor d) => Pools[d.Id] = d;
+    public void RegisterCuratedRecipe(CuratedRecipe recipe)
+    {
+        CuratedRecipes.RemoveAll(r => string.Equals(r.Id, recipe.Id, StringComparison.Ordinal));
+        CuratedRecipes.Add(recipe);
+    }
     public void RegisterSnippet(ISnippetHandler handler) =>
         Snippets[$"{handler.Namespace}:{handler.Opcode}"] = handler;
     public void RegisterCustomOp(string ns, string opcode, ICustomOpHandler handler) =>
@@ -641,6 +708,13 @@ public sealed class SsaExtensionRegistry
 
     public IEnumerable<CardPredicateDescriptor> GetAllowedPredicates(string? characterId) =>
         Predicates.Values.Where(p => IsAllowedForCharacter(p.AllowedCharacters, characterId));
+
+    private static bool HasRegionOp<TOp>(SsaRegion region) where TOp : SsaOp =>
+        region.Operations.Any(op => op is TOp || op.ChildRegions().Any(r => HasRegionOp<TOp>(r.Region)));
+
+    private static bool MatchesTagOrId(SsaCard card, string keyword) =>
+        card.Shell.Id.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+        || card.Shell.CustomKeywords.Any(k => string.Equals(k, keyword, StringComparison.OrdinalIgnoreCase));
 
     public IEnumerable<EventDescriptor> GetAllowedEvents(string? characterId) =>
         Events.Values.Where(e => IsAllowedForCharacter(e.AllowedCharacters, characterId));

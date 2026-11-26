@@ -11,6 +11,8 @@ using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Factories;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
+using MegaCrit.Sts2.Core.Hooks;
+using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.CardPools;
@@ -48,12 +50,246 @@ internal static class SsaSts2Executor
     private static int _triggerDepth;
     private static int _dynVarCounter;
     private static readonly Dictionary<string, Func<CustomOp, CustomOpSts2Context, Task>> CustomOpExecutors = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, Func<CustomOp, IEnumerable<IHoverTip>>> CustomOpHoverTipFactories = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, SsaResourceRuntime> ResourceRuntimes = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, SsaTokenRuntime> TokenRuntimes = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, SsaPowerRuntime> PowerRuntimes = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, SsaEnchantRuntime> EnchantRuntimes = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, SsaOrbRuntime> OrbRuntimes = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, Func<CardModel, bool>> PredicateMatchers = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, SsaCustomKeywordRuntime> CustomKeywordRuntimes = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, Func<Player, ICombatState, int>> CounterQueries = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, Func<Creature, bool>> ActorConditionMatchers = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, List<Func<Player, ICombatState, CardModel, int, int>>> ResourceXModifiers = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, Func<Player, ICombatState, Creature?, CardModel?, int>> StatQueries = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, Func<Player, IReadOnlyList<CardModel>>> PoolProviders = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, SsaRuleRuntime> RuleRuntimes = new(StringComparer.Ordinal);
 
     public static void RegisterCustomOpExecutor(string ns, string opcode, Func<CustomOp, CustomOpSts2Context, Task> executor) =>
         CustomOpExecutors[$"{ns}:{opcode}"] = executor;
 
+    public static void RegisterCustomOpHoverTipFactory(string ns, string opcode, Func<CustomOp, IEnumerable<IHoverTip>> factory) =>
+        CustomOpHoverTipFactories[$"{ns}:{opcode}"] = factory;
+
+    public static void RegisterResourceRuntime(string resourceId, SsaResourceRuntime runtime) =>
+        ResourceRuntimes[resourceId] = runtime;
+
+    public static void RegisterTokenRuntime(string tokenId, SsaTokenRuntime runtime) =>
+        TokenRuntimes[tokenId] = runtime;
+
+    public static void RegisterPowerRuntime(string powerId, SsaPowerRuntime runtime) =>
+        PowerRuntimes[powerId] = runtime;
+
+    public static void RegisterEnchantRuntime(string enchantId, SsaEnchantRuntime runtime) =>
+        EnchantRuntimes[enchantId] = runtime;
+
+    public static void RegisterOrbRuntime(string orbId, SsaOrbRuntime runtime) =>
+        OrbRuntimes[orbId] = runtime;
+
+    public static void RegisterPredicateMatcher(string predicateId, Func<CardModel, bool> matcher) =>
+        PredicateMatchers[predicateId] = matcher;
+
+    public static void RegisterCustomKeywordRuntime(string keywordId, SsaCustomKeywordRuntime runtime) =>
+        CustomKeywordRuntimes[keywordId] = runtime;
+
+    public static void RegisterCounterQuery(string counterId, Func<Player, ICombatState, int> query) =>
+        CounterQueries[counterId] = query;
+
+    public static void RegisterActorConditionMatcher(string conditionId, Func<Creature, bool> matcher) =>
+        ActorConditionMatchers[conditionId] = matcher;
+
+    public static void RegisterResourceXModifier(
+        string resourceId,
+        Func<Player, ICombatState, CardModel, int, int> modifier)
+    {
+        if (!ResourceXModifiers.TryGetValue(resourceId, out var list))
+        {
+            list = [];
+            ResourceXModifiers[resourceId] = list;
+        }
+        list.Add(modifier);
+    }
+
+    private static int ApplyResourceXModifiers(
+        Player owner,
+        ICombatState combatState,
+        CardModel sourceCard,
+        string resourceId,
+        int baseValue,
+        bool applySts2Hook)
+    {
+        var value = applySts2Hook ? Hook.ModifyXValue(combatState, sourceCard, baseValue) : baseValue;
+        if (ResourceXModifiers.TryGetValue(resourceId, out var modifiers))
+        {
+            foreach (var fn in modifiers)
+                value = fn(owner, combatState, sourceCard, value);
+        }
+        return Math.Max(0, value);
+    }
+
+    public static void RegisterStatQuery(string statId, Func<Player, ICombatState, Creature?, CardModel?, int> query) =>
+        StatQueries[statId] = query;
+
+    public static void RegisterCardPoolProvider(string poolId, Func<Player, IReadOnlyList<CardModel>> provider) =>
+        PoolProviders[poolId] = provider;
+
+    public static void RegisterRuleRuntime(string ruleId, SsaRuleRuntime runtime) =>
+        RuleRuntimes[ruleId] = runtime;
+
+    internal static bool TryCheckShouldClearBlock(string? ruleId, Creature creature, out bool allowClear)
+    {
+        if (!string.IsNullOrEmpty(ruleId) && RuleRuntimes.TryGetValue(ruleId, out var rt) && rt.ShouldClearBlock is not null)
+        {
+            allowClear = rt.ShouldClearBlock(creature);
+            return true;
+        }
+        allowClear = true;
+        return false;
+    }
+
+    public static async Task EmitCombatEventAsync(
+        Player owner,
+        string eventId,
+        PlayerChoiceContext? choiceContext = null,
+        CardModel? eventCard = null,
+        Creature? eventActor = null)
+    {
+        var ctx = choiceContext ?? new ThrowingPlayerChoiceContext();
+        foreach (var pwr in owner.Creature.Powers.OfType<SsaEventPower>().ToList())
+            await pwr.TryFireAsync(eventId, ctx, eventCard, eventActor);
+
+        var combatState = owner.Creature.CombatState;
+        var pcs = owner.PlayerCombatState;
+        if (combatState is null || pcs is null) return;
+
+        var cards = pcs.Hand.Cards
+            .Concat(pcs.DrawPile.Cards)
+            .Concat(pcs.DiscardPile.Cards)
+            .Concat(pcs.ExhaustPile.Cards)
+            .OfType<SsaCardModel>()
+            .ToList();
+        foreach (var sc in cards)
+            await ExecutePassivesForEventAsync(sc, sc.CurrentSsaCard, eventId, ctx, eventCard, eventActor);
+    }
+
+    internal static bool TryMatchActorCondition(Creature actor, string? conditionId, out bool matched)
+    {
+        if (!string.IsNullOrEmpty(conditionId) && ActorConditionMatchers.TryGetValue(conditionId, out var fn))
+        {
+            matched = fn(actor);
+            return true;
+        }
+        matched = false;
+        return false;
+    }
+
+    internal static IEnumerable<StsCardKeyword> EnumerateCustomKeywordFlags(IEnumerable<string> customKeywords)
+    {
+        foreach (var kw in customKeywords)
+        {
+            if (CustomKeywordRuntimes.TryGetValue(kw, out var rt) && rt.Keyword is { } flag)
+                yield return flag;
+        }
+    }
+
+    internal static bool TryGetCustomKeywordTag(string keywordId, out CardTag tag)
+    {
+        if (CustomKeywordRuntimes.TryGetValue(keywordId, out var rt) && rt.Tag is { } mapped)
+        {
+            tag = mapped;
+            return true;
+        }
+        tag = default;
+        return false;
+    }
+
+    internal static bool TryGetCustomKeywordHoverTip(string keywordId, out IHoverTip tip)
+    {
+        if (CustomKeywordRuntimes.TryGetValue(keywordId, out var rt) && rt.HoverTipFactory?.Invoke() is { } built)
+        {
+            tip = built;
+            return true;
+        }
+        tip = null!;
+        return false;
+    }
+
+    internal static bool TryGetResourceHoverTip(string resourceId, CardModel sourceCard, out IHoverTip tip)
+    {
+        if (ResourceRuntimes.TryGetValue(resourceId, out var rt) && rt.HoverTipFactory?.Invoke(sourceCard) is { } built)
+        {
+            tip = built;
+            return true;
+        }
+        tip = null!;
+        return false;
+    }
+
+    internal static bool TryGetTokenHoverTip(string tokenId, bool upgraded, out IHoverTip tip)
+    {
+        if (TokenRuntimes.TryGetValue(tokenId, out var rt))
+        {
+            tip = rt.HoverTipFactory?.Invoke(upgraded) ?? HoverTipFactory.FromCard(rt.CanonicalCard(), upgraded);
+            return true;
+        }
+        tip = null!;
+        return false;
+    }
+
+    internal static bool TryGetPowerHoverTip(string powerId, int? amount, out IHoverTip tip)
+    {
+        if (PowerRuntimes.TryGetValue(powerId, out var rt) && rt.HoverTipFactory?.Invoke(amount) is { } built)
+        {
+            tip = built;
+            return true;
+        }
+        tip = null!;
+        return false;
+    }
+
+    internal static bool TryGetOrbHoverTip(string orbId, out IHoverTip tip)
+    {
+        if (OrbRuntimes.TryGetValue(orbId, out var rt) && rt.HoverTipFactory?.Invoke() is { } built)
+        {
+            tip = built;
+            return true;
+        }
+        tip = null!;
+        return false;
+    }
+
+    internal static bool TryGetEnchantHoverTips(string enchantId, int amount, out IEnumerable<IHoverTip> tips)
+    {
+        if (EnchantRuntimes.TryGetValue(enchantId, out var rt) && rt.HoverTipsFactory is not null)
+        {
+            tips = rt.HoverTipsFactory(amount);
+            return true;
+        }
+        switch (enchantId)
+        {
+            case "sharp": tips = HoverTipFactory.FromEnchantment<Sharp>(amount); return true;
+            case "glam": tips = HoverTipFactory.FromEnchantment<Glam>(amount); return true;
+            case "sown": tips = HoverTipFactory.FromEnchantment<Sown>(amount); return true;
+            default: tips = []; return false;
+        }
+    }
+
+    internal static bool TryGetCustomOpHoverTips(CustomOp op, out IEnumerable<IHoverTip> tips)
+    {
+        if (CustomOpHoverTipFactories.TryGetValue($"{op.Namespace}:{op.Opcode}", out var fn))
+        {
+            tips = fn(op);
+            return true;
+        }
+        tips = [];
+        return false;
+    }
+
     public static bool ContainsOp<TOp>(SsaRegion region) where TOp : SsaOp =>
         EnumerateAllOps(region).OfType<TOp>().Any();
+
+    public static bool UsesSelectedEnemy(SsaRegion region) =>
+        EnumerateAllOps(region).Any(op => op.ReferencedValues().Any(v => v.Name == "%target"));
 
     public static IEnumerable<SsaOp> EnumerateAllOps(SsaRegion region)
     {
@@ -80,27 +316,49 @@ internal static class SsaSts2Executor
         card.Tags.Contains(tag)
         || (card is SsaCardModel sc && sc.CurrentSsaCard.Shell.CustomKeywords.Any(k => string.Equals(k, keyword, StringComparison.OrdinalIgnoreCase)));
 
-    public static bool MatchesPredicate(CardModel card, string predicateId) => predicateId switch
+    public static bool MatchesPredicate(CardModel card, string predicateId)
     {
-        "any" or "" => true,
-        "attack" => card.Type == StsCardType.Attack,
-        "skill" => card.Type == StsCardType.Skill,
-        "power" => card.Type == StsCardType.Power,
-        "non_attack" => card.Type != StsCardType.Attack,
-        "gains_block" => card.GainsBlock,
-        "strike" => card.Tags.Contains(CardTag.Strike)
-            || card.Title.Contains("Strike", StringComparison.OrdinalIgnoreCase)
-            || card.Title.Contains("打击", StringComparison.Ordinal),
-        "shiv" => HasCustomTag(card, CardTag.Shiv, "shiv"),
-        "minion" => HasCustomTag(card, CardTag.Minion, "minion"),
-        "wah" => HasCustomTag(card, CardTag.Wah, "wah"),
-        "cho" => HasCustomTag(card, CardTag.Cho, "cho"),
-        "ki" => HasCustomTag(card, CardTag.Ki, "ki"),
-        "shoot" => HasCustomTag(card, CardTag.Shoot, "shoot") || card is TheShot,
-        "status" => card.Type == StsCardType.Status || card is Sadness,
-        "ethereal" => card.Keywords.Contains(StsCardKeyword.Ethereal),
-        _ => true
-    };
+        if (PredicateMatchers.TryGetValue(predicateId, out var matcher))
+            return matcher(card);
+        if (card is SsaCardModel ssaCard
+            && SsaRunManager.Registry.Predicates.TryGetValue(predicateId, out var predDesc)
+            && predDesc.CardMatcher is not null)
+        {
+            return predDesc.CardMatcher(ssaCard.CurrentSsaCard);
+        }
+        if (CustomKeywordRuntimes.TryGetValue(predicateId, out var kwRt))
+        {
+            if (kwRt.PredicateMatcher is not null)
+                return kwRt.PredicateMatcher(card);
+            if (kwRt.Tag is { } customTag)
+                return HasCustomTag(card, customTag, predicateId);
+            if (kwRt.Keyword is { } customKeyword)
+                return card.Keywords.Contains(customKeyword)
+                    || (card is SsaCardModel sc && sc.CurrentSsaCard.Shell.CustomKeywords.Any(k => string.Equals(k, predicateId, StringComparison.OrdinalIgnoreCase)));
+        }
+        return predicateId switch
+        {
+            "any" or "" => true,
+            "attack" => card.Type == StsCardType.Attack,
+            "skill" => card.Type == StsCardType.Skill,
+            "power" => card.Type == StsCardType.Power,
+            "non_attack" => card.Type != StsCardType.Attack,
+            "gains_block" => card.GainsBlock,
+            "strike" => card.Tags.Contains(CardTag.Strike)
+                || card.Title.Contains("Strike", StringComparison.OrdinalIgnoreCase)
+                || card.Title.Contains("打击", StringComparison.Ordinal),
+            "shiv" => HasCustomTag(card, CardTag.Shiv, "shiv"),
+            "minion" => HasCustomTag(card, CardTag.Minion, "minion"),
+            "wah" => HasCustomTag(card, CardTag.Wah, "wah"),
+            "cho" => HasCustomTag(card, CardTag.Cho, "cho"),
+            "ki" => HasCustomTag(card, CardTag.Ki, "ki"),
+            "shoot" => HasCustomTag(card, CardTag.Shoot, "shoot") || card is TheShot,
+            "status" => card.Type == StsCardType.Status || card is Sadness,
+            "curse" => card.Type == StsCardType.Curse,
+            "ethereal" => card.Keywords.Contains(StsCardKeyword.Ethereal),
+            _ => true
+        };
+    }
 
     /// <summary>
     /// Evaluates custom Prelude preconditions (such as empty draw pile / non-energy resource gates)
@@ -119,6 +377,321 @@ internal static class SsaSts2Executor
         return EvaluatePreludeRegion(owner, owner.Creature.CombatState, cardModel, ssaCard.Prelude, values, isAutoPlay: false, isReplay: false);
     }
 
+    /// <summary>
+    /// Read-only hand highlight check: returns true when any reachable single-branch IfOp (Then present, Else absent)
+    /// deterministically evaluates to true using pure queries and non-mutating resource checks.
+    /// </summary>
+    public static bool ShouldCardGlowGold(Player owner, ICombatState combatState, SsaCardModel cardModel, SsaCard ssaCard)
+    {
+        var known = CreateBaseFrameValues(owner, cardModel, selectedTarget: null);
+        known.Remove("%target");
+
+        if (SsaPrelude.HasEnergyCostX(ssaCard.Prelude))
+        {
+            var rawEnergy = Math.Max(0, owner.PlayerCombatState?.Energy ?? 0);
+            known[SsaPrelude.EnergyXValue.Name] = ApplyResourceXModifiers(owner, combatState, cardModel, "energy", rawEnergy, applySts2Hook: true);
+        }
+        if (SsaPrelude.HasStarCostX(ssaCard.Prelude))
+        {
+            var rawStars = Math.Max(0, owner.PlayerCombatState?.Stars ?? 0);
+            known[SsaPrelude.StarXValue.Name] = ApplyResourceXModifiers(owner, combatState, cardModel, "star", rawStars, applySts2Hook: true);
+        }
+
+        if (ssaCard.Shell.PrePlayCosts is { Count: > 0 } specs)
+        {
+            foreach (var spec in specs)
+            {
+                if (spec.Kind == PrePlayCostKind.FixedGate)
+                {
+                    var ok = spec.FixedAmount <= 0 || QueryResource(owner, spec.ResourceId) >= spec.FixedAmount;
+                    if (!string.IsNullOrEmpty(spec.BoundActivatedVar))
+                        known[spec.BoundActivatedVar] = ok;
+                    if (!string.IsNullOrEmpty(spec.BoundAmountVar))
+                        known[spec.BoundAmountVar] = ok ? spec.FixedAmount : 0;
+                }
+                else if (spec.Kind == PrePlayCostKind.SpendAllX)
+                {
+                    var avail = QueryResource(owner, spec.ResourceId);
+                    var xVal = ApplyResourceXModifiers(owner, combatState, cardModel, spec.ResourceId, avail, applySts2Hook: true);
+                    if (!string.IsNullOrEmpty(spec.BoundActivatedVar))
+                        known[spec.BoundActivatedVar] = true;
+                    if (!string.IsNullOrEmpty(spec.BoundAmountVar))
+                        known[spec.BoundAmountVar] = xVal;
+                }
+            }
+        }
+
+        var virtualSpent = new Dictionary<string, int>(StringComparer.Ordinal);
+        return EvaluateGlowRegion(owner, combatState, cardModel, ssaCard.Body, known, virtualSpent, out _);
+    }
+
+    private static bool EvaluateGlowRegion(
+        Player owner,
+        ICombatState combatState,
+        SsaCardModel sourceCard,
+        SsaRegion region,
+        Dictionary<string, object?> known,
+        Dictionary<string, int> virtualSpent,
+        out object? yielded,
+        int depth = 0)
+    {
+        yielded = null;
+        if (depth > 8) return false;
+
+        foreach (var op in region.Operations)
+        {
+            switch (op)
+            {
+                case QueryResourceOp qr:
+                    known[qr.Result.Name] = Math.Max(0, QueryResource(owner, qr.ResourceId) - virtualSpent.GetValueOrDefault(qr.ResourceId, 0));
+                    break;
+
+                case QueryCounterOp qc:
+                    known[qc.Result.Name] = QueryCounter(owner, combatState, qc.CounterId);
+                    break;
+
+                case QueryStatOp qs:
+                    if (TryEvaluateReadOnlyQueryStat(owner, combatState, qs, known, out var statVal))
+                        known[qs.Result.Name] = statVal;
+                    break;
+
+                case QueryPowerOp qp:
+                    if (TryResolveKnownActor(qp.Target, owner, combatState, known, out var powerActor))
+                        known[qp.Result.Name] = QueryPowerAmount(powerActor, qp.PowerId);
+                    break;
+
+                case HasOrbOp ho:
+                    known[ho.Result.Name] = HasOrb(owner, ho.OrbId);
+                    break;
+
+                case QueryPlayFlagOp qpf:
+                    known[qpf.Result.Name] = false;
+                    break;
+
+                case BoolConstOp bc:
+                    known[bc.Result.Name] = bc.Value;
+                    break;
+
+                case BoolCombineOp bco:
+                {
+                    var hasL = known.TryGetValue(bco.Left.Name, out var lObj) && lObj is bool;
+                    var hasR = bco.Right is not null && known.TryGetValue(bco.Right.Name, out var rObj) && rObj is bool;
+                    var l = hasL && (bool)known[bco.Left.Name]!;
+                    var r = hasR && (bool)known[bco.Right!.Name]!;
+                    if (bco.Kind == BoolOpKind.Not && hasL)
+                        known[bco.Result.Name] = !l;
+                    else if (bco.Kind == BoolOpKind.And && ((hasL && !l) || (hasR && !r) || (hasL && hasR)))
+                        known[bco.Result.Name] = hasL && hasR && l && r;
+                    else if (bco.Kind == BoolOpKind.Or && ((hasL && l) || (hasR && r) || (hasL && hasR)))
+                        known[bco.Result.Name] = (hasL && l) || (hasR && r);
+                    break;
+                }
+
+                case AddIntOp ai:
+                    if (TryEvalReadOnlyInt(ai.Left, known, out var addL) && TryEvalReadOnlyInt(ai.Right, known, out var addR))
+                        known[ai.Result.Name] = addL + addR;
+                    break;
+
+                case RatioScaleOp rs:
+                    if (known.TryGetValue(rs.Input.Name, out var rsObj) && rsObj is not null)
+                    {
+                        var inp = Convert.ToInt32(rsObj);
+                        known[rs.Result.Name] = rs.Divisor == 0 ? 0 : (inp * rs.Multiplier) / rs.Divisor;
+                    }
+                    break;
+
+                case CompareIntOp ci:
+                    if (TryEvalReadOnlyInt(ci.Left, known, out var cmpL) && TryEvalReadOnlyInt(ci.Right, known, out var cmpR))
+                        known[ci.Result.Name] = EvaluateComparison(cmpL, ci.Op, cmpR);
+                    break;
+
+                case FilterZoneOp fz:
+                    known[fz.Result.Name] = GetPileCards(owner, fz.Zone).Where(c => MatchesPredicate(c, fz.PredicateId)).ToList();
+                    break;
+
+                case PeekZoneOp pz:
+                    if (TryEvalReadOnlyInt(pz.Count, known, out var peekCnt))
+                    {
+                        var zoneCards = GetPileCards(owner, pz.Zone);
+                        var cnt = Math.Min(zoneCards.Count, Math.Max(0, peekCnt));
+                        known[pz.Result.Name] = pz.Edge == ZoneEdge.Bottom
+                            ? zoneCards.TakeLast(cnt).ToList()
+                            : zoneCards.Take(cnt).ToList();
+                    }
+                    break;
+
+                case CountBagOp cb:
+                    if (known.TryGetValue(cb.Bag.Name, out var bagObj) && bagObj is not null)
+                        known[cb.Result.Name] = AsCardList(bagObj).Count;
+                    break;
+
+                case CheckCardOp chk:
+                    if (known.TryGetValue(chk.Card.Name, out var cObj) && cObj is CardModel cm)
+                        known[chk.Result.Name] = MatchesPredicate(cm, chk.PredicateId);
+                    break;
+
+                case TrySpendResourceOp tsr:
+                    if (TryEvalReadOnlyInt(tsr.Amount, known, out var tsrAmt))
+                    {
+                        if (tsrAmt <= 0)
+                        {
+                            known[tsr.ActivatedResult.Name] = true;
+                        }
+                        else
+                        {
+                            var avail = QueryResource(owner, tsr.ResourceId) - virtualSpent.GetValueOrDefault(tsr.ResourceId, 0);
+                            if (avail >= tsrAmt)
+                            {
+                                virtualSpent[tsr.ResourceId] = virtualSpent.GetValueOrDefault(tsr.ResourceId, 0) + tsrAmt;
+                                known[tsr.ActivatedResult.Name] = true;
+                            }
+                            else
+                            {
+                                known[tsr.ActivatedResult.Name] = false;
+                            }
+                        }
+                    }
+                    break;
+
+                case CallSnippetOp cs when SsaRunManager.Registry.Snippets.TryGetValue($"{cs.Namespace}:{cs.Opcode}", out var sn) && sn.CanLower:
+                {
+                    var lowered = sn.LowerToSsa(cs, (p, t) => new SsaValue($"%__glow_{depth}_{known.Count}_{p}", t), SsaRunManager.Registry);
+                    if (EvaluateGlowRegion(owner, combatState, sourceCard, new SsaRegion([], lowered), known, virtualSpent, out var snYield, depth + 1))
+                        return true;
+                    yielded = snYield;
+                    break;
+                }
+
+                case IfOp ifOp:
+                    if (known.TryGetValue(ifOp.Condition.Name, out var condObj) && condObj is bool cond)
+                    {
+                        if (ifOp.Else is null && cond)
+                            return true;
+                        var branch = cond ? ifOp.Then : ifOp.Else;
+                        if (branch is not null)
+                        {
+                            var subKnown = new Dictionary<string, object?>(known, StringComparer.Ordinal);
+                            var subSpent = new Dictionary<string, int>(virtualSpent, StringComparer.Ordinal);
+                            if (EvaluateGlowRegion(owner, combatState, sourceCard, branch, subKnown, subSpent, out var branchYield, depth + 1))
+                                return true;
+                            if (ifOp.Result is not null && branchYield is not null)
+                                known[ifOp.Result.Name] = branchYield;
+                        }
+                    }
+                    break;
+
+                case YieldOp yo:
+                    if (known.TryGetValue(yo.Value.Name, out var yVal))
+                        yielded = yVal;
+                    break;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryEvalReadOnlyInt(IntExpr expr, Dictionary<string, object?> known, out int value)
+    {
+        switch (expr)
+        {
+            case IntExpr.Const c:
+                value = c.Value;
+                return true;
+            case IntExpr.XParam x when known.TryGetValue($"%x_{x.ResourceId}", out var xr) && xr is not null:
+                value = Convert.ToInt32(xr);
+                return true;
+            case IntExpr.Var v when known.TryGetValue(v.Value.Name, out var vr) && vr is not null:
+                value = Convert.ToInt32(vr);
+                return true;
+            default:
+                value = 0;
+                return false;
+        }
+    }
+
+    private static bool TryResolveKnownActor(
+        TargetExpr target,
+        Player owner,
+        ICombatState combatState,
+        Dictionary<string, object?> known,
+        out Creature actor)
+    {
+        switch (target)
+        {
+            case TargetExpr.PlayerSelf:
+                actor = owner.Creature;
+                return true;
+            case TargetExpr.AllEnemies:
+                var firstAlive = combatState.HittableEnemies.FirstOrDefault(e => e.IsAlive);
+                if (firstAlive is not null)
+                {
+                    actor = firstAlive;
+                    return true;
+                }
+                break;
+            case TargetExpr.BoundActor ba when known.TryGetValue(ba.ActorVar.Name, out var bObj) && bObj is Creature bound:
+                actor = bound;
+                return true;
+        }
+        actor = null!;
+        return false;
+    }
+
+    private static bool TryEvaluateReadOnlyQueryStat(
+        Player owner,
+        ICombatState combatState,
+        QueryStatOp q,
+        Dictionary<string, object?> known,
+        out int value)
+    {
+        if (StatQueries.TryGetValue(q.StatId, out var customStat))
+        {
+            CardModel? cardArg = null;
+            Creature? actorArg = null;
+            if (q.Target is TargetExpr.BoundCard bcCustom)
+            {
+                if (known.GetValueOrDefault(bcCustom.CardVar.Name) is not CardModel cm)
+                {
+                    value = 0;
+                    return false;
+                }
+                cardArg = cm;
+            }
+            else if (q.Target is TargetExpr.SelectedEnemy)
+            {
+                value = 0;
+                return false;
+            }
+            else if (TryResolveKnownActor(q.Target, owner, combatState, known, out var resolved))
+            {
+                actorArg = resolved;
+            }
+            value = customStat(owner, combatState, actorArg, cardArg);
+            return true;
+        }
+        if (q.Target is TargetExpr.BoundCard bc)
+        {
+            if (known.GetValueOrDefault(bc.CardVar.Name) is CardModel card && q.StatId == "base_damage")
+            {
+                value = EvaluateQueryStat(owner, combatState, q, known);
+                return true;
+            }
+            value = 0;
+            return false;
+        }
+        if (q.StatId is "hand_space" or "orb_count" or "unique_orb_count")
+        {
+            value = EvaluateQueryStat(owner, combatState, q, known);
+            return true;
+        }
+        if (TryResolveKnownActor(q.Target, owner, combatState, known, out _))
+        {
+            value = EvaluateQueryStat(owner, combatState, q, known);
+            return true;
+        }
+        value = 0;
+        return false;
+    }
+
     public static async Task ExecuteCardPlayAsync(
         SsaCardModel cardModel,
         SsaCard ssaCard,
@@ -129,24 +702,27 @@ internal static class SsaSts2Executor
         var combatState = cardModel.CombatState ?? owner.Creature.CombatState;
         if (combatState is null) return;
 
+        var isReplay = !cardPlay.IsFirstInSeries;
         var values = CreateBaseFrameValues(owner, cardModel, cardPlay.Target);
         if (SsaPrelude.HasEnergyCostX(ssaCard.Prelude))
         {
-            var xVal = cardPlay.IsAutoPlay
+            var rawEnergyX = cardPlay.IsAutoPlay
                 ? Math.Max(0, owner.PlayerCombatState?.Energy ?? 0)
                 : cardModel.ResolveEnergyXValue();
-            values[SsaPrelude.EnergyXValue.Name] = xVal;
+            values[SsaPrelude.EnergyXValue.Name] = ApplyResourceXModifiers(
+                owner, combatState, cardModel, "energy", rawEnergyX, applySts2Hook: cardPlay.IsAutoPlay);
         }
         if (SsaPrelude.HasStarCostX(ssaCard.Prelude))
         {
-            var sxVal = cardPlay.IsAutoPlay
+            var rawStarX = cardPlay.IsAutoPlay
                 ? Math.Max(0, owner.PlayerCombatState?.Stars ?? 0)
                 : cardModel.ResolveStarXValue();
-            values[SsaPrelude.StarXValue.Name] = sxVal;
+            values[SsaPrelude.StarXValue.Name] = ApplyResourceXModifiers(
+                owner, combatState, cardModel, "star", rawStarX, applySts2Hook: cardPlay.IsAutoPlay);
         }
 
         // Resolve optional / mod-declared pre-play costs (star gates / spend-all-X etc.)
-        await ResolvePrePlayCostsAsync(owner, ssaCard, values, cardPlay.IsAutoPlay);
+        await ResolvePrePlayCostsAsync(owner, combatState, cardModel, ssaCard, values, cardPlay.IsAutoPlay, isReplay);
 
         // Execute Prelude (non-energy setup queries/gates; standard energy spend is already performed by STS2 Play)
         await ExecuteRegionAsync(
@@ -154,7 +730,7 @@ internal static class SsaSts2Executor
             values, choiceContext, cardPlay,
             suppressPreludeEnergySpend: true,
             isAutoPlay: cardPlay.IsAutoPlay,
-            isReplay: false);
+            isReplay: isReplay);
 
         // Execute Body
         await ExecuteRegionAsync(
@@ -162,7 +738,7 @@ internal static class SsaSts2Executor
             values, choiceContext, cardPlay,
             suppressPreludeEnergySpend: false,
             isAutoPlay: cardPlay.IsAutoPlay,
-            isReplay: false);
+            isReplay: isReplay);
     }
 
     public static async Task ExecutePassivesForEventAsync(
@@ -350,20 +926,41 @@ internal static class SsaSts2Executor
 
     private static async Task ResolvePrePlayCostsAsync(
         Player owner,
+        ICombatState combatState,
+        SsaCardModel cardModel,
         SsaCard ssaCard,
         Dictionary<string, object?> values,
-        bool isAutoPlay)
+        bool isAutoPlay,
+        bool isReplay)
     {
         if (ssaCard.Shell.PrePlayCosts is not { Count: > 0 } specs) return;
 
+        var commitSnapshot = isReplay ? cardModel.LastSeriesPrePlayCommit : new Dictionary<string, object?>(StringComparer.Ordinal);
+
         foreach (var spec in specs)
         {
-            if (isAutoPlay && spec.BypassOnAutoPlay)
+            if (isReplay && spec.InheritBoundValuesOnReplay && commitSnapshot is not null)
+            {
+                if (!string.IsNullOrEmpty(spec.BoundActivatedVar) && commitSnapshot.TryGetValue(spec.BoundActivatedVar, out var actVal))
+                    values[spec.BoundActivatedVar] = actVal;
+                if (!string.IsNullOrEmpty(spec.BoundAmountVar) && commitSnapshot.TryGetValue(spec.BoundAmountVar, out var amtVal))
+                    values[spec.BoundAmountVar] = amtVal;
+                if (commitSnapshot.TryGetValue($"%pre_x_spent_{spec.ResourceId}", out var preSpent))
+                    values[$"%pre_x_spent_{spec.ResourceId}"] = preSpent;
+                continue;
+            }
+
+            if ((isAutoPlay && spec.BypassOnAutoPlay) || (isReplay && spec.BypassOnReplay))
             {
                 if (!string.IsNullOrEmpty(spec.BoundActivatedVar))
                     values[spec.BoundActivatedVar] = true;
                 if (spec.Kind == PrePlayCostKind.SpendAllX && !string.IsNullOrEmpty(spec.BoundAmountVar))
-                    values[spec.BoundAmountVar] = QueryResource(owner, spec.ResourceId);
+                {
+                    var availX = QueryResource(owner, spec.ResourceId);
+                    var modX = ApplyResourceXModifiers(owner, combatState, cardModel, spec.ResourceId, availX, applySts2Hook: true);
+                    values[spec.BoundAmountVar] = modX;
+                    values[$"%pre_x_spent_{spec.ResourceId}"] = modX;
+                }
                 continue;
             }
 
@@ -372,11 +969,18 @@ internal static class SsaSts2Executor
                 var avail = QueryResource(owner, spec.ResourceId);
                 var ok = spec.FixedAmount <= 0 || avail >= spec.FixedAmount;
                 if (ok && spec.FixedAmount > 0 && spec.ResourceId != "energy")
-                    await SpendResourceDirectAsync(new ThrowingPlayerChoiceContext(), owner, spec.ResourceId, spec.FixedAmount, null, null);
+                    await SpendResourceDirectAsync(new ThrowingPlayerChoiceContext(), owner, spec.ResourceId, spec.FixedAmount, cardModel, null);
                 if (!string.IsNullOrEmpty(spec.BoundActivatedVar))
+                {
                     values[spec.BoundActivatedVar] = ok;
+                    commitSnapshot![spec.BoundActivatedVar] = ok;
+                }
                 if (!string.IsNullOrEmpty(spec.BoundAmountVar))
-                    values[spec.BoundAmountVar] = ok ? spec.FixedAmount : 0;
+                {
+                    var boundAmt = ok ? spec.FixedAmount : 0;
+                    values[spec.BoundAmountVar] = boundAmt;
+                    commitSnapshot![spec.BoundAmountVar] = boundAmt;
+                }
             }
             else if (spec.Kind == PrePlayCostKind.SpendAllX)
             {
@@ -385,12 +989,28 @@ internal static class SsaSts2Executor
                     await PlayerCmd.SetStars(0m, owner);
                 else if (spec.ResourceId == "energy" && avail > 0)
                     await PlayerCmd.SetEnergy(0m, owner);
+                else if (avail > 0)
+                    await SpendResourceDirectAsync(new ThrowingPlayerChoiceContext(), owner, spec.ResourceId, avail, cardModel, null);
+                var finalX = ApplyResourceXModifiers(
+                    owner, combatState, cardModel, spec.ResourceId, avail,
+                    applySts2Hook: spec.ResourceId is not ("energy" or "star"));
+                values[$"%pre_x_spent_{spec.ResourceId}"] = finalX;
+                commitSnapshot![$"%pre_x_spent_{spec.ResourceId}"] = finalX;
                 if (!string.IsNullOrEmpty(spec.BoundActivatedVar))
+                {
                     values[spec.BoundActivatedVar] = true;
+                    commitSnapshot[spec.BoundActivatedVar] = true;
+                }
                 if (!string.IsNullOrEmpty(spec.BoundAmountVar))
-                    values[spec.BoundAmountVar] = avail;
+                {
+                    values[spec.BoundAmountVar] = finalX;
+                    commitSnapshot[spec.BoundAmountVar] = finalX;
+                }
             }
         }
+
+        if (!isReplay)
+            cardModel.LastSeriesPrePlayCommit = commitSnapshot;
     }
 
     private static async Task<object?> ExecuteRegionAsync(
@@ -454,17 +1074,29 @@ internal static class SsaSts2Executor
                     {
                         values[sa.Result.Name] = values.GetValueOrDefault(SsaPrelude.StarXValue.Name, 0);
                     }
+                    else if (suppressPreludeEnergySpend && values.TryGetValue($"%pre_x_spent_{sa.ResourceId}", out var preX) && preX is int px)
+                    {
+                        values[sa.Result.Name] = px;
+                    }
                     else if (sa.ResourceId == "star")
                     {
                         var stars = owner.PlayerCombatState?.Stars ?? 0;
                         await PlayerCmd.SetStars(0m, owner);
-                        values[sa.Result.Name] = stars;
+                        values[sa.Result.Name] = ApplyResourceXModifiers(owner, combatState, sourceCard, "star", stars, applySts2Hook: true);
                     }
-                    else
+                    else if (sa.ResourceId == "energy")
                     {
                         var energy = owner.PlayerCombatState?.Energy ?? 0;
                         await PlayerCmd.SetEnergy(0m, owner);
-                        values[sa.Result.Name] = energy;
+                        values[sa.Result.Name] = ApplyResourceXModifiers(owner, combatState, sourceCard, "energy", energy, applySts2Hook: true);
+                    }
+                    else
+                    {
+                        var avail = QueryResource(owner, sa.ResourceId);
+                        var spent = avail > 0
+                            ? await SpendResourceDirectAsync(choiceContext, owner, sa.ResourceId, avail, sourceCard, cardPlay)
+                            : 0;
+                        values[sa.Result.Name] = ApplyResourceXModifiers(owner, combatState, sourceCard, sa.ResourceId, spent, applySts2Hook: true);
                     }
                     break;
 
@@ -689,10 +1321,9 @@ internal static class SsaSts2Executor
                 {
                     var cards = AsCardList(values.GetValueOrDefault(tc.Cards.Name));
                     var transformed = new List<CardModel>(cards.Count);
-                    var canonical = ResolveTokenCanonicalCard(tc.TokenId);
                     foreach (var c in cards)
                     {
-                        var replacement = combatState.CreateCard(canonical, owner);
+                        var replacement = CreateTokenCard(owner, combatState, tc.TokenId);
                         await CardCmd.Transform(c, replacement);
                         transformed.Add(replacement);
                     }
@@ -734,9 +1365,16 @@ internal static class SsaSts2Executor
 
                 case ApplyRuleOp ar:
                 {
-                    var rulePower = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
                     var amt = ar.Amount is null ? 1 : EvalStaticInt(ar.Amount, values);
-                    var lifetime = ar.RuleId == "keep_block_next_turn" ? EventLifetime.ThisTurn : EventLifetime.Combat;
+                    if (RuleRuntimes.TryGetValue(ar.RuleId, out var ruleRt) && ruleRt.ApplyAsync is not null)
+                    {
+                        await ruleRt.ApplyAsync(choiceContext, owner, amt, sourceCard);
+                        break;
+                    }
+                    var rulePower = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
+                    var lifetime = RuleRuntimes.TryGetValue(ar.RuleId, out var rtMeta)
+                        ? rtMeta.Lifetime
+                        : (ar.RuleId == "keep_block_next_turn" ? EventLifetime.ThisTurn : EventLifetime.Combat);
                     rulePower.ConfigureRule(sourceCard, sourceSsaCard, ar.RuleId, amt, lifetime);
                     await PowerCmd.Apply(choiceContext, rulePower, owner.Creature, 1m, owner.Creature, sourceCard);
                     break;
@@ -1120,6 +1758,17 @@ internal static class SsaSts2Executor
             choiceContext, pile, owner, prefs, c => MatchesPredicate(c, sc.PredicateId))).ToList();
     }
 
+    private static CardModel CreateTokenCard(Player owner, ICombatState combatState, string tokenId)
+    {
+        if (TokenRuntimes.TryGetValue(tokenId, out var rt))
+        {
+            return rt.CreateInstance is not null
+                ? rt.CreateInstance(owner, combatState)
+                : combatState.CreateCard(rt.CanonicalCard(), owner);
+        }
+        return combatState.CreateCard(ResolveTokenCanonicalCard(tokenId), owner);
+    }
+
     private static List<CardModel> InstantiateTokens(
         Player owner,
         ICombatState combatState,
@@ -1127,25 +1776,35 @@ internal static class SsaSts2Executor
         Dictionary<string, object?> values)
     {
         var cnt = Math.Max(0, EvalStaticInt(tk.Count, values));
-        var canonical = ResolveTokenCanonicalCard(tk.TokenId);
         var list = new List<CardModel>(cnt);
         for (var k = 0; k < cnt; k++)
         {
-            var card = combatState.CreateCard(canonical, owner);
+            var card = CreateTokenCard(owner, combatState, tk.TokenId);
             if (tk.Upgraded && card.IsUpgradable)
                 CardCmd.Upgrade(card);
-            switch (tk.EnchantId)
+            if (!string.IsNullOrEmpty(tk.EnchantId) && EnchantRuntimes.TryGetValue(tk.EnchantId, out var encRt))
             {
-                case "sharp": CardCmd.Enchant<Sharp>(card, 1m); break;
-                case "glam": CardCmd.Enchant<Glam>(card, 1m); break;
-                case "sown": CardCmd.Enchant<Sown>(card, 1m); break;
+                encRt.Apply(card, 1m);
+            }
+            else
+            {
+                switch (tk.EnchantId)
+                {
+                    case "sharp": CardCmd.Enchant<Sharp>(card, 1m); break;
+                    case "glam": CardCmd.Enchant<Glam>(card, 1m); break;
+                    case "sown": CardCmd.Enchant<Sown>(card, 1m); break;
+                }
             }
             list.Add(card);
         }
         return list;
     }
 
-    private static CardModel ResolveTokenCanonicalCard(string tokenId) => tokenId switch
+    private static CardModel ResolveTokenCanonicalCard(string tokenId)
+    {
+        if (TokenRuntimes.TryGetValue(tokenId, out var rt))
+            return rt.CanonicalCard();
+        return tokenId switch
     {
         "shiv" => ModelDb.Card<Shiv>(),
         "soul" => ModelDb.Card<Soul>(),
@@ -1177,7 +1836,8 @@ internal static class SsaSts2Executor
         "curse_debt" => ModelDb.Card<Debt>(),
         "curse_normality" => ModelDb.Card<Normality>(),
         _ => ModelDb.Card<GiantRock>()
-    };
+        };
+    }
 
     private static async Task ExecuteModifyPowerAsync(
         Player owner,
@@ -1192,6 +1852,11 @@ internal static class SsaSts2Executor
         var targets = ResolveActors(mp.Target, owner, combatState, values).Where(a => a.IsAlive).ToList();
         foreach (var target in targets)
         {
+            if (PowerRuntimes.TryGetValue(mp.PowerId, out var powerRt))
+            {
+                await powerRt.ApplyAsync(choiceContext, target, amt, owner.Creature, sourceCard);
+                continue;
+            }
             switch (mp.PowerId)
             {
                 case "strength" or "strength_gain":
@@ -1270,6 +1935,11 @@ internal static class SsaSts2Executor
         CardModel? sourceCard = null)
     {
         if (amount <= 0) return;
+        if (ResourceRuntimes.TryGetValue(resourceId, out var resRt))
+        {
+            await resRt.GainAsync(choiceContext, owner, amount, sourceCard);
+            return;
+        }
         switch (resourceId)
         {
             case "energy": await PlayerCmd.GainEnergy(amount, owner); break;
@@ -1302,6 +1972,8 @@ internal static class SsaSts2Executor
         CardPlay? cardPlay)
     {
         if (amount <= 0) return 0;
+        if (ResourceRuntimes.TryGetValue(resourceId, out var resRt))
+            return await resRt.SpendAsync(choiceContext, owner, amount, cardSource, cardPlay);
         switch (resourceId)
         {
             case "energy":
@@ -1343,6 +2015,11 @@ internal static class SsaSts2Executor
     {
         for (var k = 0; k < count; k++)
         {
+            if (OrbRuntimes.TryGetValue(orbId, out var orbRt))
+            {
+                await orbRt.ChannelAsync(choiceContext, owner);
+                continue;
+            }
             switch (orbId)
             {
                 case "lightning": await OrbCmd.Channel<LightningOrb>(choiceContext, owner); break;
@@ -1387,7 +2064,7 @@ internal static class SsaSts2Executor
                         CardCmd.ApplyKeyword(card, StsCardKeyword.Ethereal);
                     break;
             }
-            sc.ApplyCombatModification(updated);
+            sc.ApplyCombatModification(updated, lifetime);
             return;
         }
 
@@ -1429,6 +2106,16 @@ internal static class SsaSts2Executor
 
     private static int EvaluateQueryStat(Player owner, ICombatState combatState, QueryStatOp q, Dictionary<string, object?> values)
     {
+        if (StatQueries.TryGetValue(q.StatId, out var customStat))
+        {
+            var cardArg = q.Target is TargetExpr.BoundCard bcCustom
+                ? values.GetValueOrDefault(bcCustom.CardVar.Name) as CardModel
+                : null;
+            var actorArg = q.Target is TargetExpr.BoundCard
+                ? null
+                : ResolveActors(q.Target, owner, combatState, values).FirstOrDefault();
+            return customStat(owner, combatState, actorArg, cardArg);
+        }
         if (q.Target is TargetExpr.BoundCard bc
             && values.GetValueOrDefault(bc.CardVar.Name) is CardModel card
             && q.StatId == "base_damage")
@@ -1461,18 +2148,27 @@ internal static class SsaSts2Executor
         };
     }
 
-    private static int QueryResource(Player owner, string resourceId) => resourceId switch
+    private static int QueryResource(Player owner, string resourceId)
     {
-        "energy" => owner.PlayerCombatState?.Energy ?? 0,
-        "star" => owner.PlayerCombatState?.Stars ?? 0,
-        "gold" => owner.Gold,
-        "arrow_slot" or "arrow" => owner.PlayerCombatState?.AvailableArrowCount ?? 0,
-        "hp" => owner.Creature.CurrentHp,
-        "max_hp" => owner.Creature.MaxHp,
-        _ => 0
-    };
+        if (ResourceRuntimes.TryGetValue(resourceId, out var resRt))
+            return resRt.Query(owner);
+        return resourceId switch
+        {
+            "energy" => owner.PlayerCombatState?.Energy ?? 0,
+            "star" => owner.PlayerCombatState?.Stars ?? 0,
+            "gold" => owner.Gold,
+            "arrow_slot" or "arrow" => owner.PlayerCombatState?.AvailableArrowCount ?? 0,
+            "hp" => owner.Creature.CurrentHp,
+            "max_hp" => owner.Creature.MaxHp,
+            _ => 0
+        };
+    }
 
-    private static int QueryPowerAmount(Creature actor, string powerId) => powerId switch
+    private static int QueryPowerAmount(Creature actor, string powerId)
+    {
+        if (PowerRuntimes.TryGetValue(powerId, out var powerRt))
+            return powerRt.QueryAmount(actor);
+        return powerId switch
     {
         "strength" or "strength_gain" => actor.GetPowerAmount<StrengthPower>(),
         "strength_this_turn" => actor.Powers.OfType<TemporaryStrengthPower>().Sum(p => p.Amount),
@@ -1495,10 +2191,13 @@ internal static class SsaSts2Executor
         "vulnerable" => actor.GetPowerAmount<VulnerablePower>(),
         "weak" => actor.GetPowerAmount<WeakPower>(),
         _ => 0
-    };
+        };
+    }
 
     private static int QueryCounter(Player owner, ICombatState combatState, string counterId)
     {
+        if (CounterQueries.TryGetValue(counterId, out var query))
+            return query(owner, combatState);
         var history = CombatManager.Instance.History;
         return counterId switch
         {
@@ -1539,6 +2238,8 @@ internal static class SsaSts2Executor
 
     private static bool HasOrb(Player owner, string orbId)
     {
+        if (OrbRuntimes.TryGetValue(orbId, out var orbRt) && orbRt.HasOrb is not null)
+            return orbRt.HasOrb(owner);
         var orbs = owner.PlayerCombatState?.OrbQueue.Orbs;
         if (orbs is null) return false;
         return orbId switch
@@ -1552,13 +2253,18 @@ internal static class SsaSts2Executor
         };
     }
 
-    private static IReadOnlyList<CardModel> ResolvePoolCandidates(Player owner, string poolId) => poolId switch
+    private static IReadOnlyList<CardModel> ResolvePoolCandidates(Player owner, string poolId)
     {
-        "colorless_pool" => SsaRunManager.IsAnyRunActive
-            ? ModelDb.CardPool<SsaColorlessCardPool>().AllCards.ToList()
-            : ModelDb.CardPool<ColorlessCardPool>().AllCards.ToList(),
-        _ => owner.Character.CardPool.GetUnlockedCards(owner.UnlockState, owner.RunState.CardMultiplayerConstraint).ToList()
-    };
+        if (PoolProviders.TryGetValue(poolId, out var customProvider))
+            return customProvider(owner);
+        return poolId switch
+        {
+            "colorless_pool" => SsaRunManager.IsAnyRunActive
+                ? ModelDb.CardPool<SsaColorlessCardPool>().AllCards.ToList()
+                : ModelDb.CardPool<ColorlessCardPool>().AllCards.ToList(),
+            _ => owner.Character.CardPool.GetUnlockedCards(owner.UnlockState, owner.RunState.CardMultiplayerConstraint).ToList()
+        };
+    }
 
     private static IReadOnlyList<CardModel> GetPileCards(Player owner, ZoneId zone) =>
         CardPile.Get(ToStsPileType(zone), owner)?.Cards ?? Array.Empty<CardModel>();
