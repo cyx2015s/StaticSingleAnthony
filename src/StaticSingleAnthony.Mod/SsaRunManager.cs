@@ -15,6 +15,13 @@ namespace StaticSingleAnthony.Mod;
 
 internal sealed class RegisteredCharacterHost
 {
+    public SsaCharacterRegistration Registration { get; }
+    public Type SsaPoolType { get; }
+    public IReadOnlyList<Type> SlotTypes { get; }
+    public SsaCard[] SlotCards { get; set; }
+    public SsaCard?[] SavedUpgradedSlotCards { get; set; }
+    public bool IsActiveInRun { get; set; }
+
     public RegisteredCharacterHost(
         SsaCharacterRegistration registration,
         Type ssaPoolType,
@@ -24,13 +31,8 @@ internal sealed class RegisteredCharacterHost
         SsaPoolType = ssaPoolType;
         SlotTypes = slotTypes;
         SlotCards = [];
+        SavedUpgradedSlotCards = [];
     }
-
-    public SsaCharacterRegistration Registration { get; }
-    public Type SsaPoolType { get; }
-    public IReadOnlyList<Type> SlotTypes { get; }
-    public SsaCard[] SlotCards { get; set; }
-    public bool IsActiveInRun { get; set; }
 
     public CardPoolModel PoolModel => ModelDb.GetById<CardPoolModel>(ModelDb.GetId(SsaPoolType));
 
@@ -47,14 +49,23 @@ public static class SsaRunManager
     public static SsaCostModel CostModel { get; } = new(Registry);
     public static SsaPrettyPrinter PrettyPrinter { get; } = new(Registry);
     public static SsaUpgradeRewriter UpgradeRewriter { get; } = new(Registry, CostModel);
-    public static IReadOnlyList<SsaCard> VanillaIroncladReference { get; } = IroncladCatalog.BuildAll();
+    public static IReadOnlyList<SsaCard> VanillaIroncladReference => VanillaCatalogRegistry.Ironclad;
+    private static readonly Lazy<IReadOnlyList<SsaPortraitSource>> RuntimePortraitSources = new(BuildRuntimePortraitSources);
 
     private static readonly object Sync = new();
     private static readonly Dictionary<string, RegisteredCharacterHost> Hosts = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<Type, string> CharacterTypeToId = new();
     private static readonly Dictionary<Type, string> OriginalPoolTypeToId = new();
+    private static readonly Dictionary<ModelId, (string CharacterId, int Slot)> GeneratedModelIdLookup = new();
+    private static string? _cachedSnapshotKey;
+    private static string? _cachedSnapshotPayload;
     private static bool _builtInsRegistered;
     private static bool _defaultsInitialized;
+
+    public sealed record RuntimePoolSnapshotState(
+        int ActiveSeed,
+        SynthesisFreedomMode FreedomMode,
+        IReadOnlyDictionary<string, (SsaCard[] BaseCards, SsaCard?[] UpgradedCards, bool IsActive)> HostStates);
 
     public static int ActiveSeed { get; private set; }
     public static SynthesisFreedomMode FreedomMode { get; set; } = SynthesisFreedomMode.VanillaCurated;
@@ -84,6 +95,7 @@ public static class SsaRunManager
                 typeof(SilentCardPool),
                 "silent", "card_frame_green", new Color("5EBD00"), new Color("1A6625"),
                 typeof(StrikeSilent), typeof(DefendSilent), typeof(Accuracy),
+                ReferenceCards: VanillaCatalogRegistry.Silent,
                 CustomCardSlotTypes: SsaCardRegistry.SilentTypes,
                 CustomSsaCardPoolType: typeof(SsaSilentCardPool),
                 LibraryFilterResolver: lib => GetLibraryFilter(lib, "_silentFilter")));
@@ -94,6 +106,7 @@ public static class SsaRunManager
                 typeof(DefectCardPool),
                 "defect", "card_frame_blue", new Color("3EB3ED"), new Color("1D5673"),
                 typeof(StrikeDefect), typeof(DefendDefect), typeof(MegaCrit.Sts2.Core.Models.Cards.Buffer),
+                ReferenceCards: VanillaCatalogRegistry.Defect,
                 CustomCardSlotTypes: SsaCardRegistry.DefectTypes,
                 CustomSsaCardPoolType: typeof(SsaDefectCardPool),
                 LibraryFilterResolver: lib => GetLibraryFilter(lib, "_defectFilter")));
@@ -104,6 +117,7 @@ public static class SsaRunManager
                 typeof(NecrobinderCardPool),
                 "necrobinder", "card_frame_pink", new Color("CD4EED"), new Color("803367"),
                 typeof(StrikeNecrobinder), typeof(DefendNecrobinder), typeof(Calcify),
+                ReferenceCards: VanillaCatalogRegistry.Necrobinder,
                 CustomCardSlotTypes: SsaCardRegistry.NecrobinderTypes,
                 CustomSsaCardPoolType: typeof(SsaNecrobinderCardPool),
                 LibraryFilterResolver: lib => GetLibraryFilter(lib, "_necrobinderFilter")));
@@ -114,6 +128,7 @@ public static class SsaRunManager
                 typeof(RegentCardPool),
                 "regent", "card_frame_orange", new Color("E36600"), new Color("803D0E"),
                 typeof(StrikeRegent), typeof(DefendRegent), typeof(ChildOfTheStars),
+                ReferenceCards: VanillaCatalogRegistry.Regent,
                 CustomCardSlotTypes: SsaCardRegistry.RegentTypes,
                 CustomSsaCardPoolType: typeof(SsaRegentCardPool),
                 LibraryFilterResolver: lib => GetLibraryFilter(lib, "_regentFilter")));
@@ -134,6 +149,7 @@ public static class SsaRunManager
                 typeof(ColorlessCardPool),
                 "colorless", "card_frame_colorless", new Color("A3A3A3FF"), new Color("5C5440"),
                 typeof(Alchemize), typeof(Equilibrium), typeof(Automation),
+                ReferenceCards: VanillaCatalogRegistry.Colorless,
                 CustomCardSlotTypes: SsaCardRegistry.ColorlessTypes,
                 CustomSsaCardPoolType: typeof(SsaColorlessCardPool),
                 LibraryFilterResolver: lib => GetLibraryFilter(lib, "_colorlessFilter"),
@@ -172,13 +188,22 @@ public static class SsaRunManager
 
         var host = new RegisteredCharacterHost(registration, poolType, slotTypes);
         Hosts[charId] = host;
+        for (var i = 0; i < slotTypes.Count; i++)
+            GeneratedModelIdLookup[ModelDb.GetId(slotTypes[i])] = (charId, i);
         if (registration.CharacterType is not null)
             CharacterTypeToId[registration.CharacterType] = charId;
         OriginalPoolTypeToId[registration.OriginalCardPoolType] = charId;
     }
 
+    private static void InvalidateSnapshotCache()
+    {
+        _cachedSnapshotKey = null;
+        _cachedSnapshotPayload = null;
+    }
+
     public static void InitializeDefaults()
     {
+        SsaModSettings.EnsureLoaded();
         EnsureBuiltInsRegistered();
         lock (Sync)
         {
@@ -212,6 +237,7 @@ public static class SsaRunManager
         }
 
         InstallAllDescriptions();
+        InvalidateSnapshotCache();
         Log.Info($"[StaticSingleAnthony] Activated [{string.Join(", ", activeSet)}] (+colorless) with {totalGenerated} generated SSA cards for seed {seed}.");
     }
 
@@ -219,6 +245,220 @@ public static class SsaRunManager
     {
         foreach (var host in Hosts.Values)
             host.IsActiveInRun = false;
+        InvalidateSnapshotCache();
+    }
+
+    public static bool TryGetSavedUpgrade(string characterId, int slot, out SsaCard? upgraded)
+    {
+        upgraded = null;
+        if (!Hosts.TryGetValue(characterId, out var host)) return false;
+        if ((uint)slot >= (uint)host.SavedUpgradedSlotCards.Length) return false;
+        upgraded = host.SavedUpgradedSlotCards[slot];
+        return upgraded is not null;
+    }
+
+    public static bool IsGeneratedCardModelId(ModelId? id) =>
+        id is not null && GeneratedModelIdLookup.ContainsKey(id);
+
+    internal static bool IsSnapshotCacheCurrent(string payload) =>
+        IsAnyRunActive && string.Equals(_cachedSnapshotPayload, payload, StringComparison.Ordinal);
+
+    internal static void PrimeSnapshotCache(string payload)
+    {
+        _cachedSnapshotKey = $"{ActiveSeed}|{FreedomMode}|{string.Join(',', Hosts.Values.Where(h => h.IsActiveInRun).Select(h => h.Registration.Profile.CharacterId))}";
+        _cachedSnapshotPayload = payload;
+    }
+
+    public static SsaPoolSnapshotEnvelope BuildSnapshotEnvelope()
+    {
+        EnsureBuiltInsRegistered();
+        var activeHosts = Hosts.Values.Where(h => h.IsActiveInRun).ToList();
+        var activeIds = activeHosts.Select(h => h.Registration.Profile.CharacterId).ToArray();
+        var pools = new List<SsaSavedCharacterPool>(activeHosts.Count);
+        foreach (var host in activeHosts)
+        {
+            var slots = new SsaSavedCardSlot[host.SlotCards.Length];
+            for (var i = 0; i < host.SlotCards.Length; i++)
+            {
+                var upg = (uint)i < (uint)host.SavedUpgradedSlotCards.Length
+                    ? host.SavedUpgradedSlotCards[i]
+                    : null;
+                slots[i] = new SsaSavedCardSlot(i, host.SlotCards[i], upg);
+            }
+            pools.Add(new SsaSavedCharacterPool(host.Registration.Profile.CharacterId, slots));
+        }
+
+        return new SsaPoolSnapshotEnvelope(
+            SsaPoolSnapshotCodec.CurrentSchemaVersion,
+            ActiveSeed,
+            FreedomMode.ToString(),
+            activeIds,
+            pools);
+    }
+
+    public static string? ExportSnapshotPayload()
+    {
+        if (!IsAnyRunActive) return null;
+        var activeIds = string.Join(',', Hosts.Values.Where(h => h.IsActiveInRun).Select(h => h.Registration.Profile.CharacterId));
+        var cacheKey = $"{ActiveSeed}|{FreedomMode}|{activeIds}";
+        if (string.Equals(_cachedSnapshotKey, cacheKey, StringComparison.Ordinal) && _cachedSnapshotPayload is not null)
+            return _cachedSnapshotPayload;
+
+        var encoded = SsaPoolSnapshotCodec.Encode(BuildSnapshotEnvelope());
+        _cachedSnapshotKey = cacheKey;
+        _cachedSnapshotPayload = encoded;
+        return encoded;
+    }
+
+    public static string? ExportCompactHistoryPayload(IEnumerable<ModelId> deckModelIds)
+    {
+        if (!IsAnyRunActive) return null;
+        var entrySet = deckModelIds.Select(id => id.Entry).ToHashSet(StringComparer.Ordinal);
+        var resolvers = new Dictionary<string, Func<int, string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var host in Hosts.Values)
+        {
+            var slotTypes = host.SlotTypes;
+            resolvers[host.Registration.Profile.CharacterId] = slot =>
+                (uint)slot < (uint)slotTypes.Count ? ModelDb.GetId(slotTypes[slot]).Entry : string.Empty;
+        }
+        var compact = SsaPoolSnapshotCodec.CompactForHistory(BuildSnapshotEnvelope(), entrySet, resolvers);
+        return SsaPoolSnapshotCodec.Encode(compact);
+    }
+
+    public static SsaSnapshotRestoreResult RestoreFromSnapshotPayload(
+        string? payload,
+        int fallbackSeed,
+        IEnumerable<string> expectedActiveCharacters,
+        bool isHistoryView = false)
+    {
+        EnsureBuiltInsRegistered();
+        if (!SsaPoolSnapshotCodec.TryDecode(payload, out var envelope, out var decodeErr) || envelope is null)
+        {
+            return new SsaSnapshotRestoreResult(false, 0, string.Empty, 0, 0, decodeErr);
+        }
+
+        var restored = 0;
+        var rejected = 0;
+        var restoredSlotKeys = new List<(string CharacterId, int Slot)>();
+
+        lock (Sync)
+        {
+            if (Enum.TryParse<SynthesisFreedomMode>(envelope.FreedomMode, ignoreCase: true, out var parsedMode))
+                FreedomMode = parsedMode;
+            ActiveSeed = envelope.Seed != 0 ? envelope.Seed : fallbackSeed;
+            _defaultsInitialized = true;
+
+            var activeSet = new HashSet<string>(envelope.ActiveCharacters, StringComparer.OrdinalIgnoreCase);
+            foreach (var ch in expectedActiveCharacters)
+                activeSet.Add(ch);
+
+            foreach (var host in Hosts.Values)
+            {
+                var shouldActivate = activeSet.Contains(host.Registration.Profile.CharacterId)
+                    || (host.Registration.IsColorless && activeSet.Count > 0);
+                host.IsActiveInRun = shouldActivate;
+            }
+
+            foreach (var savedPool in envelope.Pools)
+            {
+                if (!Hosts.TryGetValue(savedPool.CharacterId, out var host))
+                {
+                    rejected += savedPool.Cards.Count;
+                    continue;
+                }
+
+                host.IsActiveInRun = true;
+                var targetLen = host.SlotTypes.Count;
+                if (host.SlotCards.Length != targetLen)
+                {
+                    var nextBase = new SsaCard[targetLen];
+                    var nextUpg = new SsaCard?[targetLen];
+                    Array.Copy(host.SlotCards, nextBase, Math.Min(host.SlotCards.Length, targetLen));
+                    Array.Copy(host.SavedUpgradedSlotCards, nextUpg, Math.Min(host.SavedUpgradedSlotCards.Length, targetLen));
+                    host.SlotCards = nextBase;
+                    host.SavedUpgradedSlotCards = nextUpg;
+                }
+
+                foreach (var entry in savedPool.Cards)
+                {
+                    if ((uint)entry.Slot >= (uint)targetLen)
+                    {
+                        rejected++;
+                        continue;
+                    }
+                    var vBase = SsaValidator.Validate(entry.BaseCard);
+                    if (!vBase.IsValid)
+                    {
+                        rejected++;
+                        Log.Warn($"[StaticSingleAnthony] Rejected invalid saved SSA card {savedPool.CharacterId}#{entry.Slot}: {string.Join("; ", vBase.Errors)}");
+                        continue;
+                    }
+
+                    SsaCard? validUpg = null;
+                    if (entry.UpgradedCard is not null && SsaValidator.Validate(entry.UpgradedCard).IsValid)
+                        validUpg = entry.UpgradedCard;
+
+                    host.SlotCards[entry.Slot] = entry.BaseCard;
+                    host.SavedUpgradedSlotCards[entry.Slot] = validUpg;
+                    restoredSlotKeys.Add((savedPool.CharacterId, entry.Slot));
+                    restored++;
+                }
+            }
+
+            // Fill any missing slots defensively so non-history pools remain complete if new slots were added in a newer version
+            if (!isHistoryView)
+            {
+                foreach (var host in Hosts.Values.Where(h => h.IsActiveInRun && h.SlotCards.Any(c => c is null)))
+                {
+                    var orig = host.SlotCards.ToArray();
+                    GeneratePoolForHost(host, ActiveSeed, activateRun: true);
+                    for (var i = 0; i < Math.Min(orig.Length, host.SlotCards.Length); i++)
+                    {
+                        if (orig[i] is not null)
+                            host.SlotCards[i] = orig[i];
+                    }
+                }
+            }
+        }
+
+        InstallAllDescriptions();
+        if (!isHistoryView && payload is not null)
+            PrimeSnapshotCache(payload);
+        else
+            InvalidateSnapshotCache();
+
+        return new SsaSnapshotRestoreResult(
+            Success: restored > 0 || envelope.Pools.Count == 0,
+            SavedSchemaVersion: envelope.SchemaVersion,
+            SavedModVersion: envelope.ModVersion,
+            RestoredCards: restored,
+            RejectedCards: rejected);
+    }
+
+    internal static RuntimePoolSnapshotState CaptureRuntimeState()
+    {
+        var dict = new Dictionary<string, (SsaCard[] BaseCards, SsaCard?[] UpgradedCards, bool IsActive)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (id, host) in Hosts)
+            dict[id] = (host.SlotCards.ToArray(), host.SavedUpgradedSlotCards.ToArray(), host.IsActiveInRun);
+        return new RuntimePoolSnapshotState(ActiveSeed, FreedomMode, dict);
+    }
+
+    internal static void RestoreRuntimeState(RuntimePoolSnapshotState state)
+    {
+        lock (Sync)
+        {
+            ActiveSeed = state.ActiveSeed;
+            FreedomMode = state.FreedomMode;
+            foreach (var (id, saved) in state.HostStates)
+            {
+                if (!Hosts.TryGetValue(id, out var host)) continue;
+                host.SlotCards = saved.BaseCards.ToArray();
+                host.SavedUpgradedSlotCards = saved.UpgradedCards.ToArray();
+                host.IsActiveInRun = saved.IsActive;
+            }
+            InvalidateSnapshotCache();
+        }
+        InstallAllDescriptions();
     }
 
     public static SsaCard GetSlot(string characterId, int slot)
@@ -316,24 +556,98 @@ public static class SsaRunManager
         var report = synth.GenerateCharacterPool(profile with { Frequency = freq }, host.Registration.ReferenceCards, balanced: true);
         var cap = Math.Min(host.SlotTypes.Count, report.Entries.Count);
         var slots = new SsaCard[cap];
+        var upgradedSlots = new SsaCard?[cap];
         var prefix = profile.CharacterId.Length >= 2 ? profile.CharacterId[..2].ToUpperInvariant() : "EX";
+
+        var identityRng = new Random(seed ^ StableCharacterHash(profile.CharacterId));
+        var baseCards = report.Entries.Take(cap).Select(e => e.BaseCard).ToArray();
+        var portraits = SsaPortraitSelector.SelectPoolPortraits(
+            profile.CharacterId,
+            baseCards,
+            identityRng,
+            RuntimePortraitSources.Value,
+            randomPortraits: SsaModSettings.RandomPortraits);
+
+        var nameReference = host.Registration.ReferenceCards?.ToArray()
+            ?? VanillaCatalogRegistry.GetByCharacter(profile.CharacterId);
+        var usedZh = new HashSet<string>(StringComparer.Ordinal);
+        var usedEn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         for (var i = 0; i < cap; i++)
         {
             var entry = report.Entries[i];
-            var (zhTitle, enTitle) = SynthesizeTitle(entry.BaseCard, i + 1);
+            var portrait = portraits[i];
+            var name = SsaCardNameGenerator.Generate(
+                entry.BaseCard,
+                nameReference,
+                identityRng,
+                usedZh,
+                usedEn);
+
             slots[i] = entry.BaseCard with
             {
                 Shell = entry.BaseCard.Shell with
                 {
                     Id = $"SSA_{prefix}_{i:D3}",
-                    ChineseTitle = zhTitle,
-                    EnglishTitle = enTitle
+                    ChineseTitle = name.Chinese,
+                    EnglishTitle = name.English,
+                    PortraitPath = portrait.PortraitPath,
+                    PortraitSourceId = portrait.PortraitSourceId
+                }
+            };
+            upgradedSlots[i] = entry.UpgradedCard with
+            {
+                Shell = entry.UpgradedCard.Shell with
+                {
+                    Id = $"SSA_{prefix}_{i:D3}",
+                    ChineseTitle = name.Chinese,
+                    EnglishTitle = name.English,
+                    PortraitPath = portrait.PortraitPath,
+                    PortraitSourceId = portrait.PortraitSourceId
                 }
             };
         }
 
         host.SlotCards = slots;
+        host.SavedUpgradedSlotCards = upgradedSlots;
+    }
+
+    private static int StableCharacterHash(string characterId)
+    {
+        unchecked
+        {
+            var h = 2166136261u;
+            foreach (var c in characterId)
+                h = (h ^ c) * 16777619u;
+            return (int)h;
+        }
+    }
+
+    private static IReadOnlyList<SsaPortraitSource> BuildRuntimePortraitSources()
+    {
+        var defaults = SsaPortraitSelector.BuildDefaultSources();
+        Dictionary<string, CardModel> byName;
+        try
+        {
+            byName = ModelDb.AllCards
+                .Where(c => c is not SsaCardModel)
+                .ToDictionary(c => c.GetType().Name, StringComparer.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return defaults;
+        }
+
+        var result = new SsaPortraitSource[defaults.Count];
+        for (var i = 0; i < defaults.Count; i++)
+        {
+            var d = defaults[i];
+            var path = byName.TryGetValue(d.CardId, out var model) && !string.IsNullOrEmpty(model.PortraitPath)
+                ? model.PortraitPath
+                : d.DefaultPortraitPath;
+            result[i] = d with { DefaultPortraitPath = path };
+        }
+        return result;
     }
 
     internal static void InstallAllDescriptions()
@@ -370,46 +684,4 @@ public static class SsaRunManager
 
     private static NCardPoolFilter? GetLibraryFilter(NCardLibrary library, string fieldName) =>
         HarmonyLib.AccessTools.Field(typeof(NCardLibrary), fieldName)?.GetValue(library) as NCardPoolFilter;
-
-    private static (string Zh, string En) SynthesizeTitle(SsaCard card, int index)
-    {
-        var ops = FlattenOps(card.Body).ToArray();
-        var zhTag = ops.OfType<OnEventOp>().Any() ? "响应"
-            : ops.OfType<ForEachOp>().Any() ? "燃尽"
-            : ops.OfType<IfOp>().Any() ? "抉择"
-            : ops.OfType<RatioScaleOp>().Any() ? "倍率"
-            : ops.OfType<ChannelOrbOp>().Any() ? "充能"
-            : ops.OfType<ModifyCardOp>().Any() ? "淬炼"
-            : ops.OfType<ExhaustCardsOp>().Any() ? "余烬"
-            : "直击";
-        var enTag = ops.OfType<OnEventOp>().Any() ? "Echo"
-            : ops.OfType<ForEachOp>().Any() ? "Pyre"
-            : ops.OfType<IfOp>().Any() ? "Split"
-            : ops.OfType<RatioScaleOp>().Any() ? "Scale"
-            : ops.OfType<ChannelOrbOp>().Any() ? "Orb"
-            : ops.OfType<ModifyCardOp>().Any() ? "Forge"
-            : ops.OfType<ExhaustCardsOp>().Any() ? "Cinder"
-            : "Direct";
-        var core = card.Shell.Type switch
-        {
-            IRCardType.Attack => ("斩", "Blade"),
-            IRCardType.Skill => ("式", "Form"),
-            IRCardType.Power => ("印", "Sigil"),
-            _ => ("牌", "Card")
-        };
-        return ($"SSA·{zhTag}{core.Item1}#{index:D2}", $"SSA {enTag} {core.Item2} #{index:D2}");
-    }
-
-    private static IEnumerable<SsaOp> FlattenOps(SsaRegion region)
-    {
-        foreach (var op in region.Operations)
-        {
-            yield return op;
-            foreach (var (_, child) in op.ChildRegions())
-            {
-                foreach (var inner in FlattenOps(child))
-                    yield return inner;
-            }
-        }
-    }
 }

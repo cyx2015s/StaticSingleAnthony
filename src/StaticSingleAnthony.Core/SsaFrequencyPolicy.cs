@@ -127,6 +127,7 @@ public sealed class SsaFrequencyTracker
 
     public double PowerSlotWeight(PowerDescriptor pd)
     {
+        if (!pd.AllowInSynthesis) return 0.0;
         var baseW = pd.AllowedCharacters is { Count: > 0 } ? 3.5 : 1.0;
         return baseW * _config.GetMultiplier(_config.PowerWeights, pd.Id);
     }
@@ -142,6 +143,7 @@ public sealed class SsaFrequencyTracker
 
     public double PredicateSlotWeight(CardPredicateDescriptor pred)
     {
+        if (!pred.AllowInSynthesis) return 0.0;
         var baseW = pred.AllowedCharacters is { Count: > 0 } ? 3.0 : 1.0;
         return baseW * _config.GetMultiplier(_config.PredicateWeights, pred.Id);
     }
@@ -155,6 +157,7 @@ public sealed class SsaFrequencyTracker
 
     public double CounterSlotWeight(CounterDescriptor counter)
     {
+        if (!counter.AllowInSynthesis) return 0.0;
         var baseW = counter.AllowedCharacters is { Count: > 0 } ? 2.5 : 1.0;
         return baseW * _config.GetMultiplier(_config.CounterWeights, counter.Id);
     }

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace StaticSingleAnthony.IR;
 
 /// <summary>
@@ -12,6 +14,62 @@ public sealed record SsaRegion(
         new(parameters, operations);
 }
 
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "$op")]
+[JsonDerivedType(typeof(QueryStatOp), "query_stat")]
+[JsonDerivedType(typeof(QueryResourceOp), "query_resource")]
+[JsonDerivedType(typeof(RatioScaleOp), "ratio_scale")]
+[JsonDerivedType(typeof(HasOrbOp), "has_orb")]
+[JsonDerivedType(typeof(CompareIntOp), "compare_int")]
+[JsonDerivedType(typeof(FilterZoneOp), "filter_zone")]
+[JsonDerivedType(typeof(CheckCardOp), "check_card")]
+[JsonDerivedType(typeof(SelectCardsOp), "select_cards")]
+[JsonDerivedType(typeof(SamplePoolOp), "sample_pool")]
+[JsonDerivedType(typeof(InstantiateTokenOp), "instantiate_token")]
+[JsonDerivedType(typeof(CloneCardOp), "clone_card")]
+[JsonDerivedType(typeof(QueryPowerOp), "query_power")]
+[JsonDerivedType(typeof(QueryCounterOp), "query_counter")]
+[JsonDerivedType(typeof(AddIntOp), "add_int")]
+[JsonDerivedType(typeof(RequireResourceOp), "require_resource")]
+[JsonDerivedType(typeof(SampleZoneOp), "sample_zone")]
+[JsonDerivedType(typeof(PeekZoneOp), "peek_zone")]
+[JsonDerivedType(typeof(CountBagOp), "count_bag")]
+[JsonDerivedType(typeof(DealDamageOp), "deal_damage")]
+[JsonDerivedType(typeof(GainBlockOp), "gain_block")]
+[JsonDerivedType(typeof(DrawCardsOp), "draw_cards")]
+[JsonDerivedType(typeof(DiscardCardsOp), "discard_cards")]
+[JsonDerivedType(typeof(ExhaustCardsOp), "exhaust_cards")]
+[JsonDerivedType(typeof(MoveCardsOp), "move_cards")]
+[JsonDerivedType(typeof(UpgradeCardsOp), "upgrade_cards")]
+[JsonDerivedType(typeof(ModifyPowerOp), "modify_power")]
+[JsonDerivedType(typeof(GainResourceOp), "gain_resource")]
+[JsonDerivedType(typeof(SpendResourceOp), "spend_resource")]
+[JsonDerivedType(typeof(TrySpendResourceOp), "try_spend_resource")]
+[JsonDerivedType(typeof(QueryPlayFlagOp), "query_play_flag")]
+[JsonDerivedType(typeof(BoolConstOp), "bool_const")]
+[JsonDerivedType(typeof(BoolCombineOp), "bool_combine")]
+[JsonDerivedType(typeof(YieldOp), "yield")]
+[JsonDerivedType(typeof(ChannelOrbOp), "channel_orb")]
+[JsonDerivedType(typeof(AutoPlayOp), "auto_play")]
+[JsonDerivedType(typeof(ApplyRuleOp), "apply_rule")]
+[JsonDerivedType(typeof(ModifyCardCostRuleOp), "modify_card_cost_rule")]
+[JsonDerivedType(typeof(DamageMultiplierRuleOp), "damage_mult_rule")]
+[JsonDerivedType(typeof(TurnActionLimitOp), "turn_action_limit")]
+[JsonDerivedType(typeof(TurnCardMultiplierOp), "turn_card_mult")]
+[JsonDerivedType(typeof(ModifyCardOp), "modify_card")]
+[JsonDerivedType(typeof(ReplayCardOp), "replay_card")]
+[JsonDerivedType(typeof(DrawUntilOp), "draw_until")]
+[JsonDerivedType(typeof(TransformCardsOp), "transform_cards")]
+[JsonDerivedType(typeof(RequireGateOp), "require_gate")]
+[JsonDerivedType(typeof(SpendAllResourceOp), "spend_all_resource")]
+[JsonDerivedType(typeof(IfOp), "if")]
+[JsonDerivedType(typeof(RepeatOp), "repeat")]
+[JsonDerivedType(typeof(ForEachOp), "for_each")]
+[JsonDerivedType(typeof(ReadStateOp), "read_state")]
+[JsonDerivedType(typeof(WriteStateOp), "write_state")]
+[JsonDerivedType(typeof(RemoveSelfPowerOp), "remove_self_power")]
+[JsonDerivedType(typeof(OnEventOp), "on_event")]
+[JsonDerivedType(typeof(CallSnippetOp), "call_snippet")]
+[JsonDerivedType(typeof(CustomOp), "custom")]
 public abstract record SsaOp
 {
     public virtual SsaValue? Output => null;
@@ -574,6 +632,7 @@ public sealed record CustomOp(
         Regions is null ? [] : Regions.Select(kv => (kv.Key, kv.Value));
 }
 
+[method: JsonConstructor]
 public sealed record SsaCard(
     CardShell Shell,
     IReadOnlyList<SsaValue> EnvParameters,
@@ -600,9 +659,8 @@ public sealed record SsaCard(
             new("%self", SsaType.CardRef)
         };
         if (target == TargetMode.SingleEnemy) list.Add(new("%target", SsaType.Actor));
-        // NOTE: When Prelude binds %x_energy via SpendAllResourceOp/IfOp, omit %x_energy from EnvParameters
-        // unless explicit legacy callers still ask for pre-bound X parameters; Prelude avoids duplicate defs.
-        if (hasStarX) list.Add(new("%x_star", SsaType.Int));
+        // NOTE: Prelude binds %x_energy and %x_star via SpendAllResourceOp/IfOp, so omit them from EnvParameters
+        // to preserve strict SSA single-assignment when combined with SsaPrelude.FromShell(shell).
         if (prePlayCosts is not null)
         {
             foreach (var p in prePlayCosts)

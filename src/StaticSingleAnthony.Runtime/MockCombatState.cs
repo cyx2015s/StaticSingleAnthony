@@ -37,6 +37,7 @@ public sealed class MockActor(string name, int hp, int maxHp)
     public int EmbeddedArrows { get; set; }
     public Dictionary<string, int> Powers { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, Dictionary<string, object?>> PowerExtraState { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, int> SameCardDoubleDamage { get; } = new(StringComparer.Ordinal);
     public bool IsAlive => Hp > 0;
 
     public void SetPowerExtra(string powerId, string key, object? value)
@@ -240,6 +241,15 @@ public sealed class MockCombatState
     public int MelodyWahPlayedThisTurn { get; internal set; }
     public int MelodyChoPlayedThisTurn { get; internal set; }
     public int MelodyKiPlayedThisTurn { get; internal set; }
+    public int CardsDrawnThisCombat { get; internal set; }
+    public int CardsDrawnThisTurn { get; internal set; }
+    public int CardsPlayedCombat { get; internal set; }
+    public int CardsGeneratedCombat { get; internal set; }
+    public int LightningChanneledCombat { get; internal set; }
+    public bool DoomAppliedThisTurn { get; internal set; }
+    public bool StatusDrawnThisTurn { get; internal set; }
+    public Dictionary<string, int> SameCardDamageBoostByCardId { get; } = new(StringComparer.Ordinal);
+    public int DoubleDamageNextTurnArmingTurn { get; set; } = -1;
     public List<MockCardInstance> PlayedCardsThisTurn { get; } = [];
     public Random CombatRng { get; } = new(42);
 
@@ -270,6 +280,14 @@ public sealed class MockCombatState
             + (MelodyChoPlayedThisTurn > 0 ? 1 : 0)
             + (MelodyKiPlayedThisTurn > 0 ? 1 : 0),
         "cards_with_strike_tag_or_name" => AllDeckZones().Count(IsStrikeCard),
+        "cards_drawn_this_combat" => CardsDrawnThisCombat,
+        "cards_drawn_this_turn" => CardsDrawnThisTurn,
+        "cards_played_combat" => CardsPlayedCombat,
+        "cards_generated_combat" => CardsGeneratedCombat,
+        "star_cost_cards_owned" => AllDeckZones().Count(c =>
+            c.CurrentCardDefinition.Shell.StarCost > 0 || c.CurrentCardDefinition.Shell.HasStarCostX),
+        "lightning_channeled_combat" => LightningChanneledCombat,
+        "enemies_count" => Enemies.Count(e => e.IsAlive),
         _ => 0
         };
     }
@@ -310,6 +328,17 @@ public sealed class MockCombatState
             c.CurrentCardDefinition.Shell.Id.StartsWith("tok_curse_", StringComparison.Ordinal)
             || HasKeywordTag(c, "curse");
         PredicateEvaluators["ethereal"] = c => c.CurrentCardDefinition.Shell.Keywords.Contains(CardKeyword.Ethereal);
+        PredicateEvaluators["soul"] = c =>
+            string.Equals(c.CurrentCardDefinition.Shell.Id, "tok_soul", StringComparison.Ordinal)
+            || HasKeywordTag(c, "soul");
+        PredicateEvaluators["zero_cost"] = c =>
+            c.CurrentCardDefinition.Shell.Cost == 0 && !c.CurrentCardDefinition.Shell.HasEnergyCostX;
+        PredicateEvaluators["non_zero_cost"] = c =>
+            c.CurrentCardDefinition.Shell.Cost != 0 || c.CurrentCardDefinition.Shell.HasEnergyCostX;
+        PredicateEvaluators["rare"] = c => c.CurrentCardDefinition.Shell.Rarity == CardRarity.Rare;
+        PredicateEvaluators["colorless"] = c => HasKeywordTag(c, "colorless");
+        PredicateEvaluators["attack_or_skill"] = c => c.CurrentCardDefinition.Shell.Type is CardType.Attack or CardType.Skill;
+        PredicateEvaluators["cost_at_least_2"] = c => c.CurrentCardDefinition.Shell.Cost >= 2;
 
         EventDetectors["card_played"] = _ => true;
     }

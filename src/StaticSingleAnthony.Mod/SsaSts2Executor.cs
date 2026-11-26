@@ -9,6 +9,7 @@ using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.Powers;
 using MegaCrit.Sts2.Core.Factories;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Hooks;
@@ -26,6 +27,7 @@ using StaticSingleAnthony.Core;
 using StaticSingleAnthony.IR;
 using SsaDamageProps = StaticSingleAnthony.IR.DamageProps;
 using StsCardKeyword = MegaCrit.Sts2.Core.Entities.Cards.CardKeyword;
+using StsCardRarity = MegaCrit.Sts2.Core.Entities.Cards.CardRarity;
 using StsCardType = MegaCrit.Sts2.Core.Entities.Cards.CardType;
 
 namespace StaticSingleAnthony.Mod;
@@ -48,6 +50,7 @@ internal static class SsaSts2Executor
 {
     private const int MaximumTriggerDepth = 64;
     private static int _triggerDepth;
+    private static int _cardPlayDepth;
     private static int _dynVarCounter;
     private static readonly Dictionary<string, Func<CustomOp, CustomOpSts2Context, Task>> CustomOpExecutors = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, Func<CustomOp, IEnumerable<IHoverTip>>> CustomOpHoverTipFactories = new(StringComparer.Ordinal);
@@ -356,6 +359,13 @@ internal static class SsaSts2Executor
             "status" => card.Type == StsCardType.Status || card is Sadness,
             "curse" => card.Type == StsCardType.Curse,
             "ethereal" => card.Keywords.Contains(StsCardKeyword.Ethereal),
+            "soul" => card is Soul,
+            "zero_cost" => card.EnergyCost.GetResolved() == 0 && !card.EnergyCost.CostsX,
+            "non_zero_cost" => card.EnergyCost.GetResolved() != 0 || card.EnergyCost.CostsX,
+            "rare" => card.Rarity == StsCardRarity.Rare,
+            "colorless" => card.Pool is ColorlessCardPool or SsaColorlessCardPool,
+            "attack_or_skill" => card.Type is StsCardType.Attack or StsCardType.Skill,
+            "cost_at_least_2" => card.EnergyCost.GetResolved() >= 2,
             _ => true
         };
     }
@@ -678,7 +688,9 @@ internal static class SsaSts2Executor
             value = 0;
             return false;
         }
-        if (q.StatId is "hand_space" or "orb_count" or "unique_orb_count")
+        if (q.StatId is "hand_space" or "orb_count" or "unique_orb_count"
+            or "all_poison_sum" or "osty_alive" or "osty_hp" or "osty_max_hp"
+            or "doom_applied_this_turn" or "enemies_count")
         {
             value = EvaluateQueryStat(owner, combatState, q, known);
             return true;
@@ -698,6 +710,10 @@ internal static class SsaSts2Executor
         PlayerChoiceContext choiceContext,
         CardPlay cardPlay)
     {
+        if (_cardPlayDepth >= MaximumTriggerDepth) return;
+        _cardPlayDepth++;
+        try
+        {
         var owner = cardModel.Owner;
         var combatState = cardModel.CombatState ?? owner.Creature.CombatState;
         if (combatState is null) return;
@@ -739,6 +755,11 @@ internal static class SsaSts2Executor
             suppressPreludeEnergySpend: false,
             isAutoPlay: cardPlay.IsAutoPlay,
             isReplay: isReplay);
+        }
+        finally
+        {
+            _cardPlayDepth--;
+        }
     }
 
     public static async Task ExecutePassivesForEventAsync(
@@ -1371,12 +1392,53 @@ internal static class SsaSts2Executor
                         await ruleRt.ApplyAsync(choiceContext, owner, amt, sourceCard);
                         break;
                     }
-                    var rulePower = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
-                    var lifetime = RuleRuntimes.TryGetValue(ar.RuleId, out var rtMeta)
-                        ? rtMeta.Lifetime
-                        : (ar.RuleId == "keep_block_next_turn" ? EventLifetime.ThisTurn : EventLifetime.Combat);
-                    rulePower.ConfigureRule(sourceCard, sourceSsaCard, ar.RuleId, amt, lifetime);
-                    await PowerCmd.Apply(choiceContext, rulePower, owner.Creature, 1m, owner.Creature, sourceCard);
+                    switch (ar.RuleId)
+                    {
+                        case "silent_poison_extra_triggers":
+                            await PowerCmd.Apply<AccelerantPower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                            break;
+                        case "silent_shiv_bonus_damage":
+                            await PowerCmd.Apply<AccuracyPower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                            break;
+                        case "silent_shivs_hit_all":
+                            await PowerCmd.Apply<FanOfKnivesPower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                            break;
+                        case "silent_well_laid_plans":
+                            await PowerCmd.Apply<WellLaidPlansPower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                            break;
+                        case "defect_buffer":
+                            await PowerCmd.Apply<BufferPower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                            break;
+                        case "defect_signal_boost":
+                            await PowerCmd.Apply<SignalBoostPower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                            break;
+                        case "necro_calcify":
+                            await PowerCmd.Apply<CalcifyPower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                            break;
+                        case "regent_sovereign_blade_all":
+                            await PowerCmd.Apply<SeekingEdgePower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                            break;
+                        case "regent_sovereign_blade_block":
+                            await PowerCmd.Apply<ParryPower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                            break;
+                        case "regent_sovereign_blade_replay":
+                            await PowerCmd.Apply<SwordSagePower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                            break;
+                        default:
+                        {
+                            var rulePower = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
+                            var lifetime = RuleRuntimes.TryGetValue(ar.RuleId, out var rtMeta)
+                                ? rtMeta.Lifetime
+                                : (ar.RuleId is "keep_block_next_turn" or "silent_played_skills_gain_sly" or "silent_replay_next_skills" or "silent_double_block_this_turn"
+                                    ? EventLifetime.ThisTurn
+                                    : EventLifetime.Combat);
+                            rulePower.ConfigureRule(sourceCard, sourceSsaCard, ar.RuleId, amt, lifetime);
+                            if (ar.RuleId == "silent_double_attack_next_turn")
+                                rulePower.ExtraData["arming_round"] = combatState.RoundNumber;
+                            await PowerCmd.Apply(choiceContext, rulePower, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                            break;
+                        }
+                    }
                     break;
                 }
 
@@ -1466,6 +1528,10 @@ internal static class SsaSts2Executor
                     await customExec(cu, ctx);
                     break;
                 }
+
+                case CustomOp { Namespace: "sts2", Opcode: "vanilla_op" or "vanilla_dmg_op" } vop:
+                    await ExecuteVanillaAtomicOpAsync(vop, owner, combatState, sourceCard, sourceSsaCard, values, choiceContext, cardPlay);
+                    break;
 
                 case CustomOp { Namespace: "sts2", Opcode: "shoot_arrow" } sa:
                 {
@@ -1839,6 +1905,405 @@ internal static class SsaSts2Executor
         };
     }
 
+    private static async Task ExecuteVanillaAtomicOpAsync(
+        CustomOp op,
+        Player owner,
+        ICombatState combatState,
+        SsaCardModel sourceCard,
+        SsaCard sourceSsaCard,
+        Dictionary<string, object?> values,
+        PlayerChoiceContext choiceContext,
+        CardPlay? cardPlay)
+    {
+        var id = op.SymbolArgs.GetValueOrDefault("id", "");
+        var amt = op.IntArgs.TryGetValue("amount", out var aExpr) ? EvalStaticInt(aExpr, values) : 1;
+        Creature? tgt = null;
+        if (op.TargetArgs is not null && op.TargetArgs.TryGetValue("target", out var te))
+            tgt = ResolveActors(te, owner, combatState, values).FirstOrDefault(e => e.IsAlive);
+
+        var aliveEnemies = combatState.HittableEnemies.Where(e => e.IsAlive).ToList();
+        var pcs = owner.PlayerCombatState;
+        var rng = owner.RunState.Rng.CombatCardSelection;
+
+        switch (id)
+        {
+            case "target_lose_strength":
+                if (tgt is not null && amt != 0)
+                    await PowerCmd.Apply<StrengthPower>(choiceContext, tgt, -Math.Abs(amt), owner.Creature, sourceCard);
+                break;
+            case "enemies_lose_strength":
+                foreach (var enemy in aliveEnemies)
+                    await PowerCmd.Apply<StrengthPower>(choiceContext, enemy, -Math.Abs(amt), owner.Creature, sourceCard);
+                break;
+            case "target_lose_hp":
+                if (tgt is not null && amt > 0)
+                    await CreatureCmd.Damage(choiceContext, tgt, amt, ValueProp.Unblockable | ValueProp.Unpowered, owner.Creature, sourceCard, cardPlay);
+                break;
+            case "random_enemy_lose_hp":
+                if (aliveEnemies.Count > 0 && amt > 0)
+                {
+                    var picked = rng.NextItem(aliveEnemies);
+                    if (picked is not null)
+                        await CreatureCmd.Damage(choiceContext, picked, amt, ValueProp.Unblockable | ValueProp.Unpowered, owner.Creature, sourceCard, cardPlay);
+                }
+                break;
+            case "retain_cards_this_turn":
+            {
+                var drawn = await CardPileCmd.Draw(choiceContext, Math.Max(0, amt), owner);
+                foreach (var c in drawn)
+                    CardCmd.ApplySingleTurnRetain(c);
+                break;
+            }
+            case "remove_block_and_artifact":
+                if (tgt is not null)
+                {
+                    if (tgt.Block > 0)
+                        await CreatureCmd.LoseBlock(choiceContext, tgt, tgt.Block, owner.Creature);
+                    if (tgt.GetPower<ArtifactPower>() is { } art)
+                        await PowerCmd.Remove(art);
+                }
+                break;
+            case "grant_sly_this_turn":
+            {
+                if (pcs is null) break;
+                var hand = pcs.Hand.Cards.Where(c => c != sourceCard).ToList();
+                if (hand.Count == 0) break;
+                var prefs = new CardSelectorPrefs(CardSelectorPrefs.ExhaustSelectionPrompt, Math.Min(1, hand.Count), 1);
+                foreach (var c in await CardSelectCmd.FromHand(choiceContext, owner, prefs, c => c != sourceCard, sourceCard))
+                    CardCmd.ApplySingleTurnSly(c);
+                break;
+            }
+            case "play_exhausted_shivs_at_target":
+            {
+                if (pcs is null) break;
+                var shivs = pcs.ExhaustPile.Cards.Where(c => MatchesPredicate(c, "shiv")).ToList();
+                foreach (var s in shivs)
+                    await CardCmd.AutoPlay(choiceContext, s, tgt ?? aliveEnemies.FirstOrDefault());
+                break;
+            }
+            case "copy_selected_next_turn":
+            {
+                if (pcs is null) break;
+                var hand = pcs.Hand.Cards.Where(c => c != sourceCard).ToList();
+                if (hand.Count == 0) break;
+                var prefs = new CardSelectorPrefs(CardSelectorPrefs.ExhaustSelectionPrompt, Math.Min(1, hand.Count), 1);
+                var chosen = (await CardSelectCmd.FromHand(choiceContext, owner, prefs, c => c != sourceCard, sourceCard)).FirstOrDefault();
+                if (chosen is not null)
+                {
+                    for (var i = 0; i < Math.Max(1, amt); i++)
+                    {
+                        var clone = chosen.Pile is { IsCombatPile: true } ? chosen.CreateClone() : combatState.CreateCard(chosen.CanonicalInstance, owner);
+                        await CardPileCmd.AddGeneratedCardToCombat(clone, PileType.Hand, owner);
+                    }
+                }
+                break;
+            }
+            case "trigger_poison_now":
+                foreach (var enemy in aliveEnemies)
+                {
+                    if (enemy.GetPower<PoisonPower>() is { Amount: > 0 } poison)
+                        await poison.Trigger();
+                }
+                break;
+            case "channel_random_orb":
+                for (var i = 0; i < Math.Max(1, amt); i++)
+                {
+                    switch (rng.NextInt(5))
+                    {
+                        case 0: await OrbCmd.Channel<LightningOrb>(choiceContext, owner); break;
+                        case 1: await OrbCmd.Channel<FrostOrb>(choiceContext, owner); break;
+                        case 2: await OrbCmd.Channel<DarkOrb>(choiceContext, owner); break;
+                        case 3: await OrbCmd.Channel<PlasmaOrb>(choiceContext, owner); break;
+                        default: await OrbCmd.Channel<GlassOrb>(choiceContext, owner); break;
+                    }
+                }
+                break;
+            case "evoke_rightmost_orb":
+                for (var i = 0; i < Math.Max(1, amt); i++)
+                    await OrbCmd.EvokeLast(choiceContext, owner);
+                break;
+            case "evoke_leftmost_orb":
+                await OrbCmd.EvokeNext(choiceContext, owner);
+                break;
+            case "evoke_all_orbs":
+                for (var r = 0; r < Math.Max(1, amt); r++)
+                {
+                    var count = pcs?.OrbQueue.Orbs.Count ?? 0;
+                    for (var i = 0; i < count; i++)
+                        await OrbCmd.EvokeNext(choiceContext, owner, dequeue: r == Math.Max(1, amt) - 1);
+                }
+                break;
+            case "trigger_dark_passives":
+                if (pcs is not null)
+                {
+                    var orbTgt = tgt ?? aliveEnemies.FirstOrDefault() ?? owner.Creature;
+                    foreach (var dark in pcs.OrbQueue.Orbs.Where(o => o is DarkOrb).ToList())
+                        await OrbCmd.Passive(choiceContext, dark, orbTgt);
+                }
+                break;
+            case "trigger_rightmost_orb_passive":
+                if (pcs?.OrbQueue.Orbs is { Count: > 0 } orbs)
+                {
+                    var lastOrb = orbs[^1];
+                    var orbTgt = tgt ?? aliveEnemies.FirstOrDefault() ?? owner.Creature;
+                    for (var i = 0; i < Math.Max(1, amt); i++)
+                        await OrbCmd.Passive(choiceContext, lastOrb, orbTgt);
+                }
+                break;
+            case "trigger_lightning_passives_at_target":
+                if (pcs is not null)
+                {
+                    var orbTgt = tgt ?? aliveEnemies.FirstOrDefault() ?? owner.Creature;
+                    foreach (var l in pcs.OrbQueue.Orbs.Where(o => o is LightningOrb).ToList())
+                        await OrbCmd.Passive(choiceContext, l, orbTgt);
+                }
+                break;
+            case "double_energy":
+                if ((pcs?.Energy ?? 0) > 0)
+                    await PlayerCmd.GainEnergy(pcs!.Energy, owner);
+                break;
+            case "increase_same_card_damage":
+            {
+                var existing = owner.Creature.Powers.OfType<SsaEventPower>().FirstOrDefault(p =>
+                    p.ActiveRuleId == "__same_card_dmg_boost" && p.SameCardId == sourceCard.Id);
+                if (existing is not null)
+                {
+                    existing.MergeRuleAmount(Math.Max(1, amt));
+                }
+                else
+                {
+                    var boost = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
+                    boost.ConfigureSameCardRule(sourceCard, sourceSsaCard, "__same_card_dmg_boost", sourceCard.Id, Math.Max(1, amt), PowerType.Buff);
+                    await PowerCmd.Apply(choiceContext, boost, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                }
+                break;
+            }
+            case "shuffle_unexhausted_into_draw":
+                if (pcs is not null)
+                {
+                    foreach (var c in pcs.DiscardPile.Cards.ToList())
+                        await CardPileCmd.Add(c, PileType.Draw, CardPilePosition.Random, sourceCard);
+                    await CardPileCmd.Shuffle(choiceContext, owner);
+                }
+                break;
+            case "add_random_power_free_this_turn":
+            {
+                var pool = ResolvePoolCandidates(owner, "any_power_pool");
+                var picked = CardFactory.GetForCombat(owner, pool, 1, rng).FirstOrDefault();
+                if (picked is not null)
+                {
+                    picked.SetToFreeThisTurn();
+                    await CardPileCmd.AddGeneratedCardToCombat(picked, PileType.Hand, owner);
+                }
+                break;
+            }
+            case "osty_damage":
+            case "osty_damage_bonus_hp":
+            case "osty_damage_bonus_max_hp":
+            {
+                if (!owner.IsOstyAlive || owner.Osty is null || tgt is null) break;
+                var bonus = id switch
+                {
+                    "osty_damage_bonus_hp" => owner.Osty.CurrentHp,
+                    "osty_damage_bonus_max_hp" => owner.Osty.MaxHp,
+                    _ => 0
+                };
+                var dmg = Math.Max(0, amt + bonus);
+                if (dmg > 0)
+                    await DamageCmd.Attack(dmg).FromOsty(owner.Osty, sourceCard, cardPlay).Targeting(tgt).Execute(choiceContext);
+                break;
+            }
+            case "osty_all_damage":
+                if (owner.IsOstyAlive && owner.Osty is not null && amt > 0)
+                    await DamageCmd.Attack(amt).FromOsty(owner.Osty, sourceCard, cardPlay).TargetingAllOpponents(combatState).Execute(choiceContext);
+                break;
+            case "heal_osty":
+                if (owner.IsOstyAlive && owner.Osty is not null && amt > 0)
+                    await CreatureCmd.Heal(owner.Osty, amt);
+                break;
+            case "double_vuln_weak":
+                if (tgt is not null)
+                {
+                    if (tgt.GetPower<VulnerablePower>() is { Amount: > 0 } vuln)
+                        await PowerCmd.Apply<VulnerablePower>(choiceContext, tgt, vuln.Amount, owner.Creature, sourceCard);
+                    if (tgt.GetPower<WeakPower>() is { Amount: > 0 } weak)
+                        await PowerCmd.Apply<WeakPower>(choiceContext, tgt, weak.Amount, owner.Creature, sourceCard);
+                }
+                break;
+            case "double_same_card_damage":
+            case "double_sovereign_blade_target":
+            {
+                if (tgt is null) break;
+                var matchId = id == "double_sovereign_blade_target" ? ModelDb.Card<SovereignBlade>().Id : sourceCard.Id;
+                var lifetime = id == "double_sovereign_blade_target" ? EventLifetime.ThisTurn : EventLifetime.Combat;
+                var existing = tgt.Powers.OfType<SsaEventPower>().FirstOrDefault(p =>
+                    p.ActiveRuleId == "__same_card_dmg_double" && p.SameCardId == matchId && p.RuleLifetime == lifetime);
+                if (existing is not null)
+                {
+                    existing.MergeRuleAmount(1);
+                }
+                else
+                {
+                    var debuff = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
+                    debuff.ConfigureSameCardRule(sourceCard, sourceSsaCard, "__same_card_dmg_double", matchId, 1, PowerType.Debuff, lifetime);
+                    await PowerCmd.Apply(choiceContext, debuff, tgt, 1m, owner.Creature, sourceCard);
+                }
+                break;
+            }
+            case "copy_target_debuffs":
+                if (tgt is not null)
+                {
+                    var debuffs = tgt.Powers.Where(p => p.Type == PowerType.Debuff && p.Amount > 0 && p is not SsaEventPower).ToList();
+                    foreach (var other in aliveEnemies.Where(e => e != tgt))
+                    {
+                        foreach (var deb in debuffs)
+                        {
+                            var cloned = (PowerModel)deb.ToMutable();
+                            await PowerCmd.Apply(choiceContext, cloned, other, deb.Amount, owner.Creature, sourceCard);
+                        }
+                    }
+                }
+                break;
+            case "kill_enemies_at_doom_threshold":
+            {
+                var doomed = aliveEnemies.Where(e => e.GetPowerAmount<DoomPower>() >= e.CurrentHp && e.GetPowerAmount<DoomPower>() > 0).ToList();
+                if (doomed.Count > 0)
+                    await CreatureCmd.Kill(doomed, sourceCard);
+                break;
+            }
+            case "block_triple_osty_max_hp":
+            {
+                var mult = Math.Max(1, amt);
+                var blk = (owner.Osty?.MaxHp ?? 0) * mult;
+                if (blk > 0)
+                    await CreatureCmd.GainBlock(owner.Creature, blk, ValueProp.Move, cardPlay);
+                break;
+            }
+            case "doom_scaled_damage":
+                if (tgt is not null)
+                {
+                    var doomAmt = tgt.GetPowerAmount<DoomPower>();
+                    if (doomAmt > 0)
+                        await DamageCmd.Attack(doomAmt).FromCard(sourceCard, cardPlay).Targeting(tgt).Execute(choiceContext);
+                }
+                break;
+            case "give_replay_add_cost":
+            {
+                if (pcs is null) break;
+                var hand = pcs.Hand.Cards.Where(c => c != sourceCard).ToList();
+                if (hand.Count == 0) break;
+                var prefs = new CardSelectorPrefs(CardSelectorPrefs.ExhaustSelectionPrompt, 1, 1);
+                foreach (var c in await CardSelectCmd.FromHand(choiceContext, owner, prefs, c => c != sourceCard, sourceCard))
+                {
+                    c.BaseReplayCount += 1;
+                    c.EnergyCost.AddThisCombat(1);
+                }
+                break;
+            }
+            case "play_all_exhausted_ethereal":
+                if (pcs is not null)
+                {
+                    foreach (var c in pcs.ExhaustPile.Cards.Where(c => c.Keywords.Contains(StsCardKeyword.Ethereal)).ToList())
+                        await CardCmd.AutoPlay(choiceContext, c, tgt ?? aliveEnemies.FirstOrDefault());
+                }
+                break;
+            case "reflect_blocked_damage_turn":
+                await PowerCmd.Apply<ReflectPower>(choiceContext, owner.Creature, 1m, owner.Creature, sourceCard);
+                break;
+            case "choose_colorless_to_hand":
+            {
+                var pool = ResolvePoolCandidates(owner, "colorless_pool");
+                var choices = CardFactory.GetDistinctForCombat(owner, pool, Math.Max(1, amt), rng).ToList();
+                if (choices.Count > 0)
+                {
+                    var prefs = new CardSelectorPrefs(CardSelectorPrefs.ExhaustSelectionPrompt, 1, 1);
+                    var selected = (await CardSelectCmd.FromSimpleGrid(choiceContext, choices, owner, prefs)).ToList();
+                    foreach (var s in selected)
+                        await CardPileCmd.AddGeneratedCardToCombat(s, PileType.Hand, owner);
+                }
+                break;
+            }
+            case "procure_random_potion":
+            {
+                var pot = PotionFactory.CreateRandomPotionInCombat(owner, owner.RunState.Rng.CombatPotionGeneration);
+                if (pot is not null)
+                    await PotionCmd.TryToProcure(pot, owner);
+                break;
+            }
+            case "retain_hand_this_turn":
+                await PowerCmd.Apply<RetainHandPower>(choiceContext, owner.Creature, 1m, owner.Creature, sourceCard);
+                break;
+            case "grant_retain_selected":
+                if (pcs is not null)
+                {
+                    var hand = pcs.Hand.Cards.Where(c => c != sourceCard).ToList();
+                    if (hand.Count > 0)
+                    {
+                        var prefs = new CardSelectorPrefs(CardSelectorPrefs.ExhaustSelectionPrompt, 1, 1);
+                        foreach (var c in await CardSelectCmd.FromHand(choiceContext, owner, prefs, c => c != sourceCard, sourceCard))
+                            CardCmd.ApplySingleTurnRetain(c);
+                    }
+                }
+                break;
+            case "transform_selected_hand_card":
+                if (pcs is not null)
+                {
+                    var hand = pcs.Hand.Cards.Where(c => c != sourceCard).ToList();
+                    if (hand.Count > 0)
+                    {
+                        var prefs = new CardSelectorPrefs(CardSelectorPrefs.ExhaustSelectionPrompt, 1, 1);
+                        foreach (var c in await CardSelectCmd.FromHand(choiceContext, owner, prefs, c => c != sourceCard, sourceCard))
+                            await CardCmd.TransformToRandom(c, rng);
+                    }
+                }
+                break;
+            case "play_top_draw_card":
+                await CardPileCmd.AutoPlayFromDrawPile(choiceContext, owner, 1, CardPilePosition.Top, false);
+                break;
+            case "choose_attack_from_other_char":
+            {
+                var otherPools = ModelDb.AllCharacterCardPools
+                    .Where(p => p != owner.Character.CardPool)
+                    .SelectMany(p => p.AllCards)
+                    .Where(c => c.Type == StsCardType.Attack)
+                    .DistinctBy(c => c.Id);
+                var choices = CardFactory.GetDistinctForCombat(owner, otherPools, 3, rng).ToList();
+                if (choices.Count > 0)
+                {
+                    var prefs = new CardSelectorPrefs(CardSelectorPrefs.ExhaustSelectionPrompt, 1, 1);
+                    foreach (var picked in await CardSelectCmd.FromSimpleGrid(choiceContext, choices, owner, prefs))
+                    {
+                        picked.SetToFreeThisTurn();
+                        await CardPileCmd.AddGeneratedCardToCombat(picked, PileType.Hand, owner);
+                    }
+                }
+                break;
+            }
+            case "give_random_draw_replay":
+                if (pcs is not null)
+                {
+                    var candidates = pcs.DrawPile.Cards.Where(c => c.BaseReplayCount == 0).ToList();
+                    if (candidates.Count > 0)
+                    {
+                        var picked = rng.NextItem(candidates);
+                        if (picked is not null)
+                            picked.BaseReplayCount += Math.Max(1, amt);
+                    }
+                }
+                break;
+            case "add_random_zero_cost_hand":
+            {
+                var zeroPool = owner.Character.CardPool
+                    .GetUnlockedCards(owner.UnlockState, owner.RunState.CardMultiplayerConstraint)
+                    .Where(c => c.EnergyCost.Canonical == 0 && !c.EnergyCost.CostsX)
+                    .ToList();
+                foreach (var c in CardFactory.GetForCombat(owner, zeroPool, Math.Max(1, amt), rng))
+                    await CardPileCmd.AddGeneratedCardToCombat(c, PileType.Hand, owner);
+                break;
+            }
+        }
+    }
+
     private static async Task ExecuteModifyPowerAsync(
         Player owner,
         ICombatState combatState,
@@ -1873,6 +2338,9 @@ internal static class SsaSts2Executor
                     break;
                 case "dexterity":
                     await PowerCmd.Apply<DexterityPower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    break;
+                case "dexterity_this_turn":
+                    await PowerCmd.Apply<TemporaryDexterityPower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
                 case "thorns":
                     await PowerCmd.Apply<ThornsPower>(choiceContext, target, amt, owner.Creature, sourceCard);
@@ -2136,6 +2604,19 @@ internal static class SsaSts2Executor
             return owner.PlayerCombatState?.OrbQueue.Orbs.Count ?? 0;
         if (q.StatId == "unique_orb_count")
             return owner.PlayerCombatState?.OrbQueue.Orbs.Select(o => o.Id).Distinct().Count() ?? 0;
+        if (q.StatId == "all_poison_sum")
+            return combatState.HittableEnemies.Where(e => e.IsAlive).Sum(e => e.GetPowerAmount<PoisonPower>());
+        if (q.StatId == "osty_alive")
+            return owner.IsOstyAlive ? 1 : 0;
+        if (q.StatId == "osty_hp")
+            return owner.IsOstyAlive && owner.Osty is not null ? owner.Osty.CurrentHp : 0;
+        if (q.StatId == "osty_max_hp")
+            return owner.IsOstyAlive && owner.Osty is not null ? owner.Osty.MaxHp : 0;
+        if (q.StatId == "enemies_count")
+            return combatState.HittableEnemies.Count(e => e.IsAlive);
+        if (q.StatId == "doom_applied_this_turn")
+            return CombatManager.Instance.History.Entries.OfType<PowerReceivedEntry>()
+                .Any(e => e.HappenedThisTurn(combatState) && e.Applier == owner.Creature && e.Power is DoomPower && e.Amount > 0m) ? 1 : 0;
 
         var actor = ResolveActors(q.Target, owner, combatState, values).FirstOrDefault();
         if (actor is null) return 0;
@@ -2144,6 +2625,7 @@ internal static class SsaSts2Executor
             "block" => actor.Block,
             "hp" => actor.CurrentHp,
             "max_hp" => actor.MaxHp,
+            "target_unique_debuffs" => actor.Powers.Count(p => p.Type == PowerType.Debuff && p.Amount > 0),
             _ => 0
         };
     }
@@ -2174,6 +2656,7 @@ internal static class SsaSts2Executor
         "strength_this_turn" => actor.Powers.OfType<TemporaryStrengthPower>().Sum(p => p.Amount),
         "vigor" => actor.GetPowerAmount<VigorPower>(),
         "dexterity" => actor.GetPowerAmount<DexterityPower>(),
+        "dexterity_this_turn" => actor.GetPowerAmount<TemporaryDexterityPower>(),
         "thorns" => actor.GetPowerAmount<ThornsPower>(),
         "plating" => actor.GetPowerAmount<PlatingPower>(),
         "intangible" => actor.GetPowerAmount<IntangiblePower>(),
@@ -2232,6 +2715,19 @@ internal static class SsaSts2Executor
                 .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner && e.CardPlay.Card.Tags.Contains(CardTag.Ki)),
             "cards_with_strike_tag_or_name" => CardPile.GetCards(owner, PileType.Hand, PileType.Draw, PileType.Discard, PileType.Play)
                 .Count(c => MatchesPredicate(c, "strike")),
+            "cards_drawn_this_combat" => history.Entries.OfType<CardDrawnEntry>()
+                .Count(e => e.Card.Owner == owner),
+            "cards_drawn_this_turn" => history.Entries.OfType<CardDrawnEntry>()
+                .Count(e => e.HappenedThisTurn(combatState) && e.Card.Owner == owner),
+            "cards_played_combat" => history.CardPlaysStarted
+                .Count(e => e.CardPlay.Card.Owner == owner),
+            "cards_generated_combat" => history.Entries.OfType<CardGeneratedEntry>()
+                .Count(e => (e.Creator ?? e.Card.Owner) == owner),
+            "star_cost_cards_owned" => owner.PlayerCombatState?.AllCards
+                .Count(c => c.BaseStarCost > 0 || c.HasStarCostX) ?? 0,
+            "lightning_channeled_combat" => history.Entries.OfType<OrbChanneledEntry>()
+                .Count(e => e.Actor == owner.Creature && e.Orb is LightningOrb),
+            "enemies_count" => combatState.HittableEnemies.Count(e => e.IsAlive),
             _ => 0
         };
     }
@@ -2262,6 +2758,16 @@ internal static class SsaSts2Executor
             "colorless_pool" => SsaRunManager.IsAnyRunActive
                 ? ModelDb.CardPool<SsaColorlessCardPool>().AllCards.ToList()
                 : ModelDb.CardPool<ColorlessCardPool>().AllCards.ToList(),
+            "any_power_pool" => owner.Character.CardPool
+                .GetUnlockedCards(owner.UnlockState, owner.RunState.CardMultiplayerConstraint)
+                .Where(c => c.Type == StsCardType.Power)
+                .ToList() is { Count: > 0 } charPowers
+                    ? charPowers
+                    : ModelDb.AllCharacterCardPools
+                        .SelectMany(p => p.AllCards)
+                        .Where(c => c.Type == StsCardType.Power)
+                        .DistinctBy(c => c.Id)
+                        .ToList(),
             _ => owner.Character.CardPool.GetUnlockedCards(owner.UnlockState, owner.RunState.CardMultiplayerConstraint).ToList()
         };
     }

@@ -110,20 +110,21 @@ public sealed class SsaSynthesisContext(
     }
 
     /// <summary>
-    /// Selects only persistent combat-long buffs suitable for Power cards (never transient Vigor / next-turn Block / this-turn Focus).
+    /// Selects only persistent combat-long buffs suitable for Power cards (never transient Vigor / next-turn Energy/Draw/Block / this-turn stats).
     /// </summary>
+    public bool HasOngoingPowerBuff() =>
+        registry.GetAllowedPowers(characterId)
+            .Any(p => VanillaExtensionDefinitions.IsOngoingPowerBuff(p) && tracker.PowerSlotWeight(p) > 0.0);
+
     public string PickOngoingPowerBuffId(params string[] preferred)
     {
         var allowed = registry.GetAllowedPowers(characterId)
-            .Where(p => !p.IsDebuff
-                && p.Id is not ("strength_this_turn" or "strength_gain" or "vigor" or "block_next_turn" or "focus_this_turn" or "star_next_turn")
-                && tracker.PowerSlotWeight(p) > 0.0)
+            .Where(p => VanillaExtensionDefinitions.IsOngoingPowerBuff(p) && tracker.PowerSlotWeight(p) > 0.0)
             .ToArray();
         var match = allowed.Where(p => preferred.Length == 0 || preferred.Contains(p.Id)).ToArray();
         if (match.Length > 0) return PickWeighted(match, p => tracker.PowerSlotWeight(p)).Id;
         if (allowed.Length > 0) return PickWeighted(allowed, p => tracker.PowerSlotWeight(p)).Id;
-        var allBuff = registry.GetAllowedPowers(characterId).Where(p => !p.IsDebuff && tracker.PowerSlotWeight(p) > 0.0).ToArray();
-        return allBuff.Length > 0 ? PickWeighted(allBuff, p => tracker.PowerSlotWeight(p)).Id : "strength";
+        return "strength";
     }
 
     public string PickOrbId()
@@ -1376,7 +1377,7 @@ public static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_pwr_hybrid_buff_event", CardType.Power, CardRarity.Uncommon, 1, 3, 2.4, 5,
-            _ => true,
+            c => c.HasOngoingPowerBuff(),
             c =>
             {
                 var ev = BuildCuratedEventTriggerOp(c);
@@ -1388,7 +1389,7 @@ public static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_pwr_buff_foundation", CardType.Power, CardRarity.Uncommon, 1, 3, 2.2, 5,
-            _ => true,
+            c => c.HasOngoingPowerBuff(),
             c =>
             {
                 var buff = c.PickOngoingPowerBuffId();
@@ -1467,11 +1468,107 @@ public static class CuratedAssemblyCatalog
                     StateSlots: [new PowerStateSlot("counter", SsaType.Int, new IntExpr.Const(c.Rng.Next(4, 7)), ExposedAsAmount: true)])], []);
             }));
 
+        list.Add(new("cur_atk_same_card_scale", CardType.Attack, CardRarity.Common, 0, 1, 2.2, 2,
+            c => VanillaExtensionDefinitions.GetSynthesizableAtomicIds(c.CharacterId, c.Tracker.FreedomMode, CardType.Attack, c.Rarity)
+                .Contains("increase_same_card_damage"),
+            c => new([
+                new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(3, 6)), new IntExpr.Const(1), DamageProps.Powered),
+                VanillaExtensionDefinitions.BuildSynthesizableAtomicOp("increase_same_card_damage", c.Rng)
+            ], [], ForbidExhaust: true)));
+
+        list.Add(new("cur_atk_same_card_double", CardType.Attack, CardRarity.Rare, 1, 2, 1.8, 1,
+            c => VanillaExtensionDefinitions.GetSynthesizableAtomicIds(c.CharacterId, c.Tracker.FreedomMode, CardType.Attack, c.Rarity)
+                .Contains("double_same_card_damage"),
+            c => new([
+                new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(8, 13)), new IntExpr.Const(1), DamageProps.Powered),
+                VanillaExtensionDefinitions.BuildSynthesizableAtomicOp("double_same_card_damage", c.Rng, c.EnemyTarget)
+            ], [])));
+
+        list.Add(new("cur_skl_vanilla_atomic", CardType.Skill, CardRarity.Uncommon, 1, 2, 2.1, 4,
+            c => VanillaExtensionDefinitions.GetSynthesizableAtomicIds(c.CharacterId, c.Tracker.FreedomMode, CardType.Skill, c.Rarity)
+                .Any(id => !VanillaExtensionDefinitions.AtomicRequiresSelectedEnemy(id)),
+            c =>
+            {
+                var ids = VanillaExtensionDefinitions.GetSynthesizableAtomicIds(c.CharacterId, c.Tracker.FreedomMode, CardType.Skill, c.Rarity)
+                    .Where(id => !VanillaExtensionDefinitions.AtomicRequiresSelectedEnemy(id))
+                    .ToArray();
+                if (ids.Length == 0) return null;
+                var picked = ids[c.Rng.Next(ids.Length)];
+                return new([
+                    new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(4, 9)), DamageProps.Powered),
+                    VanillaExtensionDefinitions.BuildSynthesizableAtomicOp(picked, c.Rng)
+                ], []);
+            }));
+
+        list.Add(new("cur_pwr_promoted_rule", CardType.Power, CardRarity.Uncommon, 1, 3, 2.3, 3,
+            c => c.Registry.GetAllowedRules(c.CharacterId).Any(r => r.AllowInSynthesis
+                && r.Id is not ("retain_block_between_turns" or "silent_played_skills_gain_sly"
+                    or "silent_replay_next_skills" or "silent_double_block_this_turn" or "silent_double_attack_next_turn")
+                && c.Tracker.RuleSlotWeight(r.Id, 0.0) > 0.0),
+            c =>
+            {
+                var ruleIds = c.Registry.GetAllowedRules(c.CharacterId)
+                    .Where(r => r.AllowInSynthesis
+                        && r.Id is not ("retain_block_between_turns" or "silent_played_skills_gain_sly"
+                            or "silent_replay_next_skills" or "silent_double_block_this_turn" or "silent_double_attack_next_turn")
+                        && c.Tracker.RuleSlotWeight(r.Id, 0.0) > 0.0)
+                    .Select(r => r.Id)
+                    .ToArray();
+                if (ruleIds.Length == 0) return null;
+                var ruleId = ruleIds[c.Rng.Next(ruleIds.Length)];
+                IntExpr? amt = ruleId switch
+                {
+                    "silent_poison_extra_triggers" or "silent_replay_next_skills" or "defect_signal_boost" or "regent_sovereign_blade_replay" => new IntExpr.Const(1),
+                    "silent_shiv_bonus_damage" or "necro_calcify" => new IntExpr.Const(c.Rng.Next(3, 6)),
+                    "defect_buffer" => new IntExpr.Const(c.Rng.Next(1, 3)),
+                    "regent_sovereign_blade_block" => new IntExpr.Const(c.Rng.Next(4, 8)),
+                    _ => null
+                };
+                return new([new ApplyRuleOp(ruleId, amt)], []);
+            }));
+
         return list;
     }
 
     private static List<SsaOp> BuildCuratedEventPayload(SsaSynthesisContext c, EventDescriptor ev)
     {
+        var evActorParam = ev.PayloadParameters.FirstOrDefault(p => p.Type == SsaType.Actor);
+        var targetExpr = ev.ImplicitTargetIsEventActor && evActorParam is not null
+            ? (TargetExpr)new TargetExpr.BoundActor(evActorParam)
+            : c.AllEnemies;
+
+        if (ev.Id is "attack_unblocked_damage" or "attack_damages_enemy" or "debuff_applied")
+        {
+            if (c.HasPower("poison") || c.HasPower("doom") || c.HasPower("weak") || c.HasPower("vulnerable"))
+                return [new ModifyPowerOp(targetExpr, c.PickDebuffId(), new IntExpr.Const(c.Rng.Next(1, 3)))];
+            return [new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(3, 6)), DamageProps.Unpowered)];
+        }
+        if (ev.Id == "lightning_evoked")
+        {
+            return c.Rng.Next(2) == 0
+                ? [new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(3, 6)), DamageProps.Unpowered)]
+                : [new DealDamageOp(targetExpr, new IntExpr.Const(c.Rng.Next(3, 6)), new IntExpr.Const(1), DamageProps.Unpowered)];
+        }
+        if (ev.Id is "status_generated" or "status_drawn_first")
+        {
+            if (c.HasOrb() && c.Rng.Next(2) == 0)
+                return [new ChannelOrbOp(c.PickOrbId(), new IntExpr.Const(1))];
+            return [new DrawCardsOp(new IntExpr.Const(1))];
+        }
+        if (ev.Id is "soul_played" or "ethereal_drawn" or "ethereal_played" or "doom_applied" or "osty_loses_hp" or "creature_dies")
+        {
+            if (c.HasPower("doom") && c.Rng.Next(2) == 0)
+                return [new ModifyPowerOp(c.AllEnemies, "doom", new IntExpr.Const(c.Rng.Next(3, 6)))];
+            return c.Rng.Next(2) == 0
+                ? [new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(3, 6)), DamageProps.Unpowered)]
+                : [new DealDamageOp(c.AllEnemies, new IntExpr.Const(c.Rng.Next(3, 6)), new IntExpr.Const(1), DamageProps.Unpowered)];
+        }
+        if (ev.Id is "energy_spent" or "draw_pile_shuffled")
+        {
+            return c.Rng.Next(2) == 0
+                ? [new DrawCardsOp(new IntExpr.Const(1))]
+                : [new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(2, 5)), DamageProps.Unpowered)];
+        }
         if (ev.Id == "turn_start")
         {
             if (c.IsChar("ironclad") && c.Rng.Next(3) == 0)
@@ -1480,7 +1577,9 @@ public static class CuratedAssemblyCatalog
                 return [new ModifyPowerOp(c.AllEnemies, "poison", new IntExpr.Const(c.Rng.Next(2, 4)))];
             if (c.IsChar("defect") && c.HasOrb() && c.Rng.Next(2) == 0)
                 return [new ChannelOrbOp(c.PickOrbId(), new IntExpr.Const(1))];
-            return [new ModifyPowerOp(c.Player, c.PickOngoingPowerBuffId(), new IntExpr.Const(1))];
+            if (c.HasOngoingPowerBuff())
+                return [new ModifyPowerOp(c.Player, c.PickOngoingPowerBuffId(), new IntExpr.Const(1))];
+            return [new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(3, 6)), DamageProps.Unpowered)];
         }
         if (ev.Id == "card_exhausted")
         {

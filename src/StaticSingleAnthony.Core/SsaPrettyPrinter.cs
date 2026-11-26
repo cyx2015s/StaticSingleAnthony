@@ -421,15 +421,25 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 
                     var amtStr = FmtInt(d.Amount, exprs, chinese);
 
-                    // Clean multi-hit collapse: AddIntOp(1, Counter) -> "Deal A damage. Attack 1 additional time for each ..."
+                    // Clean multi-hit collapse: AddIntOp(1, Counter | YieldIf) -> "Deal A damage. Attack 1 additional time ..."
                     if (d.Hits is IntExpr.Var hvAdd
                         && FindOpByResult(region, hvAdd.Value.Name) is AddIntOp { Left: IntExpr.Const { Value: 1 }, Right: IntExpr.Var ctrVar })
                     {
+                        if (FindOpByResult(region, ctrVar.Value.Name) is IfOp { Result: not null } condYield)
+                        {
+                            var cy = exprs.GetValueOrDefault(condYield.Condition.Name, new(condYield.Condition.Name, condYield.Condition.Name));
+                            sentences.Add(chinese
+                                ? $"{tgtZh}造成{amtStr}点伤害。\n如果{cy.Zh}，则再造成1次伤害。"
+                                : $"Deal {amtStr} damage{tgtEn}.\nIf {cy.En}, attack 1 additional time.");
+                            if (d.DealtResult is { } dr1) exprs[dr1.Name] = new("所造成伤害", "damage dealt");
+                            break;
+                        }
                         var inp = exprs.GetValueOrDefault(ctrVar.Value.Name, new(ctrVar.Value.Name, ctrVar.Value.Name));
                         var basis = FormatScaleBasis(region, ctrVar.Value, inp, 1, chinese);
                         sentences.Add(chinese
                             ? $"{tgtZh}造成{amtStr}点伤害。\n{basis}，再造成1次伤害。"
                             : $"Deal {amtStr} damage{tgtEn}.\nAttack 1 additional time {basis}.");
+                        if (d.DealtResult is { } dr2) exprs[dr2.Name] = new("所造成伤害", "damage dealt");
                         break;
                     }
 
@@ -442,11 +452,12 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         sentences.Add(chinese
                             ? $"{basis}，{tgtZh}造成{amtStr}点伤害。"
                             : $"Deal {amtStr} damage{tgtEn} {basis}.");
+                        if (d.DealtResult is { } dr3) exprs[dr3.Name] = new("所造成伤害", "damage dealt");
                         break;
                     }
 
                     var hitsStr = d.Hits is IntExpr.Const { Value: 1 } ? "" : FmtInt(d.Hits, exprs, chinese);
-                    var isExprAmt = d.Amount is IntExpr.Var v && FindOpByResult(region, v.Value.Name) is QueryStatOp;
+                    var isExprAmt = d.Amount is IntExpr.Var v && FindOpByResult(region, v.Value.Name) is QueryStatOp or QueryCounterOp;
                     if (chinese)
                     {
                         var valZh = isExprAmt ? $"等同于{amtStr}的" : $"{amtStr}点";
@@ -459,6 +470,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         var hitEn = string.IsNullOrEmpty(hitsStr) ? "" : $" {hitsStr} times";
                         sentences.Add($"Deal {valEn}{tgtEn}{hitEn}.");
                     }
+                    if (d.DealtResult is { } dealtRes)
+                        exprs[dealtRes.Name] = new("所造成伤害", "damage dealt");
                     break;
                 }
 
@@ -485,7 +498,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         break;
                     }
                     var amt = FmtInt(b.Amount, exprs, chinese);
-                    var isStatBlk = b.Amount is IntExpr.Var bvs && FindOpByResult(region, bvs.Value.Name) is QueryStatOp;
+                    var isStatBlk = b.Amount is IntExpr.Var bvs && FindOpByResult(region, bvs.Value.Name) is QueryStatOp or DealDamageOp or QueryCounterOp;
                     sentences.Add(isStatBlk
                         ? (chinese ? $"获得等同于{amt}的格挡。" : $"Gain Block equal to {amt}.")
                         : (chinese ? $"获得{amt}点格挡。" : $"Gain {amt} Block."));
@@ -638,6 +651,13 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                             ? pd.SelfGainChineseTemplate
                             : (plural && pd.PluralSelfGainEnglishTemplate is not null ? pd.PluralSelfGainEnglishTemplate : pd.SelfGainEnglishTemplate ?? $"Gain {{0}} {nameEn}.");
                         sentences.Add(string.Format(tpl, amt));
+                        break;
+                    }
+                    if (pw.Amount is IntExpr.Var pvv && FindOpByResult(region, pvv.Value.Name) is DealDamageOp)
+                    {
+                        sentences.Add(pw.Target is TargetExpr.AllEnemies
+                            ? (chinese ? $"给予所有敌人等同于{amt}的{nameZh}。" : $"Apply {nameEn} equal to {amt} to ALL enemies.")
+                            : (chinese ? $"给予等同于{amt}的{nameZh}。" : $"Apply {nameEn} equal to {amt}."));
                         break;
                     }
                     if (pw.Target is TargetExpr.PlayerSelf)
@@ -1091,6 +1111,11 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                 else if (op is BoolConstOp bc)
                 {
                     sub[bc.Result.Name] = new(bc.Value ? "直接满足" : "不满足", bc.Value ? "true" : "false");
+                }
+                else if (op is AddIntOp ai && ai.Left is IntExpr.Const lc && ai.Right is IntExpr.Const rc)
+                {
+                    var s = (lc.Value + rc.Value).ToString(CultureInfo.InvariantCulture);
+                    sub[ai.Result.Name] = new(s, s);
                 }
             }
             return sub.GetValueOrDefault(yo.Value.Name, new(yo.Value.Name, yo.Value.Name));

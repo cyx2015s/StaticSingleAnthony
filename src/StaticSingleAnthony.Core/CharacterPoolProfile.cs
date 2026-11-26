@@ -147,21 +147,26 @@ public sealed record CharacterPoolProfile(
         ResourceWeights = new Dictionary<string, double>(StringComparer.Ordinal) { ["energy"] = 1.5 },
         PowerWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
-            ["poison"] = 4.0, ["weak"] = 2.0, ["vulnerable"] = 0.4, ["dexterity"] = 1.8, ["draw_next_turn"] = 1.5,
+            ["poison"] = 4.0, ["weak"] = 2.0, ["vulnerable"] = 0.4, ["dexterity"] = 1.8, ["dexterity_this_turn"] = 1.1, ["draw_next_turn"] = 1.5,
             ["block_next_turn"] = 1.4, ["energy_next_turn"] = 1.2, ["thorns"] = 1.0, ["intangible"] = 0.6
         },
         CounterWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
             ["cards_discarded_this_turn"] = 3.2, ["skills_played_this_turn"] = 2.5, ["attacks_played_this_turn"] = 2.0,
-            ["cards_played_this_turn"] = 1.8
+            ["cards_played_this_turn"] = 1.8, ["cards_drawn_this_combat"] = 1.4
         },
         RuleWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
-            ["keep_block_next_turn"] = 2.0, ["damage_mult_rule"] = 1.0
+            ["keep_block_next_turn"] = 2.0, ["damage_mult_rule"] = 1.0,
+            ["silent_poison_extra_triggers"] = 1.1, ["silent_shiv_bonus_damage"] = 1.2,
+            ["silent_shivs_hit_all"] = 0.8, ["silent_well_laid_plans"] = 0.7,
+            ["silent_replay_next_skills"] = 0.9, ["silent_double_block_this_turn"] = 0.8,
+            ["silent_double_attack_next_turn"] = 0.8, ["silent_played_skills_gain_sly"] = 0.7
         },
         EventWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
-            ["card_drawn"] = 2.4, ["card_played"] = 2.2, ["card_discarded"] = 2.5, ["turn_start"] = 1.8, ["turn_end"] = 0.5
+            ["card_drawn"] = 2.2, ["card_drawn_during_turn"] = 1.4, ["card_played"] = 2.0, ["card_discarded"] = 2.5,
+            ["attack_unblocked_damage"] = 1.6, ["turn_start"] = 1.8, ["turn_end"] = 0.5
         },
         PredicateWeights = new Dictionary<string, double>(StringComparer.Ordinal) { ["shiv"] = 3.5, ["skill"] = 2.2, ["attack"] = 1.6 },
         KeywordWeights = new Dictionary<string, double>(StringComparer.Ordinal)
@@ -217,9 +222,13 @@ public sealed record CharacterPoolProfile(
         },
         CounterWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
-            ["energy_spent_this_turn"] = 2.6, ["cards_played_this_turn"] = 1.8
+            ["energy_spent_this_turn"] = 2.6, ["cards_played_this_turn"] = 1.8,
+            ["lightning_channeled_combat"] = 1.6, ["enemies_count"] = 1.4
         },
-        RuleWeights = new Dictionary<string, double>(StringComparer.Ordinal),
+        RuleWeights = new Dictionary<string, double>(StringComparer.Ordinal)
+        {
+            ["defect_buffer"] = 1.1, ["defect_signal_boost"] = 0.9
+        },
         ResourceWeights = new Dictionary<string, double>(StringComparer.Ordinal) { ["orb_slot"] = 2.8, ["energy"] = 1.6 },
         OrbWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
@@ -227,11 +236,12 @@ public sealed record CharacterPoolProfile(
         },
         EventWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
-            ["turn_start"] = 2.0, ["turn_end"] = 2.2, ["card_played"] = 1.6, ["card_generated"] = 0.8
+            ["turn_start"] = 2.0, ["turn_end"] = 2.2, ["card_played"] = 1.6, ["card_generated"] = 0.8,
+            ["lightning_evoked"] = 1.5, ["status_generated"] = 1.5, ["status_drawn_first"] = 1.2
         },
         PredicateWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
-            ["status"] = 1.6, ["power"] = 2.6, ["attack"] = 1.2, ["skill"] = 1.0
+            ["status"] = 1.6, ["power"] = 2.6, ["attack"] = 1.2, ["skill"] = 1.0, ["zero_cost"] = 1.4
         },
         KeywordWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
@@ -283,20 +293,24 @@ public sealed record CharacterPoolProfile(
         },
         CounterWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
-            ["ethereal_cards_played_combat"] = 3.2, ["cards_played_this_turn"] = 1.0
+            ["ethereal_cards_played_combat"] = 3.2, ["cards_played_this_turn"] = 1.0, ["cards_drawn_this_turn"] = 0.8
         },
         RuleWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
-            ["turn_card_mult_rule"] = 1.2
+            ["turn_card_mult_rule"] = 1.2, ["necro_calcify"] = 1.6
         },
         ResourceWeights = new Dictionary<string, double>(StringComparer.Ordinal) { ["osty_summon"] = 3.6, ["energy"] = 0.8 },
         EventWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
-            ["turn_start"] = 1.8, ["turn_end"] = 1.8, ["card_played"] = 1.4, ["card_drawn"] = 0.8
+            ["turn_start"] = 1.8, ["turn_end"] = 1.8, ["card_played"] = 1.4, ["card_drawn"] = 0.8,
+            ["attack_unblocked_damage"] = 0.7, ["soul_played"] = 1.1, ["osty_loses_hp"] = 0.9,
+            ["doom_applied"] = 1.1, ["debuff_applied"] = 1.0, ["ethereal_drawn"] = 0.9,
+            ["ethereal_played"] = 0.9, ["creature_dies"] = 0.8
         },
         PredicateWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
-            ["ethereal"] = 2.6, ["attack"] = 1.4, ["skill"] = 1.2, ["non_attack"] = 1.0
+            ["ethereal"] = 2.6, ["attack"] = 1.4, ["skill"] = 1.2, ["non_attack"] = 1.0,
+            ["soul"] = 1.1, ["cost_at_least_2"] = 0.8
         },
         KeywordWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
@@ -354,12 +368,17 @@ public sealed record CharacterPoolProfile(
         },
         CounterWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
-            ["stars_gained_this_turn"] = 2.8, ["energy_spent_this_turn"] = 1.6, ["cards_played_this_turn"] = 1.4, ["skills_played_this_turn"] = 1.2
+            ["stars_gained_this_turn"] = 2.8, ["energy_spent_this_turn"] = 1.6, ["cards_played_this_turn"] = 1.4, ["skills_played_this_turn"] = 1.2,
+            ["cards_generated_combat"] = 1.2, ["star_cost_cards_owned"] = 1.0
         },
-        RuleWeights = new Dictionary<string, double>(StringComparer.Ordinal),
+        RuleWeights = new Dictionary<string, double>(StringComparer.Ordinal)
+        {
+            ["regent_sovereign_blade_all"] = 1.3, ["regent_sovereign_blade_block"] = 1.2, ["regent_sovereign_blade_replay"] = 1.1
+        },
         EventWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
-            ["turn_start"] = 2.0, ["turn_end"] = 1.6, ["card_played"] = 1.8, ["card_generated"] = 1.2, ["star_gained"] = 2.2, ["star_spent"] = 2.2
+            ["turn_start"] = 2.0, ["turn_end"] = 1.6, ["card_played"] = 1.8, ["card_generated"] = 1.2, ["star_gained"] = 2.2, ["star_spent"] = 2.2,
+            ["attack_damages_enemy"] = 1.0, ["energy_spent"] = 1.1
         },
         PredicateWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
@@ -489,16 +508,19 @@ public sealed record CharacterPoolProfile(
         },
         CounterWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
-            ["cards_played_this_turn"] = 1.8, ["attacks_played_this_turn"] = 1.0, ["skills_played_this_turn"] = 1.0
+            ["cards_played_this_turn"] = 1.8, ["attacks_played_this_turn"] = 1.0, ["skills_played_this_turn"] = 1.0,
+            ["cards_played_combat"] = 1.4
         },
         RuleWeights = new Dictionary<string, double>(StringComparer.Ordinal),
         EventWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
-            ["turn_start"] = 2.4, ["turn_end"] = 1.4, ["card_played"] = 1.8, ["card_drawn"] = 1.2
+            ["turn_start"] = 2.4, ["turn_end"] = 1.4, ["card_played"] = 1.8, ["card_drawn"] = 1.2,
+            ["draw_pile_shuffled"] = 0.9
         },
         PredicateWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
-            ["attack"] = 1.5, ["skill"] = 1.5, ["non_attack"] = 1.0, ["gains_block"] = 1.0
+            ["attack"] = 1.5, ["skill"] = 1.5, ["non_attack"] = 1.0, ["gains_block"] = 1.0,
+            ["rare"] = 0.6, ["attack_or_skill"] = 1.0
         },
         IdiomWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {

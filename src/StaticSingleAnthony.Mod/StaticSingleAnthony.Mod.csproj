@@ -21,6 +21,11 @@
            Text="sts2.dll not found under '$(Sts2LibDir)'. Pass -p:Sts2GameDir=&quot;...&quot; or set STS2_GAME_DIR." />
   </Target>
 
+  <Import Project="$(Sts2GameDir)\mods\STS2.RitsuLib\RitsuLib.References.props"
+          Condition="Exists('$(Sts2GameDir)\mods\STS2.RitsuLib\RitsuLib.References.props')" />
+  <Import Project="$(Sts2GameDir)\..\..\workshop\content\2868840\3747602295\RitsuLib.References.props"
+          Condition="!Exists('$(Sts2GameDir)\mods\STS2.RitsuLib\RitsuLib.References.props') and Exists('$(Sts2GameDir)\..\..\workshop\content\2868840\3747602295\RitsuLib.References.props')" />
+
   <ItemGroup>
     <!-- Self-contained single-DLL compilation matching STS2 ModManager assembly resolution -->
     <Compile Include="..\StaticSingleAnthony.IR\**\*.cs"

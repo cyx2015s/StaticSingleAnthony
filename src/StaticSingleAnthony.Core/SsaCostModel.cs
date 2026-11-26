@@ -11,6 +11,18 @@ public sealed record CostEvaluation(
     public double NormalizedValue => EffectValue + KeywordAdjustment;
 }
 
+public sealed record MultiDimCostVector(
+    double ImmediatePositive,
+    double PersistentPositive,
+    double OneShotImmediateDivisor,
+    double ReusableScalingMultiplier,
+    double RiskDownsideMultiplier)
+{
+    public double EffectivePositive =>
+        (ImmediatePositive / Math.Max(0.01, OneShotImmediateDivisor))
+        + (PersistentPositive * ReusableScalingMultiplier);
+}
+
 public sealed record CostEvaluationBreakdown(
     double RawEffectValue,
     double PositiveValue,
@@ -19,7 +31,8 @@ public sealed record CostEvaluationBreakdown(
     double DownsideMultiplier,
     double NormalizedValue,
     double PrintedCostUnits,
-    double EfficiencyScore);
+    double EfficiencyScore,
+    MultiDimCostVector? Dimensions = null);
 
 /// <summary>
 /// Abstract-interpretation cost model over the SSA IR.
@@ -119,27 +132,57 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
 
         var evalPassives = EvaluateRegionWithBreakdown(card.Passives, env.Clone());
         var evalBody = EvaluateRegionWithBreakdown(card.Body, env);
-        var positive = evalPassives.Positive + evalBody.Positive;
+        var immediatePositive = evalPassives.ImmediatePositive + evalBody.ImmediatePositive;
+        var persistentPositive = evalPassives.PersistentPositive + evalBody.PersistentPositive;
+        var positive = immediatePositive + persistentPositive;
         var linearDownside = evalPassives.LinearDownside + evalBody.LinearDownside + prePlayCostUnits;
         var rawEffectValue = positive - linearDownside;
         var costUnits = EstimatePrintedCostUnits(card);
         var kwUtility = EstimateKeywordUtility(card);
-        var downsideMult = EstimateDownsideMultiplier(card, evalPassives.DownsideMultiplier * evalBody.DownsideMultiplier);
-        var preMult = rawEffectValue + kwUtility;
-        var normalized = preMult > 0.0 ? preMult / downsideMult : preMult;
+
+        // Multi-dimensional reusability vs one-shot matching + Inflame+/Demon Form+ ratio calibration:
+        // - Persistent combat stats carry a 1.07x base permanent-value boost.
+        // - Powers and Exhaust cards are single-use (1.0x persistent multiplier); Exhaust applies a stronger 1.55x
+        //   immediate-burst divisor without diluting persistent Strength/Dexterity/Focus stacks.
+        // - Non-Exhaust Attacks/Skills are cyclic/reusable across reshuffles, so persistent buffs pay a 1.85x tax.
+        var isPower = card.Shell.Type == CardType.Power;
+        var isExhaust = card.Shell.Keywords.Contains(CardKeyword.Exhaust);
+        var isSingleUse = isPower || isExhaust;
+        var oneShotImmediateDivisor = !isPower && isExhaust ? 1.55 : 1.0;
+        var reusableScalingMultiplier = isSingleUse ? 1.0 : 1.85;
+        var scaledPersistentPositive = persistentPositive * 1.07;
+        var riskMultiplier = EstimateRiskDownsideMultiplier(card, evalPassives.DownsideMultiplier * evalBody.DownsideMultiplier);
+        var dims = new MultiDimCostVector(
+            immediatePositive,
+            scaledPersistentPositive,
+            oneShotImmediateDivisor,
+            reusableScalingMultiplier,
+            riskMultiplier);
+
+        var preMult = (dims.EffectivePositive - linearDownside) + kwUtility;
+        var normalized = preMult > 0.0 ? preMult / riskMultiplier : preMult;
+        var effectiveDownsideMult = oneShotImmediateDivisor * riskMultiplier;
         var efficiency = normalized - costUnits;
         return new CostEvaluationBreakdown(
             rawEffectValue,
             positive,
             linearDownside,
             kwUtility,
-            downsideMult,
+            effectiveDownsideMult,
             normalized,
             costUnits,
-            efficiency);
+            efficiency,
+            dims);
     }
 
-    private readonly record struct RegionEvalParts(double Positive, double LinearDownside, double DownsideMultiplier);
+    private readonly record struct RegionEvalParts(
+        double ImmediatePositive,
+        double PersistentPositive,
+        double LinearDownside,
+        double DownsideMultiplier)
+    {
+        public double Positive => ImmediatePositive + PersistentPositive;
+    }
 
     private double EvaluateRegion(SsaRegion region, SymbolicEnv outerEnv) =>
         EvaluateRegionWithEnv(region, outerEnv.Clone());
@@ -163,7 +206,8 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 env.IntExpectation[p.Name] = 1.0;
         }
 
-        var positive = 0.0;
+        var immediatePositive = 0.0;
+        var persistentPositive = 0.0;
         var linearDownside = 0.0;
         var downsideMult = 1.0;
 
@@ -215,15 +259,71 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 continue;
             }
 
+            if (op is IfOp ifOp)
+            {
+                var p = Math.Clamp(env.BoolProbability.GetValueOrDefault(ifOp.Condition.Name, 0.5), 0.05, 0.95);
+                var thenEnv = env.Clone();
+                var elseEnv = env.Clone();
+                var thenParts = EvaluateRegionWithBreakdown(ifOp.Then, thenEnv);
+                var elseParts = ifOp.Else is null ? default : EvaluateRegionWithBreakdown(ifOp.Else, elseEnv);
+                if (ifOp.Result is { } res)
+                {
+                    var tYield = ifOp.Then.Operations.LastOrDefault() as YieldOp;
+                    var eYield = ifOp.Else?.Operations.LastOrDefault() as YieldOp;
+                    if (res.Type == SsaType.Bool)
+                    {
+                        var tp = tYield is not null ? thenEnv.BoolProbability.GetValueOrDefault(tYield.Value.Name, 0.5) : 0.5;
+                        var ep = eYield is not null ? elseEnv.BoolProbability.GetValueOrDefault(eYield.Value.Name, 0.5) : 0.5;
+                        env.BoolProbability[res.Name] = p * tp + (1.0 - p) * ep;
+                    }
+                    else if (res.Type == SsaType.Int)
+                    {
+                        var ti = tYield is not null ? thenEnv.IntExpectation.GetValueOrDefault(tYield.Value.Name, 1.0) : 0.0;
+                        var ei = eYield is not null ? elseEnv.IntExpectation.GetValueOrDefault(eYield.Value.Name, 1.0) : 0.0;
+                        env.IntExpectation[res.Name] = p * ti + (1.0 - p) * ei;
+                    }
+                }
+                immediatePositive += p * (thenParts.ImmediatePositive / Math.Max(1.0, thenParts.DownsideMultiplier))
+                    + (1.0 - p) * (elseParts.ImmediatePositive / Math.Max(1.0, elseParts.DownsideMultiplier));
+                persistentPositive += p * (thenParts.PersistentPositive / Math.Max(1.0, thenParts.DownsideMultiplier))
+                    + (1.0 - p) * (elseParts.PersistentPositive / Math.Max(1.0, elseParts.DownsideMultiplier));
+                linearDownside += p * thenParts.LinearDownside + (1.0 - p) * elseParts.LinearDownside;
+                continue;
+            }
+
             var val = EvaluateOp(op, env);
             if (val >= 0.0)
-                positive += val;
+            {
+                if (IsPersistentCombatOp(op))
+                    persistentPositive += val;
+                else
+                    immediatePositive += val;
+            }
             else
+            {
                 linearDownside += -val;
+            }
         }
 
-        return new RegionEvalParts(positive, linearDownside, downsideMult);
+        return new RegionEvalParts(immediatePositive, persistentPositive, linearDownside, downsideMult);
     }
+
+    private bool IsPersistentCombatOp(SsaOp op) => op switch
+    {
+        ModifyPowerOp mp => mp.Target is TargetExpr.PlayerSelf
+            && registry.Powers.TryGetValue(mp.PowerId, out var pd)
+            && !pd.IsDebuff
+            && !pd.DiminishingDuration
+            && mp.PowerId is not ("strength_this_turn" or "strength_gain" or "dexterity_this_turn" or "focus_this_turn"
+                or "vigor" or "energy_next_turn" or "draw_next_turn" or "block_next_turn" or "star_next_turn"),
+        GainResourceOp gr => gr.ResourceId == "orb_slot",
+        ApplyRuleOp ar => ar.RuleId != "keep_block_next_turn",
+        OnEventOp ev => ev.Lifetime == EventLifetime.Combat,
+        ModifyCardCostRuleOp mr => mr.Lifetime == EventLifetime.Combat,
+        DamageMultiplierRuleOp dr => dr.Lifetime == EventLifetime.Combat,
+        TurnCardMultiplierOp tr => tr.Lifetime == EventLifetime.Combat,
+        _ => false
+    };
 
     private double EvaluateOp(SsaOp op, SymbolicEnv env)
     {
@@ -685,6 +785,14 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             case OnEventOp ev:
             {
                 var cadence = EstimateEventCadence(ev);
+                if (ev.Lifetime == EventLifetime.Combat && HasPersistentCombatOps(ev.Body))
+                {
+                    // Per-turn / Combat-listener persistent stacking (e.g. Demon Form+ turn_start -> +4 Strength):
+                    // Turn-delayed periodic events ramp over active turns (1.60 * 1.20 * 1.35 = 2.592x),
+                    // aligning Demon Form+ (4 Str/turn) vs Inflame+ (3 Str) to the 3c Rare / 1c Uncommon budget ratio (~3.45x);
+                    // other combat events already carry 1.20x in EstimateEventCadence and multiply once more by 1.35x.
+                    cadence = (ev.EventId is "turn_start" or "turn_end" ? 1.60 * 1.20 : cadence) * 1.35;
+                }
                 if (ev.StateSlots is not { Count: > 0 } slots)
                     return cadence * EvaluateRegion(ev.Body, env);
 
@@ -740,8 +848,8 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
         var baseCadence = ev.Lifetime switch
         {
             EventLifetime.Immediate => 1.0,
-            EventLifetime.ThisTurn => desc.ExpectedTriggersThisTurn,
-            EventLifetime.Combat => desc.ExpectedTriggersPerCombat,
+            EventLifetime.ThisTurn => desc.ExpectedTriggersThisTurn * 0.72,
+            EventLifetime.Combat => desc.ExpectedTriggersPerCombat * 1.20,
             EventLifetime.WhileInZone => desc.ExpectedTriggersPerCombat * 0.45,
             _ => 1.0
         };
@@ -749,6 +857,9 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             baseCadence *= 0.45;
         return Math.Max(0.2, baseCadence);
     }
+
+    private bool HasPersistentCombatOps(SsaRegion region) =>
+        region.Operations.Any(op => IsPersistentCombatOp(op) || op.ChildRegions().Any(c => HasPersistentCombatOps(c.Region)));
 
     private static double EvalInt(IntExpr expr, SymbolicEnv env) => expr switch
     {
@@ -843,16 +954,14 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
         return util;
     }
 
-    private static double EstimateDownsideMultiplier(SsaCard card, double operationMultiplier)
+    private static double EstimateRiskDownsideMultiplier(SsaCard card, double operationMultiplier)
     {
         var mult = Math.Max(1.0, operationMultiplier);
         var kws = card.Shell.Keywords;
         var hasExhaust = kws.Contains(CardKeyword.Exhaust) && card.Shell.Type != CardType.Power;
         var hasEthereal = kws.Contains(CardKeyword.Ethereal);
         if (hasExhaust && hasEthereal)
-            mult *= 2.26;
-        else if (hasExhaust)
-            mult *= 1.45;
+            mult *= 2.26 / 1.55;
         else if (hasEthereal)
             mult *= 1.07;
 

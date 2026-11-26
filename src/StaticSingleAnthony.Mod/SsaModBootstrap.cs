@@ -15,7 +15,9 @@ public static class SsaModBootstrap
         if (_initialized) return;
         _initialized = true;
 
+        SsaModSettings.EnsureLoaded();
         SsaRunManager.InitializeDefaults();
+        SsaRitsuLibSettingsBridge.TryRegister();
 
         var harmony = new Harmony("staticsingleanthony.v01");
         var applied = 0;

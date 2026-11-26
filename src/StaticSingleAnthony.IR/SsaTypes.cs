@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace StaticSingleAnthony.IR;
 
 /// <summary>
@@ -191,6 +193,10 @@ public sealed record SsaValue(string Name, SsaType Type);
 /// <summary>
 /// Represents an integer operand: either a literal constant, an X-cost parameter, or an SSA Int value.
 /// </summary>
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "$expr")]
+[JsonDerivedType(typeof(Const), "const")]
+[JsonDerivedType(typeof(XParam), "x")]
+[JsonDerivedType(typeof(Var), "var")]
 public abstract record IntExpr
 {
     public sealed record Const(int Value, bool Upgradable = true) : IntExpr;
@@ -201,6 +207,13 @@ public abstract record IntExpr
 /// <summary>
 /// Represents an actor/target operand: Player, SingleSelectedEnemy, RandomEnemy, AllEnemies, or an SSA Actor/EnemyGroup value.
 /// </summary>
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "$tgt")]
+[JsonDerivedType(typeof(PlayerSelf), "player")]
+[JsonDerivedType(typeof(SelectedEnemy), "selected_enemy")]
+[JsonDerivedType(typeof(RandomEnemy), "random_enemy")]
+[JsonDerivedType(typeof(AllEnemies), "all_enemies")]
+[JsonDerivedType(typeof(BoundActor), "bound_actor")]
+[JsonDerivedType(typeof(BoundCard), "bound_card")]
 public abstract record TargetExpr
 {
     public sealed record PlayerSelf : TargetExpr;
@@ -224,4 +237,6 @@ public sealed record CardShell(
     int StarCost = -1,
     bool HasStarCostX = false,
     bool HasEnergyCostX = false,
-    IReadOnlyList<PrePlayCostSpec>? PrePlayCosts = null);
+    IReadOnlyList<PrePlayCostSpec>? PrePlayCosts = null,
+    string? PortraitPath = null,
+    string? PortraitSourceId = null);

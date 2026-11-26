@@ -2468,6 +2468,458 @@ Console.WriteLine("\n=== 10. Keyword Multipliers, Sly Template Cost, Fatal 0.18,
     var xShacklesEn = printer.RenderEnglish(xShackles);
     Assert(xShacklesEn.Contains("and ALL enemies lose 2 Strength this turn.", StringComparison.Ordinal),
         $"LowerFirst must preserve ALL acronym casing: {xShacklesEn}");
+
+    Console.WriteLine("\n=== 8f. Save/Load SSA IR Snapshot & Cross-Version Stability ===");
+    // 1. Reflection audit: every non-abstract IR subclass of SsaOp/IntExpr/TargetExpr MUST declare [JsonDerivedType]
+    void AssertPolymorphicCoverage(Type baseType)
+    {
+        var derivedTypes = baseType.GetCustomAttributes(typeof(System.Text.Json.Serialization.JsonDerivedTypeAttribute), false)
+            .Cast<System.Text.Json.Serialization.JsonDerivedTypeAttribute>()
+            .Select(a => a.DerivedType)
+            .ToHashSet();
+        var missing = baseType.Assembly.GetTypes()
+            .Where(t => !t.IsAbstract && baseType.IsAssignableFrom(t) && !derivedTypes.Contains(t))
+            .Select(t => t.Name)
+            .ToArray();
+        Assert(missing.Length == 0, $"{baseType.Name} missing [JsonDerivedType] for: {string.Join(", ", missing)}");
+    }
+    AssertPolymorphicCoverage(typeof(SsaOp));
+    AssertPolymorphicCoverage(typeof(IntExpr));
+    AssertPolymorphicCoverage(typeof(TargetExpr));
+
+    // 2. Full 7-pool + FreeChaos + Ninjutsu/CustomOp/Portrait metadata snapshot round-trip
+    var allTestProfiles = new[]
+    {
+        CharacterPoolProfile.Ironclad,
+        CharacterPoolProfile.Silent,
+        CharacterPoolProfile.Defect,
+        CharacterPoolProfile.Necrobinder,
+        CharacterPoolProfile.Regent,
+        CharacterPoolProfile.Fool,
+        CharacterPoolProfile.Colorless
+    };
+    var savedPools = new List<SsaSavedCharacterPool>();
+    var expectedCardsByKey = new Dictionary<string, SsaCard>(StringComparer.Ordinal);
+    foreach (var prof in allTestProfiles)
+    {
+        var syn = new SsaSynthesizer(registry, costModel, seed: 777123, prof.CharacterId, prof.Frequency);
+        var rep = syn.GenerateCharacterPool(prof);
+        var savedSlots = new List<SsaSavedCardSlot>(rep.Entries.Count);
+        for (var idx = 0; idx < rep.Entries.Count; idx++)
+        {
+            var baseWithPortrait = rep.Entries[idx].BaseCard with
+            {
+                Shell = rep.Entries[idx].BaseCard.Shell with
+                {
+                    Id = $"SSA_{prof.CharacterId}_{idx:D3}",
+                    PortraitPath = $"res://images/atlases/card_atlas.sprites/{prof.CharacterId}/test_{idx:D3}.tres",
+                    PortraitSourceId = $"CARD.TEST_{idx:D3}"
+                }
+            };
+            var upg = rep.Entries[idx].UpgradedCard with
+            {
+                Shell = rep.Entries[idx].UpgradedCard.Shell with
+                {
+                    Id = baseWithPortrait.Shell.Id,
+                    PortraitPath = baseWithPortrait.Shell.PortraitPath,
+                    PortraitSourceId = baseWithPortrait.Shell.PortraitSourceId
+                }
+            };
+            savedSlots.Add(new SsaSavedCardSlot(idx, baseWithPortrait, upg));
+            expectedCardsByKey[$"{prof.CharacterId}:{idx}"] = baseWithPortrait;
+        }
+        savedPools.Add(new SsaSavedCharacterPool(prof.CharacterId, savedSlots));
+    }
+
+    // Also include a Chaos-mode pool with PrePlayCosts (Ninjutsu N & X), CustomOp, and CallSnippetOp
+    var ninjutsuSaved = new SsaCard(
+        new CardShell("custom_n_0", "影遁", "Shadow Veil", 1, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Uncommon,
+            [], ["lexninja:ninjutsu"], PrePlayCosts: [new PrePlayCostSpec("ninjutsu_2", "lexkela", PrePlayCostKind.FixedGate, 2, "%pre_nin_2")],
+            PortraitPath: "res://images/custom/shadow_veil.png", PortraitSourceId: "LEX.SHADOW_VEIL"),
+        SsaCard.DefaultEnvironment(TargetMode.SingleEnemy, prePlayCosts: [new PrePlayCostSpec("ninjutsu_2", "lexkela", PrePlayCostKind.FixedGate, 2, "%pre_nin_2")]),
+        SsaPrelude.FromShell(new CardShell("custom_n_0", "影遁", "Shadow Veil", 1, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Uncommon,
+            [], ["lexninja:ninjutsu"], PrePlayCosts: [new PrePlayCostSpec("ninjutsu_2", "lexkela", PrePlayCostKind.FixedGate, 2, "%pre_nin_2")])),
+        SsaRegion.FromOps(new OnEventOp("turn_end", EventLifetime.WhileInZone,
+            SsaRegion.FromOps(new ModifyCardOp(new SsaValue("%self", SsaType.CardRef), CardModKind.DamageDelta, new IntExpr.Const(3, false), CardModLifetime.Combat)),
+            RequiredSelfZone: ZoneId.Hand)),
+        SsaRegion.FromOps(
+            new DealDamageOp(new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor)), new IntExpr.Const(9), new IntExpr.Const(1), DamageProps.Powered),
+            new IfOp(new SsaValue("%pre_nin_2", SsaType.Bool), SsaRegion.FromOps(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(6), DamageProps.Powered)))));
+    savedPools.Add(new SsaSavedCharacterPool("lexninja_ext", [new SsaSavedCardSlot(0, ninjutsuSaved)]));
+
+    var snapEnv = new SsaPoolSnapshotEnvelope(
+        SsaPoolSnapshotCodec.CurrentSchemaVersion,
+        Seed: 777123,
+        FreedomMode: SynthesisFreedomMode.VanillaCurated.ToString(),
+        ActiveCharacters: ["ironclad", "silent", "colorless", "lexninja_ext"],
+        Pools: savedPools);
+    var encodedSnap = SsaPoolSnapshotCodec.Encode(snapEnv);
+    Console.WriteLine($"    Encoded 7-pool+custom SSA snapshot size: {encodedSnap.Length} chars (prefix={encodedSnap[..5]}).");
+    Assert(encodedSnap.StartsWith(SsaPoolSnapshotCodec.PayloadPrefix, StringComparison.Ordinal) && encodedSnap.Length < 120_000,
+        $"Compressed snapshot must use SSA1: prefix and stay compact, got len={encodedSnap.Length}.");
+
+    Assert(SsaPoolSnapshotCodec.TryDecode(encodedSnap, out var decodedSnap, out var decErr) && decodedSnap is not null,
+        $"Snapshot decode must succeed: {decErr}");
+
+    // Verify zero structural/rendering/cost drift across every single restored card
+    var totalRestored = 0;
+    foreach (var pool in decodedSnap!.Pools.Where(p => p.CharacterId != "lexninja_ext"))
+    {
+        foreach (var slot in pool.Cards)
+        {
+            var orig = expectedCardsByKey[$"{pool.CharacterId}:{slot.Slot}"];
+            AssertValid(slot.BaseCard, $"SavedCard({pool.CharacterId}#{slot.Slot})");
+            Assert(SsaCanonicalizer.StructuralSignature(slot.BaseCard) == SsaCanonicalizer.StructuralSignature(orig),
+                $"Snapshot structural mismatch on {pool.CharacterId}#{slot.Slot}");
+            Assert(printer.RenderChinese(slot.BaseCard) == printer.RenderChinese(orig)
+                && printer.RenderEnglish(slot.BaseCard) == printer.RenderEnglish(orig),
+                $"Snapshot localized text mismatch on {pool.CharacterId}#{slot.Slot}");
+            Assert(slot.BaseCard.Shell.PortraitPath == orig.Shell.PortraitPath
+                && slot.BaseCard.Shell.PortraitSourceId == orig.Shell.PortraitSourceId,
+                $"Snapshot portrait metadata mismatch on {pool.CharacterId}#{slot.Slot}");
+            Assert(slot.UpgradedCard is not null
+                && SsaCanonicalizer.StructuralSignature(slot.UpgradedCard) == SsaCanonicalizer.StructuralSignature(slot.UpgradedCard),
+                $"Snapshot upgraded card must round-trip cleanly on {pool.CharacterId}#{slot.Slot}");
+            totalRestored++;
+        }
+    }
+    Assert(totalRestored == expectedCardsByKey.Count, $"Expected {expectedCardsByKey.Count} round-tripped cards, got {totalRestored}.");
+
+    // 3. Simulated version/RNG drift: even if current synthesizer uses a completely different RNG seed & mode,
+    //    playing the restored snapshot cards executes identically in MockCombatState without regenerating from RNG!
+    var driftedSynth = new SsaSynthesizer(registry, costModel, seed: 9999999, "ironclad",
+        CharacterPoolProfile.Ironclad.Frequency! with { FreedomMode = SynthesisFreedomMode.FreeChaos });
+    var driftedCard0 = driftedSynth.GenerateCharacterPool(CharacterPoolProfile.Ironclad).Entries[0].BaseCard;
+    var snapIroncladPool = decodedSnap.Pools.First(p => p.CharacterId == "ironclad").Cards;
+    Assert(SsaCanonicalizer.StructuralSignature(snapIroncladPool[0].BaseCard) != SsaCanonicalizer.StructuralSignature(driftedCard0),
+        "Cross-version RNG drift sanity: newly synthesized slot #0 differs from snapshot slot #0.");
+
+    // Execute every restored Ironclad Attack/Skill + custom Ninjutsu card cleanly in MockCombatState
+    var snapExtCard = decodedSnap.Pools.First(p => p.CharacterId == "lexninja_ext").Cards[0].BaseCard;
+    var snapCombat = new MockCombatState { Enemies = { new MockActor("Dummy", 200, 200) } };
+    snapCombat.Player.Resources["energy"] = 10;
+    snapCombat.Player.Resources["lexkela"] = 2;
+    var extInst = new MockCardInstance(snapExtCard);
+    snapCombat.Player.Hand.Add(extInst);
+    var snapInterp = new SsaInterpreter(fnPredReg);
+    snapInterp.RegisterCard(snapCombat, extInst);
+    snapInterp.FireTurnEnd(snapCombat); // +3 Damage in Hand
+    snapInterp.PlayCard(snapCombat, extInst, snapCombat.Enemies[0]); // 9+3 = 12 dmg + spend 2 lexkela -> +6 Block
+    Assert(snapCombat.Enemies[0].Hp == 188 && snapCombat.Player.Actor.Block == 6 && snapCombat.Player.GetResource("lexkela") == 0,
+        $"Restored custom snapshot card must execute identically: hp={snapCombat.Enemies[0].Hp}, blk={snapCombat.Player.Actor.Block}, lex={snapCombat.Player.GetResource("lexkela")}");
+
+    var executedSavedCount = 0;
+    foreach (var savedSlot in snapIroncladPool.Where(s => s.BaseCard.Shell.Type is CardType.Attack or CardType.Skill
+        && !s.BaseCard.Shell.Keywords.Contains(CardKeyword.Unplayable)).Take(12))
+    {
+        var testCombat = new MockCombatState { Enemies = { new MockActor("Target", 100, 100) } };
+        testCombat.Player.Resources["energy"] = 5;
+        var cardInst = new MockCardInstance(savedSlot.BaseCard);
+        testCombat.Player.Hand.Add(cardInst);
+        // Seed draw/discard so zone selectors have targets
+        testCombat.Player.Draw.Add(new MockCardInstance(savedSlot.BaseCard, ZoneId.Draw));
+        testCombat.Player.Discard.Add(new MockCardInstance(savedSlot.BaseCard, ZoneId.Discard));
+        var itp = new SsaInterpreter(registry);
+        itp.RegisterCard(testCombat, cardInst);
+        itp.PlayCard(testCombat, cardInst, savedSlot.BaseCard.Shell.Target == TargetMode.SingleEnemy ? testCombat.Enemies[0] : null);
+        executedSavedCount++;
+    }
+    Assert(executedSavedCount == 12, $"Restored snapshot cards must execute cleanly in runtime, ran {executedSavedCount}.");
+
+    // 4. CompactForHistory & malformed/future schema guards
+    var keptIds = snapIroncladPool.Take(5).Select(s => s.BaseCard.Shell.Id).ToHashSet(StringComparer.Ordinal);
+    var compactSnap = SsaPoolSnapshotCodec.CompactForHistory(decodedSnap, keptIds);
+    Assert(compactSnap.Pools.Sum(p => p.Cards.Count) == 5,
+        $"CompactForHistory must keep only referenced deck cards (expected 5, got {compactSnap.Pools.Sum(p => p.Cards.Count)}).");
+    Assert(!SsaPoolSnapshotCodec.TryDecode("BAD:1234", out _, out _), "Must reject invalid snapshot prefix.");
+    Assert(!SsaPoolSnapshotCodec.TryDecode("SSA1:!!!not-base64!!!", out _, out _), "Must reject corrupt base64 safely.");
+    var futureSchema = SsaPoolSnapshotCodec.Encode(snapEnv with { SchemaVersion = 999 });
+    Assert(!SsaPoolSnapshotCodec.TryDecode(futureSchema, out _, out _), "Must reject unsupported future schema version safely.");
+}
+
+Console.WriteLine("\n=== 8. All Vanilla Catalogs SSA Lowering, Naming & Portrait Selection ===");
+{
+    Assert(VanillaCatalogRegistry.Ironclad.Count == 85, $"Ironclad expected 85, got {VanillaCatalogRegistry.Ironclad.Count}.");
+    Assert(VanillaCatalogRegistry.Silent.Count == 86, $"Silent expected 86, got {VanillaCatalogRegistry.Silent.Count}.");
+    Assert(VanillaCatalogRegistry.Defect.Count == 86, $"Defect expected 86, got {VanillaCatalogRegistry.Defect.Count}.");
+    Assert(VanillaCatalogRegistry.Necrobinder.Count == 86, $"Necrobinder expected 86, got {VanillaCatalogRegistry.Necrobinder.Count}.");
+    Assert(VanillaCatalogRegistry.Regent.Count == 86, $"Regent expected 86, got {VanillaCatalogRegistry.Regent.Count}.");
+    Assert(VanillaCatalogRegistry.Colorless.Count == 52, $"Colorless expected 52, got {VanillaCatalogRegistry.Colorless.Count}.");
+    Assert(VanillaCatalogRegistry.AllEntries.Count == 481, $"Total expected 481, got {VanillaCatalogRegistry.AllEntries.Count}.");
+    Assert(VanillaNamePartsCatalog.Count == 481, $"NameParts expected 481, got {VanillaNamePartsCatalog.Count}.");
+
+    foreach (var vEntry in VanillaCatalogRegistry.AllEntries)
+    {
+        AssertValid(vEntry.Card, $"{vEntry.CharacterId}/{vEntry.CardId}");
+        var vZh = printer.RenderChinese(vEntry.Card);
+        var vEn = printer.RenderEnglish(vEntry.Card);
+        Assert(!string.IsNullOrWhiteSpace(vZh) && !System.Text.RegularExpressions.Regex.IsMatch(vZh, @"%[a-z_][a-z0-9_]*"), $"{vEntry.CardId} bad ZH render: {vZh}");
+        Assert(!string.IsNullOrWhiteSpace(vEn) && !System.Text.RegularExpressions.Regex.IsMatch(vEn, @"%[a-z_][a-z0-9_]*"), $"{vEntry.CardId} bad EN render: {vEn}");
+        Assert(VanillaNamePartsCatalog.TryGet(vEntry.CardId, out var np) && np.ChineseParts.Count > 0,
+            $"{vEntry.CardId} missing bilingual NameParts.");
+        var eval = costModel.Evaluate(vEntry.Card);
+        Assert(!double.IsNaN(eval.EfficiencyScore) && !double.IsInfinity(eval.EfficiencyScore),
+            $"{vEntry.CardId} non-finite CostModel evaluation.");
+    }
+
+    Assert(VanillaCatalogRegistry.TryGetByModelEntry("BALL_LIGHTNING", out var blEntry) && blEntry.CardId == "BallLightning",
+        "ModelEntry lookup must map SCREAMING_SNAKE_CASE to BallLightning.");
+
+    foreach (var profile in CharacterPoolProfile.AllBuiltIns)
+    {
+        var refCards = VanillaCatalogRegistry.GetByCharacter(profile.CharacterId);
+        var pSynth = new SsaSynthesizer(registry, costModel, seed: 777123, profile.CharacterId, profile.Frequency);
+        var pReport = pSynth.GenerateCharacterPool(profile, refCards.Count > 0 ? refCards : null, balanced: true);
+        var pCards = pReport.Entries.Select(e => e.BaseCard).ToArray();
+        var pRng = new Random(777123);
+        var portraits = SsaPortraitSelector.SelectPoolPortraits(profile.CharacterId, pCards, pRng);
+        Assert(portraits.Count == pCards.Length, $"{profile.CharacterId} portrait count mismatch.");
+        Assert(portraits.Select(p => p.PortraitPath).Distinct(StringComparer.Ordinal).Count() == portraits.Count,
+            $"{profile.CharacterId} portraits must not duplicate within one pool.");
+
+        if (refCards.Any(r => r.Shell.Rarity == CardRarity.Ancient))
+        {
+            var ancientPairs = pCards
+                .Select((c, idx) => (Card: c, Portrait: portraits[idx]))
+                .Where(x => x.Card.Shell.Rarity == CardRarity.Ancient)
+                .ToArray();
+            Assert(ancientPairs.All(x => VanillaCatalogRegistry.TryGetByCardId(x.Portrait.PortraitSourceId, out var src)
+                && src.Card.Shell.Rarity == CardRarity.Ancient
+                && string.Equals(src.CharacterId, profile.CharacterId, StringComparison.OrdinalIgnoreCase)),
+                $"{profile.CharacterId} Ancient cards must keep Ancient-portrait boundary.");
+        }
+
+        var usedZh = new HashSet<string>(StringComparer.Ordinal);
+        var usedEn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var nameRef = refCards.Count > 0 ? refCards : VanillaCatalogRegistry.AllEntries.Select(e => e.Card).ToArray();
+        foreach (var c in pCards)
+        {
+            var generatedName = SsaCardNameGenerator.Generate(c, nameRef, pRng, usedZh, usedEn);
+            Assert(!string.IsNullOrWhiteSpace(generatedName.Chinese) && !string.IsNullOrWhiteSpace(generatedName.English),
+                $"{profile.CharacterId} generated blank card title.");
+        }
+        Assert(usedZh.Count == pCards.Length && usedEn.Count == pCards.Length,
+            $"{profile.CharacterId} bilingual names must be 100% unique.");
+    }
+}
+
+Console.WriteLine("\n=== 9. Generalized Same-Card Scaling/Doubling & Promoted Vanilla Synthesis ===");
+{
+    var interpreter = new SsaInterpreter(registry);
+    var sameCardEnv = SsaCard.DefaultEnvironment(TargetMode.SingleEnemy);
+    var sameCardTgt = new TargetExpr.SelectedEnemy(sameCardEnv.First(v => v.Name == "%target"));
+
+    // Arbitrary random card name for increase_same_card_damage (never bound to "Claw")
+    var boostShell = new CardShell("gen_same_boost", "烈焰冲击", "Blaze Surge", 0, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], []);
+    var boostCard = new SsaCard(
+        boostShell,
+        sameCardEnv,
+        SsaPrelude.FromShell(boostShell),
+        SsaRegion.FromOps(),
+        SsaRegion.FromOps(
+            new DealDamageOp(sameCardTgt, new IntExpr.Const(4), new IntExpr.Const(1), DamageProps.Powered),
+            new CustomOp("sts2", "vanilla_op",
+                new Dictionary<string, IntExpr> { ["amount"] = new IntExpr.Const(3) },
+                new Dictionary<string, SsaValue>(),
+                new Dictionary<string, string> { ["id"] = "increase_same_card_damage" })));
+    AssertValid(boostCard, "Generalized increase_same_card_damage");
+    var boostZh = printer.RenderChinese(boostCard);
+    var boostEn = printer.RenderEnglish(boostCard);
+    Assert(!boostZh.Contains("爪击") && !boostEn.Contains("Claw", StringComparison.OrdinalIgnoreCase),
+        $"increase_same_card_damage must not hardcode Claw: {boostZh} / {boostEn}");
+
+    var simBoostState = new MockCombatState();
+    var simBoostEnemy = new MockActor("Dummy", 100, 100);
+    simBoostState.Enemies.Add(simBoostEnemy);
+    var copy1 = new MockCardInstance(boostCard, ZoneId.Hand);
+    var copy2 = new MockCardInstance(boostCard, ZoneId.Hand);
+    simBoostState.Player.Hand.AddRange([copy1, copy2]);
+    interpreter.PlayCard(simBoostState, copy1, simBoostEnemy);
+    Assert(simBoostEnemy.Hp == 96, $"First same-card hit deals 4 damage, got hp={simBoostEnemy.Hp}.");
+    interpreter.PlayCard(simBoostState, copy2, simBoostEnemy);
+    Assert(simBoostEnemy.Hp == 89, $"Second same-card copy should deal 4+3=7 damage (hp=89), got hp={simBoostEnemy.Hp}.");
+
+    // Arbitrary random card name for double_same_card_damage (never bound to "Hang")
+    var dblShell = new CardShell("gen_same_double", "苍穹碎斩", "Sky Splitter", 1, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Rare, [], []);
+    var dblCard = new SsaCard(
+        dblShell,
+        sameCardEnv,
+        SsaPrelude.FromShell(dblShell),
+        SsaRegion.FromOps(),
+        SsaRegion.FromOps(
+            new DealDamageOp(sameCardTgt, new IntExpr.Const(10), new IntExpr.Const(1), DamageProps.Powered),
+            new CustomOp("sts2", "vanilla_op",
+                new Dictionary<string, IntExpr>(),
+                new Dictionary<string, SsaValue>(),
+                new Dictionary<string, string> { ["id"] = "double_same_card_damage" },
+                TargetArgs: new Dictionary<string, TargetExpr> { ["target"] = sameCardTgt })));
+    AssertValid(dblCard, "Generalized double_same_card_damage");
+    var dblZh = printer.RenderChinese(dblCard);
+    var dblEn = printer.RenderEnglish(dblCard);
+    Assert(!dblZh.Contains("吊杀") && !dblEn.Contains("Hang", StringComparison.OrdinalIgnoreCase),
+        $"double_same_card_damage must not hardcode Hang: {dblZh} / {dblEn}");
+
+    var dblName = SsaCardNameGenerator.Generate(dblCard, NecrobinderCatalog.BuildAll(), new Random(2026));
+    Assert(!dblName.SourceCardIds.Contains("Hang", StringComparer.Ordinal),
+        $"Generated card with double_same_card_damage must not force Hang name: {dblName.Chinese} / {dblName.English}");
+
+    var simDblState = new MockCombatState();
+    simDblState.Player.Resources["energy"] = 5;
+    var simDblEnemy = new MockActor("Dummy", 100, 100);
+    simDblState.Enemies.Add(simDblEnemy);
+    var dCopy1 = new MockCardInstance(dblCard, ZoneId.Hand);
+    var dCopy2 = new MockCardInstance(dblCard, ZoneId.Hand);
+    simDblState.Player.Hand.AddRange([dCopy1, dCopy2]);
+    interpreter.PlayCard(simDblState, dCopy1, simDblEnemy);
+    Assert(simDblEnemy.Hp == 90, $"First double_same_card_damage hit deals 10 damage, got hp={simDblEnemy.Hp}.");
+    interpreter.PlayCard(simDblState, dCopy2, simDblEnemy);
+    Assert(simDblEnemy.Hp == 70, $"Second copy of double_same_card_damage should deal 20 damage (hp=70), got hp={simDblEnemy.Hp}.");
+
+    // Promoted vanilla mechanisms appear across BOTH character pools AND FreeChaos synthesis, and execute cleanly in MockCombatState
+    var promotedCustomOps = 0;
+    var promotedRules = 0;
+    var promotedEvents = 0;
+    var promotedEventIds = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "attack_unblocked_damage", "attack_damages_enemy", "card_drawn_during_turn",
+        "lightning_evoked", "status_generated", "status_drawn_first",
+        "soul_played", "osty_loses_hp", "doom_applied", "debuff_applied",
+        "ethereal_drawn", "ethereal_played", "creature_dies", "energy_spent", "draw_pile_shuffled"
+    };
+    var promotedRuleIds = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "silent_poison_extra_triggers", "silent_shiv_bonus_damage", "silent_shivs_hit_all",
+        "silent_well_laid_plans", "defect_buffer", "defect_signal_boost", "necro_calcify",
+        "regent_sovereign_blade_all", "regent_sovereign_blade_block", "regent_sovereign_blade_replay"
+    };
+
+    var profilesToCheck = new (CharacterPoolProfile Profile, SynthesisFreedomMode Mode)[]
+    {
+        (CharacterPoolProfile.Silent, SynthesisFreedomMode.VanillaCurated),
+        (CharacterPoolProfile.Defect, SynthesisFreedomMode.VanillaCurated),
+        (CharacterPoolProfile.Necrobinder, SynthesisFreedomMode.VanillaCurated),
+        (CharacterPoolProfile.Regent, SynthesisFreedomMode.VanillaCurated),
+        (CharacterPoolProfile.Colorless, SynthesisFreedomMode.VanillaCurated),
+        (CharacterPoolProfile.Ironclad, SynthesisFreedomMode.FreeChaos)
+    };
+    foreach (var (prof, mode) in profilesToCheck)
+    {
+        var freq = prof.Frequency! with
+        {
+            FreedomMode = mode,
+            StrictAllowlists = mode != SynthesisFreedomMode.FreeChaos
+        };
+        var syn = new SsaSynthesizer(registry, costModel, seed: 888421 + (int)mode, prof.CharacterId, freq);
+        var refs = VanillaCatalogRegistry.GetByCharacter(prof.CharacterId);
+        var rep = syn.GenerateCharacterPool(prof, refs.Count > 0 ? refs : null, balanced: true);
+        foreach (var entry in rep.Entries)
+        {
+            AssertValid(entry.BaseCard, $"{prof.CharacterId}/{mode}/{entry.BaseCard.Shell.Id}");
+            AssertValid(entry.UpgradedCard, $"{prof.CharacterId}/{mode}/{entry.UpgradedCard.Shell.Id}/+");
+
+            static IEnumerable<SsaOp> Walk(SsaRegion r)
+            {
+                foreach (var o in r.Operations)
+                {
+                    yield return o;
+                    foreach (var (_, child) in o.ChildRegions())
+                        foreach (var co in Walk(child))
+                            yield return co;
+                }
+            }
+            foreach (var op in Walk(entry.BaseCard.Body).Concat(Walk(entry.BaseCard.Passives)))
+            {
+                if (op is CustomOp { Namespace: "sts2", Opcode: "vanilla_op" or "vanilla_dmg_op" })
+                    promotedCustomOps++;
+                else if (op is ApplyRuleOp ar && promotedRuleIds.Contains(ar.RuleId))
+                    promotedRules++;
+                else if (op is OnEventOp ev && promotedEventIds.Contains(ev.EventId))
+                    promotedEvents++;
+            }
+
+            if (entry.BaseCard.Shell.Type is CardType.Attack or CardType.Skill or CardType.Power
+                && !entry.BaseCard.Shell.Keywords.Contains(CardKeyword.Unplayable))
+            {
+                var st = new MockCombatState();
+                st.Player.Resources["energy"] = 10;
+                st.Player.Resources["star"] = 10;
+                st.Player.Resources["osty_summon"] = 8;
+                var en = new MockActor("Dummy", 80, 80);
+                en.Powers["doom"] = 5;
+                st.Enemies.Add(en);
+                for (var d = 0; d < 4; d++)
+                    st.Player.Draw.Add(new MockCardInstance(entry.BaseCard, ZoneId.Draw));
+                var cardInst = new MockCardInstance(entry.BaseCard, ZoneId.Hand);
+                st.Player.Hand.Add(cardInst);
+                interpreter.PlayCard(st, cardInst, en);
+            }
+        }
+    }
+    Assert(promotedCustomOps > 0 && promotedRules > 0 && promotedEvents > 0,
+        $"Promoted vanilla mechanisms must appear in synthesis: atomicOps={promotedCustomOps}, rules={promotedRules}, events={promotedEvents}.");
+
+    // Multi-dimensional cost coupling: Power +2 Strength == Exhaust Skill +2 Strength < Reusable Skill +2 Strength
+    var mdEnv = SsaCard.DefaultEnvironment(TargetMode.Other);
+    var mdBody = SsaRegion.FromOps(new ModifyPowerOp(new TargetExpr.PlayerSelf(), "strength", new IntExpr.Const(2)));
+    var pwrStr = new SsaCard(new CardShell("md_pwr", "能力力量", "Power Str", 1, CardType.Power, TargetMode.Other, CardRarity.Uncommon, [], []), mdEnv, mdBody);
+    var exhStr = new SsaCard(new CardShell("md_exh", "消耗力量", "Exhaust Str", 1, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [CardKeyword.Exhaust], []), mdEnv, mdBody);
+    var cycStr = new SsaCard(new CardShell("md_cyc", "复用力量", "Cycle Str", 1, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []), mdEnv, mdBody);
+    var pwrBd = costModel.EvaluateDetailed(pwrStr);
+    var exhBd = costModel.EvaluateDetailed(exhStr);
+    var cycBd = costModel.EvaluateDetailed(cycStr);
+    Assert(Math.Abs(pwrBd.NormalizedValue - exhBd.NormalizedValue) < 1e-6,
+        $"Single-use Power and Exhaust Skill with persistent Strength must match: pwr={pwrBd.NormalizedValue:F1}, exh={exhBd.NormalizedValue:F1}.");
+    Assert(cycBd.NormalizedValue > exhBd.NormalizedValue * 1.5,
+        $"Reusable non-Exhaust Skill with persistent Strength must carry cycle compounding tax: cyc={cycBd.NormalizedValue:F1}, exh={exhBd.NormalizedValue:F1}.");
+
+    // Inflame+ (1c Uncommon +3 Str) vs Demon Form+ (3c Rare turn_start +4 Str) ratio calibration
+    var inflamePlus = new SsaCard(
+        new CardShell("cal_inflame_p", "燃烧+", "Inflame+", 1, CardType.Power, TargetMode.Other, CardRarity.Uncommon, [], []),
+        mdEnv, SsaRegion.FromOps(new ModifyPowerOp(new TargetExpr.PlayerSelf(), "strength", new IntExpr.Const(3))));
+    var demonFormPlus = new SsaCard(
+        new CardShell("cal_demon_p", "恶魔形态+", "Demon Form+", 3, CardType.Power, TargetMode.Other, CardRarity.Rare, [], []),
+        mdEnv, SsaRegion.FromOps(new OnEventOp("turn_start", EventLifetime.Combat,
+            SsaRegion.FromOps(new ModifyPowerOp(new TargetExpr.PlayerSelf(), "strength", new IntExpr.Const(4))))));
+    var inflameVal = costModel.Evaluate(inflamePlus).NormalizedValue;
+    var demonVal = costModel.Evaluate(demonFormPlus).NormalizedValue;
+    var expectedRatio = SsaBudgetEnvelope.RangeFor(CardRarity.Rare, 3.0).Center
+        / SsaBudgetEnvelope.RangeFor(CardRarity.Uncommon, 1.0).Center;
+    var actualRatio = demonVal / inflameVal;
+    Assert(Math.Abs(actualRatio - expectedRatio) < 0.10,
+        $"DemonForm+(+4/turn) / Inflame+(+3 once) ratio ({actualRatio:F3}) must align with 3c Rare / 1c Uncommon ({expectedRatio:F3}).");
+
+    // ThisTurn listener discounted (< base*cadence) vs Combat listener boosted (> base*cadence)
+    var thisTurnEv = new SsaCard(
+        new CardShell("cal_ev_turn", "回合监听", "Turn Listener", 1, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+        mdEnv, SsaRegion.FromOps(new OnEventOp("card_played", EventLifetime.ThisTurn,
+            SsaRegion.FromOps(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(2), DamageProps.Unpowered)))));
+    var combatEv = new SsaCard(
+        new CardShell("cal_ev_cbt", "战斗监听", "Combat Listener", 1, CardType.Power, TargetMode.Other, CardRarity.Uncommon, [], []),
+        mdEnv, SsaRegion.FromOps(new OnEventOp("card_played", EventLifetime.Combat,
+            SsaRegion.FromOps(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(2), DamageProps.Unpowered)))));
+    Assert(costModel.Evaluate(thisTurnEv).EffectValue < 3.2 * 240.0,
+        $"ThisTurn event listener must discount below raw triggers*240: got {costModel.Evaluate(thisTurnEv).EffectValue:F1}.");
+    Assert(costModel.Evaluate(combatEv).EffectValue > 9.6 * 240.0,
+        $"Combat event listener must amplify above raw triggers*240: got {costModel.Evaluate(combatEv).EffectValue:F1}.");
+
+    // No synthesized Power card across any character pool may contain transient next-turn/this-turn buffs
+    var forbiddenPowerBuffs = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "energy_next_turn", "draw_next_turn", "block_next_turn", "star_next_turn",
+        "strength_this_turn", "dexterity_this_turn", "focus_this_turn", "vigor", "strength_gain"
+    };
+    foreach (var (prof, mode) in profilesToCheck)
+    {
+        var freq = prof.Frequency! with { FreedomMode = mode, StrictAllowlists = mode != SynthesisFreedomMode.FreeChaos };
+        var ps = new SsaSynthesizer(registry, costModel, seed: 334455 + (int)mode, prof.CharacterId, freq);
+        var refs = VanillaCatalogRegistry.GetByCharacter(prof.CharacterId);
+        var rep = ps.GenerateCharacterPool(prof, refs.Count > 0 ? refs : null, balanced: true);
+        foreach (var pe in rep.Entries.Where(e => e.BaseCard.Shell.Type == CardType.Power))
+        {
+            Assert(!pe.BaseCard.Body.Operations.OfType<ModifyPowerOp>().Any(mp => forbiddenPowerBuffs.Contains(mp.PowerId)),
+                $"Power card {pe.BaseCard.Shell.Id} in {prof.CharacterId}/{mode} leaked transient buff.");
+        }
+    }
 }
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");

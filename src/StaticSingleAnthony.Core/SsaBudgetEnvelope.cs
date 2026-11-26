@@ -89,13 +89,15 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
                 reconciled = candidate;
                 return true;
             }
-            if (current.PositiveValue <= 1.0)
+            var effPos = current.Dimensions is { } dims ? dims.EffectivePositive : current.PositiveValue;
+            if (effPos <= 1.0)
             {
                 reconciled = card;
                 return false;
             }
 
-            var targetRaw = range.Center * current.DownsideMultiplier - current.KeywordUtility;
+            var riskMult = current.Dimensions is { } d ? d.RiskDownsideMultiplier : current.DownsideMultiplier;
+            var targetRaw = range.Center * riskMult - current.KeywordUtility;
             var targetPositive = targetRaw + current.LinearDownside;
             if (targetPositive <= 1.0)
             {
@@ -103,7 +105,7 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
                 return false;
             }
 
-            var factor = Math.Clamp(targetPositive / Math.Max(1.0, current.PositiveValue), 0.25, 4.0);
+            var factor = Math.Clamp(targetPositive / Math.Max(1.0, effPos), 0.25, 4.0);
             var scaledBody = ScaleRegion(candidate.Body, factor);
             var scaledPassives = candidate.Passives.Operations.Count > 0
                 ? ScaleRegion(candidate.Passives, factor)

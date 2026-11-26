@@ -30,20 +30,23 @@ public sealed record CounterDescriptor(
     string ChineseName,
     string EnglishName,
     double ExpectedValue,
-    IReadOnlyList<string>? AllowedCharacters = null);
+    IReadOnlyList<string>? AllowedCharacters = null,
+    bool AllowInSynthesis = true);
 
 public sealed record StatDescriptor(
     string Id,
     string ChineseText,
     string EnglishText,
     double ExpectedValue = 8.0,
-    IReadOnlyList<string>? AllowedCharacters = null);
+    IReadOnlyList<string>? AllowedCharacters = null,
+    bool AllowInSynthesis = true);
 
 public sealed record PoolDescriptor(
     string Id,
     string ChineseAdjective,
     string EnglishAdjective,
-    IReadOnlyList<string>? AllowedCharacters = null);
+    IReadOnlyList<string>? AllowedCharacters = null,
+    bool AllowInSynthesis = true);
 
 public sealed record TokenDescriptor(
     string Id,
@@ -79,7 +82,8 @@ public sealed record PowerDescriptor(
     double ExpectedQueryAmount = 2.0,
     string? SelfGainChineseTemplate = null,
     string? SelfGainEnglishTemplate = null,
-    string? PluralSelfGainEnglishTemplate = null);
+    string? PluralSelfGainEnglishTemplate = null,
+    bool AllowInSynthesis = true);
 
 public sealed record OrbDescriptor(
     string Id,
@@ -94,7 +98,8 @@ public sealed record CardPredicateDescriptor(
     string EnglishAdjective,
     double ExpectedZoneFraction,
     IReadOnlyList<string>? AllowedCharacters = null,
-    Func<SsaCard, bool>? CardMatcher = null);
+    Func<SsaCard, bool>? CardMatcher = null,
+    bool AllowInSynthesis = true);
 
 public sealed record EventDescriptor(
     string Id,
@@ -114,7 +119,8 @@ public sealed record RuleDescriptor(
     string EnglishTemplate,
     int BaseValue,
     int ValuePerStack = 0,
-    IReadOnlyList<string>? AllowedCharacters = null);
+    IReadOnlyList<string>? AllowedCharacters = null,
+    bool AllowInSynthesis = true);
 
 public sealed record CustomKeywordDescriptor(
     string Id,
@@ -657,6 +663,8 @@ public sealed class SsaExtensionRegistry
         // Built-in compound SSA statements (not forced to lower when atomic)
         reg.RegisterCustomOp("sts2", "shoot_arrow", new ShootArrowCustomOpHandler());
         reg.RegisterCustomOp("sts2", "dislodge_arrows", new DislodgeArrowsCustomOpHandler());
+
+        VanillaExtensionDefinitions.Register(reg);
 
         return reg;
     }

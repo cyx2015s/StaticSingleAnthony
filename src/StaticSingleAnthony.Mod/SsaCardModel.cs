@@ -167,7 +167,9 @@ public abstract class SsaCardModel : CardModel
         }
     }
 
-    public override string PortraitPath => SsaRunManager.GetPortraitPath(CharacterId, CurrentSsaCard.Shell.Type);
+    public override string PortraitPath =>
+        CurrentSsaCard.Shell.PortraitPath
+        ?? SsaRunManager.GetPortraitPath(CharacterId, CurrentSsaCard.Shell.Type);
 
     public override string BetaPortraitPath => PortraitPath;
 
@@ -210,7 +212,7 @@ public abstract class SsaCardModel : CardModel
                     case ModifyPowerOp { PowerId: "weak" }: tips.Add(HoverTipFactory.FromPower<WeakPower>()); break;
                     case ModifyPowerOp { PowerId: "strength" or "strength_this_turn" }: tips.Add(HoverTipFactory.FromPower<StrengthPower>()); break;
                     case ModifyPowerOp { PowerId: "vigor" }: tips.Add(HoverTipFactory.FromPower<VigorPower>()); break;
-                    case ModifyPowerOp { PowerId: "dexterity" }: tips.Add(HoverTipFactory.FromPower<DexterityPower>()); break;
+                    case ModifyPowerOp { PowerId: "dexterity" or "dexterity_this_turn" }: tips.Add(HoverTipFactory.FromPower<DexterityPower>()); break;
                     case ModifyPowerOp { PowerId: "thorns" }: tips.Add(HoverTipFactory.FromPower<ThornsPower>()); break;
                     case ModifyPowerOp { PowerId: "plating" }: tips.Add(HoverTipFactory.FromPower<PlatingPower>()); break;
                     case ModifyPowerOp { PowerId: "poison" }: tips.Add(HoverTipFactory.FromPower<PoisonPower>()); break;
@@ -336,10 +338,11 @@ public abstract class SsaCardModel : CardModel
     protected override void OnUpgrade()
     {
         var baseCard = BaseSsaCard;
-        var candidate = SsaRunManager.UpgradeRewriter.GenerateCandidates(baseCard).FirstOrDefault();
-        if (candidate is null) return;
+        var upgraded = SsaRunManager.TryGetSavedUpgrade(CharacterId, Slot, out var savedUpgraded)
+            ? savedUpgraded
+            : SsaRunManager.UpgradeRewriter.GenerateCandidates(baseCard).FirstOrDefault()?.UpgradedCard;
+        if (upgraded is null) return;
 
-        var upgraded = candidate.UpgradedCard;
         _upgradedSsaCard = upgraded;
 
         var oldCost = SsaPrelude.GetDisplayEnergyCost(baseCard);
