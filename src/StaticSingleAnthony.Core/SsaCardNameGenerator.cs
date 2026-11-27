@@ -27,11 +27,14 @@ public static class SsaCardNameGenerator
         IReadOnlyList<SsaCard> referenceCards,
         Random rng,
         ISet<string>? usedChineseNames = null,
-        ISet<string>? usedEnglishNames = null)
+        ISet<string>? usedEnglishNames = null,
+        SsaExtensionRegistry? registry = null)
     {
         var entries = BuildReferenceEntries(referenceCards);
         if (entries.Length == 0)
             entries = BuildReferenceEntries(VanillaCatalogRegistry.AllEntries.Select(e => e.Card).ToArray());
+
+        var titlePrefixes = ResolveTitleKeywordPrefixes(generatedCard, registry);
 
         var isStrike = generatedCard.Shell.Id.Contains("Strike", StringComparison.OrdinalIgnoreCase)
             || generatedCard.Shell.CustomKeywords.Contains("strike", StringComparer.OrdinalIgnoreCase)
@@ -49,19 +52,13 @@ public static class SsaCardNameGenerator
             ? BuildWeightedPool(entries, generatedCard, genProfile, excludeStrikeSources: false, excludeHang: true)
             : sources;
 
-        var preserveTwoChar = entries
-            .Select(e => e.Parts)
-            .DistinctBy(p => p.Id)
-            .Where(IsSplittableTwoCharName)
-            .ToDictionary(p => p.Id, _ => rng.Next(100) < 92, StringComparer.Ordinal);
-
         GeneratedBilingualName? fallback = null;
         var attempts = Math.Max(512, sources.Length * 24);
         for (var i = 0; i < attempts; i++)
         {
             var first = isHang ? hangSource! : SampleWeighted(sources, rng);
             var second = isStrike && !isHang ? first : SampleWeighted(suffixSources, rng);
-            if (TryMakeUnique(first, second, isStrike, isHang, generatedCard.Shell.Type, preserveTwoChar,
+            if (TryMakeUnique(first, second, isStrike, isHang, generatedCard.Shell.Type, titlePrefixes, rng,
                     usedChineseNames, usedEnglishNames, ref fallback) is { } candidate)
             {
                 return candidate;
@@ -74,7 +71,7 @@ public static class SsaCardNameGenerator
         {
             foreach (var second in isStrike && !isHang ? [first] : orderedSecond)
             {
-                if (TryMakeUnique(first, second, isStrike, isHang, generatedCard.Shell.Type, preserveTwoChar,
+                if (TryMakeUnique(first, second, isStrike, isHang, generatedCard.Shell.Type, titlePrefixes, rng,
                         usedChineseNames, usedEnglishNames, ref fallback) is { } candidate)
                 {
                     return candidate;
@@ -98,6 +95,16 @@ public static class SsaCardNameGenerator
         return baseName;
     }
 
+    private static readonly HashSet<string> FoolMelodyChineseTokens = new(StringComparer.Ordinal)
+    {
+        "哇", "啾", "叽", "啾叽"
+    };
+
+    private static readonly HashSet<string> FoolMelodyEnglishWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "wah", "cho", "ki"
+    };
+
     private static NameSourceEntry[] BuildReferenceEntries(IEnumerable<SsaCard> cards)
     {
         var list = new List<NameSourceEntry>();
@@ -106,9 +113,51 @@ public static class SsaCardNameGenerator
             var id = card.Shell.PortraitSourceId
                 ?? (card.Shell.Id.Contains('/') ? card.Shell.Id.Split('/')[1] : card.Shell.Id);
             if (!VanillaNamePartsCatalog.TryGet(id, out var parts)) continue;
-            list.Add(new NameSourceEntry(parts, card, SsaSemanticMatcher.ExtractProfile(card)));
+            if (TryNormalizeFoolMelodyParts(card, parts) is not { } normalized) continue;
+            list.Add(new NameSourceEntry(normalized, card, SsaSemanticMatcher.ExtractProfile(card)));
         }
         return list.DistinctBy(e => e.Parts.Id).ToArray();
+    }
+
+    /// <summary>
+    /// Fool cards place melody markers ("哇"/"啾"/"叽", "Wah "/"Cho "/"Ki ") directly in the card title
+    /// rather than card body. Strip melody prefixes so random card names only borrow the rear semantic root
+    /// and never randomly prepend unrelated melody words.
+    /// </summary>
+    private static SsaNameParts? TryNormalizeFoolMelodyParts(SsaCard card, SsaNameParts parts)
+    {
+        var hasMelodyTag = card.Shell.CustomKeywords.Any(k => FoolMelodyEnglishWords.Contains(k))
+            || (parts.ChineseParts.Count > 0 && FoolMelodyChineseTokens.Contains(parts.ChineseParts[0]));
+        if (!hasMelodyTag)
+            return parts;
+
+        var strippedZh = parts.ChineseParts
+            .Where(p => !FoolMelodyChineseTokens.Contains(p))
+            .ToArray();
+        var enPrefix = StripLeadingFoolEnglishWords(parts.EnglishPrefix);
+        var enMiddle = StripLeadingFoolEnglishWords(parts.EnglishMiddle);
+        var enSuffix = StripLeadingFoolEnglishWords(parts.EnglishSuffix);
+
+        if (strippedZh.Length == 0 || string.IsNullOrWhiteSpace(enPrefix + enMiddle + enSuffix))
+            return null;
+
+        return new SsaNameParts(parts.Id, strippedZh, enPrefix, enMiddle, enSuffix);
+    }
+
+    private static string StripLeadingFoolEnglishWords(string segment)
+    {
+        if (string.IsNullOrWhiteSpace(segment))
+            return string.Empty;
+        var remaining = segment.TrimStart();
+        while (remaining.Length > 0)
+        {
+            var space = remaining.IndexOf(' ');
+            var token = space >= 0 ? remaining[..space] : remaining;
+            if (!FoolMelodyEnglishWords.Contains(token))
+                break;
+            remaining = space >= 0 ? remaining[(space + 1)..].TrimStart() : string.Empty;
+        }
+        return remaining.Length == 0 ? string.Empty : remaining;
     }
 
     private static WeightedSource[] BuildWeightedPool(
@@ -128,7 +177,7 @@ public static class SsaCardNameGenerator
             var primarySim = SsaSemanticMatcher.PrimaryEffectSimilarity(targetProfile, entry.Profile);
             var sameType = entry.Card.Shell.Type == targetCard.Shell.Type;
             var sameCost = sameType && SsaSemanticMatcher.SamePrintedCost(targetCard, entry.Card);
-            var weight = 1L + descSim / 50L + primarySim * 80L + (sameCost ? 30L : 0L) + (sameType ? 10L : 0L);
+            var weight = 4L + descSim / 75L + primarySim * 35L + (sameCost ? 15L : 0L) + (sameType ? 8L : 0L);
             list.Add(new WeightedSource(entry.Parts, weight));
         }
         if (list.Count == 0 && entries.Length > 0)
@@ -150,30 +199,62 @@ public static class SsaCardNameGenerator
         return sources[^1].Parts;
     }
 
+    private static List<(string Chinese, string English)> ResolveTitleKeywordPrefixes(
+        SsaCard card,
+        SsaExtensionRegistry? registry)
+    {
+        var prefixes = new List<(string Chinese, string English)>();
+        foreach (var kw in card.Shell.CustomKeywords)
+        {
+            if (registry is not null && registry.CustomKeywords.TryGetValue(kw, out var desc))
+            {
+                if (desc.ShowInCardTitleInsteadOfBody)
+                    prefixes.Add((desc.ChineseName, desc.EnglishName));
+                continue;
+            }
+            switch (kw.ToLowerInvariant())
+            {
+                case "wah": prefixes.Add(("哇", "Wah")); break;
+                case "cho": prefixes.Add(("啾", "Cho")); break;
+                case "ki": prefixes.Add(("叽", "Ki")); break;
+            }
+        }
+        return prefixes;
+    }
+
     private static GeneratedBilingualName? TryMakeUnique(
         SsaNameParts first,
         SsaNameParts second,
         bool isStrike,
         bool isHang,
         CardType cardType,
-        IReadOnlyDictionary<string, bool> preserveTwoChar,
+        IReadOnlyList<(string Chinese, string English)> titlePrefixes,
+        Random rng,
         ISet<string>? usedChinese,
         ISet<string>? usedEnglish,
         ref GeneratedBilingualName? fallback)
     {
         var chinese = isStrike
             ? (cardType == CardType.Attack
-                ? ComposeChineseStrike(first, second, preserveTwoChar)
-                : ComposeChineseSpecialStrike(first, second, preserveTwoChar))
-            : ComposeChinese(first, second, preserveTwoChar);
+                ? ComposeChineseStrike(first, second, rng)
+                : ComposeChineseSpecialStrike(first, second, rng))
+            : ComposeChinese(first, second, rng);
         var english = ComposeEnglish(first, second, isStrike);
-        var candidate = new GeneratedBilingualName(chinese, english, new[] { first.Id, second.Id }.Distinct().ToArray());
+        var semanticCandidate = new GeneratedBilingualName(chinese, english, new[] { first.Id, second.Id }.Distinct().ToArray());
 
-        if (!FitsType(candidate, cardType) || !RespectsStrikeRule(candidate, isStrike, cardType)
-            || !RespectsHangRule(candidate, isHang))
+        if (chinese.EnumerateRunes().Count() < 2
+            || !FitsType(semanticCandidate, cardType) || !RespectsStrikeRule(semanticCandidate, isStrike, cardType)
+            || !RespectsHangRule(semanticCandidate, isHang))
         {
             return null;
         }
+
+        if (titlePrefixes.Count > 0)
+        {
+            chinese = $"{string.Join(' ', titlePrefixes.Select(p => p.Chinese))} {chinese}";
+            english = $"{string.Join(' ', titlePrefixes.Select(p => p.English))} {english}";
+        }
+        var candidate = semanticCandidate with { Chinese = chinese, English = english };
 
         fallback ??= candidate;
         if ((usedChinese?.Contains(chinese) ?? false) || (usedEnglish?.Contains(english) ?? false))
@@ -184,36 +265,75 @@ public static class SsaCardNameGenerator
         return candidate;
     }
 
-    private static string ComposeChinese(SsaNameParts first, SsaNameParts second, IReadOnlyDictionary<string, bool> preserve) =>
+    private static string ComposeChinese(SsaNameParts first, SsaNameParts second, Random rng) =>
         first.Id == second.Id
             ? string.Concat(first.ChineseParts)
-            : ChineseComponent(first, takeFirst: true, preserve) + ChineseComponent(second, takeFirst: false, preserve);
+            : ChineseComponent(first, takeFirst: true, rng) + ChineseComponent(second, takeFirst: false, rng);
 
-    private static string ComposeChineseStrike(SsaNameParts first, SsaNameParts second, IReadOnlyDictionary<string, bool> preserve)
+    private static string ComposeChineseStrike(SsaNameParts first, SsaNameParts second, Random rng)
     {
-        var p1 = StrikePrefix(first, preserve);
-        var p2 = first.Id == second.Id ? "" : StrikePrefix(second, preserve);
+        var p1 = StrikePrefix(first, rng);
+        var p2 = first.Id == second.Id ? "" : StrikePrefix(second, rng);
         return p1 + p2 + "打击";
     }
 
-    private static string ComposeChineseSpecialStrike(SsaNameParts first, SsaNameParts second, IReadOnlyDictionary<string, bool> preserve)
+    private static string ComposeChineseSpecialStrike(SsaNameParts first, SsaNameParts second, Random rng)
     {
-        var p1 = StrikePrefix(first, preserve);
-        var p2 = first.Id == second.Id ? "" : StrikePrefix(second, preserve);
+        var p1 = StrikePrefix(first, rng);
+        var p2 = first.Id == second.Id ? "" : StrikePrefix(second, rng);
         return "打击" + p1 + p2;
     }
 
-    private static string StrikePrefix(SsaNameParts source, IReadOnlyDictionary<string, bool> preserve) =>
-        ChineseComponent(source, takeFirst: true, preserve).Replace("打击", "", StringComparison.Ordinal);
+    private static string StrikePrefix(SsaNameParts source, Random rng) =>
+        ChineseComponent(source, takeFirst: true, rng).Replace("打击", "", StringComparison.Ordinal);
 
-    private static string ChineseComponent(SsaNameParts source, bool takeFirst, IReadOnlyDictionary<string, bool> preserve)
+    private static string ChineseComponent(SsaNameParts source, bool takeFirst, Random rng)
     {
         var full = string.Concat(source.ChineseParts);
-        if (IsSplittableTwoCharName(source) && preserve.GetValueOrDefault(source.Id, true))
-            return full;
         var semantic = source.ChineseParts.Where(p => p.Any(char.IsLetterOrDigit)).ToArray();
-        if (semantic.Length == 0) semantic = source.ChineseParts.ToArray();
-        return takeFirst ? semantic[0] : semantic[^1];
+        if (semantic.Length == 0) semantic = [.. source.ChineseParts];
+
+        if (IsSplittableTwoCharName(source))
+        {
+            var twoCharRoll = rng.Next(100);
+            if (twoCharRoll < 42)
+                return full;
+            if (twoCharRoll < 84)
+                return takeFirst ? semantic[0] : semantic[^1];
+            return takeFirst ? semantic[^1] : semantic[0];
+        }
+
+        var chunk = semantic.Length switch
+        {
+            1 => semantic[0],
+            2 => rng.Next(100) < 82
+                ? (takeFirst ? semantic[0] : semantic[^1])
+                : (takeFirst ? semantic[^1] : semantic[0]),
+            _ => rng.Next(100) switch
+            {
+                < 65 => takeFirst ? semantic[0] : semantic[^1],
+                < 90 => takeFirst ? semantic[1] : semantic[^2],
+                _ => semantic[rng.Next(semantic.Length)]
+            }
+        };
+
+        if (chunk is not ("打击" or "形态"))
+        {
+            var runes = chunk.EnumerateRunes().ToArray();
+            if (runes.Length >= 2 && runes.All(r => r.Value > 127))
+            {
+                var cutRoll = rng.Next(100);
+                if (cutRoll < 58)
+                    return chunk;
+                if (cutRoll < 80)
+                    return (takeFirst ? runes[0] : runes[^1]).ToString();
+                if (cutRoll < 95 || runes.Length < 3)
+                    return (takeFirst ? runes[^1] : runes[0]).ToString();
+                return string.Concat(takeFirst ? runes[..2] : runes[^2..]);
+            }
+        }
+
+        return chunk;
     }
 
     private static bool IsSplittableTwoCharName(SsaNameParts source) =>

@@ -59,7 +59,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
         }
         foreach (var ck in card.Shell.CustomKeywords)
         {
-            if (registry.CustomKeywords.TryGetValue(ck, out var ckd))
+            if (registry.CustomKeywords.TryGetValue(ck, out var ckd) && !ckd.ShowInCardTitleInsteadOfBody)
                 lines.Add((chinese ? ckd.ChineseName : ckd.EnglishName) + (chinese ? "。" : "."));
         }
 

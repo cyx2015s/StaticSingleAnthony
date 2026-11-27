@@ -28,7 +28,7 @@ public static partial class SsaCardDescriptionFormatter
         "充能", "激发", "重放", "重打", "召唤", "发射", "箭矢", "斩杀", "锻造",
         "旋律", "蓝星", "奥斯提",
         "力量", "敏捷", "集中", "活力", "荆棘", "覆甲", "无实体",
-        "虚弱", "易伤", "中毒", "末日", "扎穿", "拉伸", "瞄准"
+        "虚弱", "易伤", "中毒", "灾厄", "扎穿", "拉伸", "瞄准"
     ];
 
     private static readonly string[] CoreEnglishKeywords =
@@ -45,25 +45,6 @@ public static partial class SsaCardDescriptionFormatter
         "Weak", "Vulnerable", "Poison", "Doom", "Impaled", "Stretch", "Aim",
         "Energy", "Stars", "Star"
     ];
-
-    private static readonly HashSet<string> CompositeNonKeywordPowerIds = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "strength_gain",
-        "strength_loss_this_turn",
-        "strength_this_turn",
-        "focus_this_turn",
-        "dexterity_this_turn",
-        "thorns_this_turn",
-        "energy_next_turn",
-        "draw_next_turn",
-        "block_next_turn",
-        "star_next_turn"
-    };
-
-    private static readonly HashSet<string> SkippedDirectResourceIds = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "osty_summon"
-    };
 
     [GeneratedRegex(@"获得(?<open>\[green\])?(?<num>\d+)(?<close>\[/green\])?点能量", RegexOptions.CultureInvariant)]
     private static partial Regex ChineseEnergyRegex();
@@ -176,7 +157,7 @@ public static partial class SsaCardDescriptionFormatter
             }
             foreach (var pow in registry.Powers.Values)
             {
-                if (CompositeNonKeywordPowerIds.Contains(pow.Id))
+                if (!pow.AutoHighlightName)
                     continue;
                 AddTerm(zhSet, pow.ChineseName);
                 AddTerm(enSet, pow.EnglishName);
@@ -188,7 +169,7 @@ public static partial class SsaCardDescriptionFormatter
             }
             foreach (var res in registry.Resources.Values)
             {
-                if (SkippedDirectResourceIds.Contains(res.Id))
+                if (!res.AutoHighlightName)
                     continue;
                 AddTerm(zhSet, res.ChineseName);
                 AddTerm(enSet, res.EnglishName);
@@ -260,6 +241,7 @@ public static partial class SsaCardDescriptionFormatter
             hash.Add(kv.Key);
             hash.Add(kv.Value.ChineseName);
             hash.Add(kv.Value.EnglishName);
+            hash.Add(kv.Value.AutoHighlightName);
         }
         hash.Add(registry.Orbs.Count);
         foreach (var kv in registry.Orbs.OrderBy(k => k.Key, StringComparer.Ordinal))
@@ -274,6 +256,7 @@ public static partial class SsaCardDescriptionFormatter
             hash.Add(kv.Key);
             hash.Add(kv.Value.ChineseName);
             hash.Add(kv.Value.EnglishName);
+            hash.Add(kv.Value.AutoHighlightName);
         }
         hash.Add(registry.CustomKeywords.Count);
         foreach (var kv in registry.CustomKeywords.OrderBy(k => k.Key, StringComparer.Ordinal))

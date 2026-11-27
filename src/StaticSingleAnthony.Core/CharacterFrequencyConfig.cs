@@ -105,6 +105,32 @@ public sealed record CharacterFrequencyConfig
     /// </summary>
     public bool StrictAllowlists { get; init; } = false;
 
+    /// <summary>
+    /// Optional capability overrides so third-party characters can explicitly opt in/out of
+    /// mechanics without relying on character-id allowlists inside <see cref="SsaSynthesizer"/>.
+    /// Null preserves the default built-in/FreeChaos policy.
+    /// </summary>
+    public bool? AllowFatal { get; init; }
+    public bool? AllowEnchantTokens { get; init; }
+    public bool? AllowOrbActions { get; init; }
+    public bool? AllowAttackSignatureRiders { get; init; }
+    public bool? AllowSkillKeywordMods { get; init; }
+
+    public bool SupportsFatal(string? characterId) =>
+        AllowFatal ?? (FreedomMode == SynthesisFreedomMode.FreeChaos || characterId is "ironclad" or "defect" or "colorless");
+
+    public bool SupportsEnchantTokens(string? characterId) =>
+        AllowEnchantTokens ?? (FreedomMode == SynthesisFreedomMode.FreeChaos || characterId is "fool" or "regent");
+
+    public bool SupportsOrbActions(string? characterId) =>
+        AllowOrbActions ?? (FreedomMode == SynthesisFreedomMode.FreeChaos || string.Equals(characterId, "defect", StringComparison.OrdinalIgnoreCase));
+
+    public bool SupportsAttackSignatureRiders(string? characterId) =>
+        AllowAttackSignatureRiders ?? (FreedomMode == SynthesisFreedomMode.FreeChaos || characterId is "ironclad" or "defect");
+
+    public bool SupportsSkillKeywordMods(string? characterId) =>
+        AllowSkillKeywordMods ?? (FreedomMode == SynthesisFreedomMode.FreeChaos || characterId is "silent" or "necrobinder" or "colorless" or "fool");
+
     public double UnlistedSlotFallback => StrictAllowlists ? 0.0 : 1.0;
 
     public double GetPatternWeight(CardType type, SsaPatternKind pattern)

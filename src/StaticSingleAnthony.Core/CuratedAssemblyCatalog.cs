@@ -21,6 +21,7 @@ public sealed class PoolVarietyState
     public int RetainBlockRuleCount;
     public int TurnCardMultCount;
     public int DamageMultRuleCount;
+    public int ArrowSlotCount;
     public Dictionary<string, int> SingleEventPowerCounts { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, int> CuratedIdCounts { get; } = new(StringComparer.Ordinal);
 }
@@ -455,7 +456,7 @@ public static class CuratedAssemblyCatalog
                 var deb = c.PickDebuffId("vulnerable", "weak", "poison", "doom");
                 var dmgTgt = c.Rng.Next(3) == 0 ? c.AllEnemies : c.EnemyTarget;
                 var debTgt = dmgTgt is TargetExpr.AllEnemies && c.Rng.Next(2) == 0 ? c.AllEnemies : c.EnemyTarget;
-                var amt = deb == "doom" ? c.Rng.Next(4, 9) : c.Rng.Next(1, 3);
+                var amt = deb == "doom" ? c.Rng.Next(6, 12) : c.Rng.Next(1, 3);
                 return new([
                     new DealDamageOp(dmgTgt, new IntExpr.Const(c.Rng.Next(5, 9)), new IntExpr.Const(1), DamageProps.Powered),
                     new ModifyPowerOp(debTgt, deb, new IntExpr.Const(amt))
@@ -975,7 +976,7 @@ public static class CuratedAssemblyCatalog
             {
                 var deb = c.PickDebuffId("vulnerable", "weak", "poison", "doom");
                 var tgt = c.Rng.Next(2) == 0 ? c.AllEnemies : c.EnemyTarget;
-                var amt = deb == "doom" ? c.Rng.Next(5, 10) : c.Rng.Next(1, 4);
+                var amt = deb == "doom" ? c.Rng.Next(9, 16) : c.Rng.Next(1, 4);
                 var ops = new List<SsaOp> { new ModifyPowerOp(tgt, deb, new IntExpr.Const(amt)) };
                 if (c.Rng.Next(2) == 0)
                     ops.Add(new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(4, 8)), DamageProps.Powered));
@@ -1494,7 +1495,7 @@ public static class CuratedAssemblyCatalog
                 return new(ops, []);
             }));
 
-        list.Add(new("cur_pwr_fool_quiver", CardType.Power, CardRarity.Uncommon, 1, 2, 2.4, 2,
+        list.Add(new("cur_pwr_fool_quiver", CardType.Power, CardRarity.Uncommon, 1, 2, 2.0, 1,
             c => c.IsChar("fool"),
             c => new([new GainResourceOp("arrow_slot", new IntExpr.Const(1))], [])));
 
@@ -2105,7 +2106,7 @@ public static class CuratedAssemblyCatalog
         if (ev.Id is "soul_played" or "ethereal_drawn" or "ethereal_played" or "doom_applied" or "osty_loses_hp" or "creature_dies")
         {
             if (c.HasPower("doom") && c.Rng.Next(2) == 0)
-                return [new ModifyPowerOp(c.AllEnemies, "doom", new IntExpr.Const(c.Rng.Next(3, 6)))];
+                return [new ModifyPowerOp(c.AllEnemies, "doom", new IntExpr.Const(c.Rng.Next(5, 9)))];
             return c.Rng.Next(2) == 0
                 ? [new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(3, 6)), DamageProps.Unpowered)]
                 : [new DealDamageOp(c.AllEnemies, new IntExpr.Const(c.Rng.Next(3, 6)), new IntExpr.Const(1), DamageProps.Unpowered)];

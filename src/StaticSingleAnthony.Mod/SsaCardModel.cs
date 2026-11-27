@@ -163,7 +163,7 @@ public abstract class SsaCardModel : CardModel
         get
         {
             var chinese = LocManager.Instance?.Language is "zhs" or "zht";
-            var name = chinese ? CurrentSsaCard.Shell.ChineseTitle : CurrentSsaCard.Shell.EnglishTitle;
+            var name = SsaRunManager.FormatTitle(CurrentSsaCard, chinese);
             return IsUpgraded ? name + "+" : name;
         }
     }
@@ -453,6 +453,13 @@ public abstract class SsaCardModel : CardModel
 
     private static void TryAddPredicateHoverTips(string? predicateId, List<IHoverTip> tips)
     {
+        if (string.IsNullOrEmpty(predicateId))
+            return;
+        if (SsaSts2Executor.TryGetPredicateHoverTips(predicateId, out var predTips))
+        {
+            tips.AddRange(predTips);
+            return;
+        }
         switch (predicateId)
         {
             case "shiv": tips.Add(HoverTipFactory.FromCard<Shiv>()); break;
@@ -484,6 +491,13 @@ public abstract class SsaCardModel : CardModel
 
     private static void TryAddCounterHoverTips(string? counterId, List<IHoverTip> tips)
     {
+        if (string.IsNullOrEmpty(counterId))
+            return;
+        if (SsaSts2Executor.TryGetCounterHoverTips(counterId, out var cntTips))
+        {
+            tips.AddRange(cntTips);
+            return;
+        }
         switch (counterId)
         {
             case "lightning_channeled_combat": tips.Add(HoverTipFactory.FromOrb<LightningOrb>()); break;
@@ -500,6 +514,11 @@ public abstract class SsaCardModel : CardModel
 
     private static void TryAddRuleHoverTips(string ruleId, List<IHoverTip> tips)
     {
+        if (SsaSts2Executor.TryGetRuleHoverTips(ruleId, out var ruleTips))
+        {
+            tips.AddRange(ruleTips);
+            return;
+        }
         switch (ruleId)
         {
             case "retain_hand_this_turn":

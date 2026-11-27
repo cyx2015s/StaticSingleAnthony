@@ -354,7 +354,7 @@ public static class VanillaNamePartsCatalog
         P("DrainPower", "能量/汲取", "Drain ", "Power", ""),
         P("Dredge", "清/淤", "", "Dredge", ""),
         P("Eidolon", "幻/景", "", "Eidol", "on"),
-        P("EndOfDays", "末日/降临", "End of ", "Days", ""),
+        P("EndOfDays", "灾厄/降临", "End of ", "Days", ""),
         P("EnfeeblingTouch", "弱化/之触", "Enfeebling ", "Touch", ""),
         P("Eradicate", "根/除", "E", "radic", "ate"),
         P("Fear", "恐/惧", "", "Fear", ""),

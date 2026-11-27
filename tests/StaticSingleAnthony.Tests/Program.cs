@@ -3055,7 +3055,7 @@ Console.WriteLine("\n=== 9. Generalized Same-Card Scaling/Doubling & Promoted Va
     Assert(necroById["SoulStorm"].Body.Operations.OfType<AddIntOp>().Any(a => a.Left is IntExpr.Const { Value: 9 }),
         "SoulStorm base damage must be 9.");
     Assert(necroById["Neurosurge"].Passives.Operations.Concat(necroById["Neurosurge"].Body.Operations).ToString() is not null
-        && printer.RenderChinese(necroById["Neurosurge"]).Contains("给予自身3层末日", StringComparison.Ordinal),
+        && printer.RenderChinese(necroById["Neurosurge"]).Contains("给予自身3层灾厄", StringComparison.Ordinal),
         "Neurosurge must apply 3 Doom to self.");
     Assert(printer.RenderChinese(necroById["BansheesCry"]).Contains("耗能减少2", StringComparison.Ordinal),
         "BansheesCry must reduce cost by 2 per Ethereal card played.");
@@ -3067,7 +3067,7 @@ Console.WriteLine("\n=== 9. Generalized Same-Card Scaling/Doubling & Promoted Va
         "Rattle must repeat for each Osty attack played this turn.");
     Assert(printer.RenderChinese(necroById["Squeeze"]).Contains("你每有1张别的奥斯提攻击牌，额外造成5点伤害", StringComparison.Ordinal),
         "Squeeze must gain +5 damage per other Osty Attack.");
-    Assert(printer.RenderChinese(necroById["ReaperForm"]).Contains("造成伤害时，给予该敌人等量末日", StringComparison.Ordinal),
+    Assert(printer.RenderChinese(necroById["ReaperForm"]).Contains("造成伤害时，给予该敌人等量灾厄", StringComparison.Ordinal),
         "ReaperForm must trigger on all Attack damage, not only unblocked damage.");
     Assert(foolById["KiWhip"].Shell.CustomKeywords.Contains("ki"),
         "KiWhip must carry custom keyword 'ki'.");
@@ -3392,6 +3392,122 @@ Console.WriteLine("\n=== Card Description Formatter (Keywords, Tokens & Upgrade 
         drawUpg, fmtPrinter, fmtReg, chinese: false, baseCardForUpgradeDiff: drawBase, highlightChanges: true);
     Assert(drawEnPreview.Contains("[green]2[/green]", StringComparison.Ordinal) && !drawEnPreview.Contains("[green]cards[/green]", StringComparison.Ordinal),
         $"EN plural shift on upgrade should only green the changed number, got: {drawEnPreview}");
+}
+
+Console.WriteLine("\n=== Data-Driven Synthesizer Capabilities & Fool Melody Naming ===");
+{
+    var extReg = SsaExtensionRegistry.CreateWithBuiltIns();
+    extReg.RegisterResource(new("chakra_orb", "查克拉", "Chakra", ValuePerPoint: 300, ExpectedPoolAmount: 6.0,
+        AllowRandomGain: true, AllowedCharacters: ["custom_mod"], MinRandomGain: 3, MaxRandomGain: 5));
+    extReg.RegisterPower(new("stealth_aura", "隐身状态", "Stealth Aura", ValuePerStack: 200,
+        AllowedCharacters: ["custom_mod"], AutoHighlightName: false));
+    extReg.RegisterPower(new("chakra_mark", "印记", "Chakra Mark", ValuePerStack: 220,
+        AllowedCharacters: ["custom_mod"], AutoHighlightName: true));
+
+    var extFmt = new SsaPrettyPrinter(extReg);
+    var autoCard = new SsaCard(
+        new CardShell("ext_fmt", "Mark", "印记牌", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new ModifyPowerOp(new TargetExpr.PlayerSelf(), "chakra_mark", new IntExpr.Const(2)),
+            new ModifyPowerOp(new TargetExpr.PlayerSelf(), "stealth_aura", new IntExpr.Const(1))));
+    var extZh = SsaCardDescriptionFormatter.FormatForSts2(autoCard, extFmt, extReg, chinese: true);
+    Assert(extZh.Contains("[gold]印记[/gold]", StringComparison.Ordinal), $"AutoHighlightName=true should highlight, got: {extZh}");
+    Assert(!extZh.Contains("[gold]隐身状态[/gold]", StringComparison.Ordinal), $"AutoHighlightName=false should not highlight, got: {extZh}");
+
+    var modFreq = new CharacterFrequencyConfig
+    {
+        FreedomMode = SynthesisFreedomMode.VanillaCurated,
+        AllowFatal = true,
+        AllowEnchantTokens = true,
+        AllowOrbActions = true,
+        AllowAttackSignatureRiders = true,
+        AllowSkillKeywordMods = true
+    };
+    Assert(modFreq.SupportsFatal("custom_mod"), "Custom char with AllowFatal=true should support Fatal.");
+    Assert(modFreq.SupportsEnchantTokens("custom_mod"), "Custom char with AllowEnchantTokens=true should support EnchantTokens.");
+    Assert(modFreq.SupportsOrbActions("custom_mod"), "Custom char with AllowOrbActions=true should support OrbActions.");
+    Assert(!CharacterFrequencyConfig.Default.SupportsFatal("custom_mod"), "Default VanillaCurated custom char should respect closed allowlist unless enabled.");
+
+    var foolSynth = new SsaSynthesizer(extReg, new SsaCostModel(extReg), seed: 20261127, "fool", CharacterPoolProfile.Fool.Frequency);
+    var foolPool = foolSynth.GenerateCharacterPool(CharacterPoolProfile.Fool, FoolCatalog.BuildAll(), balanced: true);
+    var usedZh = new HashSet<string>(StringComparer.Ordinal);
+    var usedEn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    var foolRefs = FoolCatalog.BuildAll();
+    foreach (var e in foolPool.Entries)
+    {
+        var name = SsaCardNameGenerator.Generate(e.BaseCard, foolRefs, new Random(e.BaseCard.Shell.Id.GetHashCode()), usedZh, usedEn, extReg);
+        var hasWah = e.BaseCard.Shell.CustomKeywords.Contains("wah");
+        var hasCho = e.BaseCard.Shell.CustomKeywords.Contains("cho");
+        var hasKi = e.BaseCard.Shell.CustomKeywords.Contains("ki");
+        Assert(name.Chinese.Contains('哇') == hasWah && name.Chinese.Contains('啾') == hasCho && name.Chinese.Contains('叽') == hasKi,
+            $"Fool Chinese title should carry ONLY card's active melody prefix (customKw=[{string.Join(',', e.BaseCard.Shell.CustomKeywords)}]), got: {name.Chinese}");
+        Assert(System.Text.RegularExpressions.Regex.IsMatch(name.English, @"\bWah\b") == hasWah
+            && System.Text.RegularExpressions.Regex.IsMatch(name.English, @"\bCho\b") == hasCho
+            && System.Text.RegularExpressions.Regex.IsMatch(name.English, @"\bKi\b") == hasKi,
+            $"Fool English title should carry ONLY card's active melody prefix (customKw=[{string.Join(',', e.BaseCard.Shell.CustomKeywords)}]), got: {name.English}");
+
+        var zhDesc = SsaCardDescriptionFormatter.FormatForSts2(e.BaseCard, extFmt, extReg, chinese: true);
+        Assert(!zhDesc.Contains("哇。", StringComparison.Ordinal)
+            && !zhDesc.Contains("啾。", StringComparison.Ordinal)
+            && !zhDesc.Contains("叽。", StringComparison.Ordinal),
+            $"Fool melody tags must live in card title rather than card body description, got: {zhDesc}");
+    }
+
+    // 1) Fool Power cards must never be pure one-shot Aim/Stretch buffs; 2) arrow_slot is repriced & capped
+    var extCost = new SsaCostModel(extReg);
+    Assert(extReg.Powers["doom"].ValuePerStack < 100 && extReg.Powers["doom"].ChineseName == "灾厄",
+        $"Doom ('灾厄') should be priced below direct Damage (100/pt) so Doom cards roll larger stacks, got {extReg.Powers["doom"].ValuePerStack}.");
+    Assert(extReg.Resources["osty_summon"].ValuePerPoint is > 120 and <= 180,
+        $"osty_summon should sit slightly above Block (120/pt) as barricade-like Shield, got {extReg.Resources["osty_summon"].ValuePerPoint}.");
+    Assert(extReg.Resources["arrow_slot"].ValuePerPoint >= 1100,
+        $"arrow_slot should be priced as permanent scaling (>=1100), got {extReg.Resources["arrow_slot"].ValuePerPoint}.");
+    foreach (var checkSeed in new[] { 20261127, 424242, 998877 })
+    {
+        var fSynth = new SsaSynthesizer(extReg, extCost, checkSeed, "fool", CharacterPoolProfile.Fool.Frequency);
+        var fPool = fSynth.GenerateCharacterPool(CharacterPoolProfile.Fool, FoolCatalog.BuildAll(), balanced: true);
+        var arrowSlotCards = 0;
+        foreach (var entry in fPool.Entries)
+        {
+            if (entry.BaseCard.Shell.Type == CardType.Power)
+            {
+                var bodyOps = entry.BaseCard.Body.Operations;
+                Assert(bodyOps.Any(extCost.IsPersistentCombatOp),
+                    $"Fool Power card {entry.BaseCard.Shell.Id} (seed={checkSeed}) must have at least one persistent combat effect, got: {printer.RenderChinese(entry.BaseCard)}");
+            }
+            if (entry.BaseCard.Body.Operations.OfType<GainResourceOp>().Any(g => g.ResourceId == "arrow_slot"))
+                arrowSlotCards++;
+        }
+        Assert(arrowSlotCards <= 3,
+            $"Fool pool arrow_slot cards should be capped (<=3), got {arrowSlotCards} for seed={checkSeed}.");
+    }
+
+    // 3) Cross-character naming & diverse split positions can synthesize "安迭代" (Encore "安可" + Iteration "迭代")
+    var pairRefs = new[]
+    {
+        foolRefs.First(c => c.Shell.Id.EndsWith("/Encore", StringComparison.Ordinal)),
+        VanillaCatalogRegistry.Defect.First(c => c.Shell.Id.EndsWith("/Iteration", StringComparison.Ordinal))
+    };
+    var samplePower = foolPool.Entries.First(e => e.BaseCard.Shell.Type == CardType.Power).BaseCard;
+    var pairNames = Enumerable.Range(1, 300)
+        .Select(s => SsaCardNameGenerator.Generate(samplePower, pairRefs, new Random(s), registry: extReg).Chinese)
+        .ToHashSet(StringComparer.Ordinal);
+    Assert(pairNames.Any(n => n.EndsWith("安迭代", StringComparison.Ordinal) || n == "安迭代"),
+        $"Diverse split positions over Encore + Iteration should be able to compose 安迭代, got: {string.Join(", ", pairNames.Take(12))}");
+
+    var allVanillaRefs = VanillaCatalogRegistry.AllEntries.Select(e => e.Card).ToArray();
+    var crossZh = new HashSet<string>(StringComparer.Ordinal);
+    var crossEn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    var foolIds = foolRefs.Select(c => c.Shell.Id.Split('/')[^1]).ToHashSet(StringComparer.Ordinal);
+    var crossCharCount = 0;
+    foreach (var e in foolPool.Entries)
+    {
+        var g = SsaCardNameGenerator.Generate(e.BaseCard, allVanillaRefs, new Random(e.BaseCard.Shell.Id.GetHashCode() ^ 777), crossZh, crossEn, extReg);
+        if (g.SourceCardIds.Any(id => !foolIds.Contains(id)))
+            crossCharCount++;
+    }
+    Assert(crossCharCount >= 20,
+        $"Cross-character word pool should pull non-Fool roots across Fool cards, got {crossCharCount}/{foolPool.Entries.Count}.");
 }
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");

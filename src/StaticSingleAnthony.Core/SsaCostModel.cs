@@ -310,15 +310,13 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
         return new RegionEvalParts(immediatePositive, persistentPositive, linearDownside, downsideMult);
     }
 
-    private bool IsPersistentCombatOp(SsaOp op) => op switch
+    public bool IsPersistentCombatOp(SsaOp op) => op switch
     {
         ModifyPowerOp mp => mp.Target is TargetExpr.PlayerSelf
             && registry.Powers.TryGetValue(mp.PowerId, out var pd)
-            && !pd.IsDebuff
             && !pd.DiminishingDuration
-            && mp.PowerId is not ("strength_this_turn" or "strength_gain" or "dexterity_this_turn" or "focus_this_turn"
-                or "vigor" or "energy_next_turn" or "draw_next_turn" or "block_next_turn" or "star_next_turn"),
-        GainResourceOp gr => gr.ResourceId == "orb_slot",
+            && VanillaExtensionDefinitions.IsOngoingPowerBuff(pd),
+        GainResourceOp gr => gr.ResourceId is "orb_slot" or "arrow_slot",
         ApplyRuleOp ar => ar.RuleId != "keep_block_next_turn",
         OnEventOp ev => ev.Lifetime == EventLifetime.Combat,
         ModifyCardCostRuleOp mr => mr.Lifetime == EventLifetime.Combat,

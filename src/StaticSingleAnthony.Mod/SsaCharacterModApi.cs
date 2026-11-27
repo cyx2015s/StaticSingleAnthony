@@ -86,7 +86,8 @@ public sealed record SsaCustomKeywordRuntime(
 public sealed record SsaRuleRuntime(
     EventLifetime Lifetime = EventLifetime.Combat,
     Func<PlayerChoiceContext, Player, int, SsaCardModel, Task>? ApplyAsync = null,
-    Func<Creature, bool>? ShouldClearBlock = null);
+    Func<Creature, bool>? ShouldClearBlock = null,
+    Func<IEnumerable<IHoverTip>>? HoverTipsFactory = null);
 
 public static class SsaCharacterModApi
 {
@@ -249,17 +250,18 @@ public static class SsaCharacterModApi
                 () => HoverTipFactory.FromOrb<TOrb>()),
             descriptor);
 
-    /// <summary>Registers a live STS2 card predicate matcher for a predicate id.</summary>
+    /// <summary>Registers a live STS2 card predicate matcher (and optional hover-tip factory) for a predicate id.</summary>
     public static void RegisterPredicateMatcher(
         string predicateId,
         Func<CardModel, bool> matcher,
-        CardPredicateDescriptor? descriptor = null)
+        CardPredicateDescriptor? descriptor = null,
+        Func<IEnumerable<IHoverTip>>? hoverTipsFactory = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(predicateId);
         ArgumentNullException.ThrowIfNull(matcher);
         if (descriptor is not null)
             SsaRunManager.Registry.RegisterPredicate(descriptor);
-        SsaSts2Executor.RegisterPredicateMatcher(predicateId, matcher);
+        SsaSts2Executor.RegisterPredicateMatcher(predicateId, matcher, hoverTipsFactory);
     }
 
     /// <summary>Registers STS2 tag/keyword/hover-tip mapping for a custom keyword id.</summary>
@@ -275,17 +277,18 @@ public static class SsaCharacterModApi
         SsaSts2Executor.RegisterCustomKeywordRuntime(keywordId, runtime);
     }
 
-    /// <summary>Registers a live combat counter query delegate for a counter id.</summary>
+    /// <summary>Registers a live combat counter query delegate (and optional hover-tip factory) for a counter id.</summary>
     public static void RegisterCounterQuery(
         string counterId,
         Func<Player, ICombatState, int> query,
-        CounterDescriptor? descriptor = null)
+        CounterDescriptor? descriptor = null,
+        Func<IEnumerable<IHoverTip>>? hoverTipsFactory = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(counterId);
         ArgumentNullException.ThrowIfNull(query);
         if (descriptor is not null)
             SsaRunManager.Registry.RegisterCounter(descriptor);
-        SsaSts2Executor.RegisterCounterQuery(counterId, query);
+        SsaSts2Executor.RegisterCounterQuery(counterId, query, hoverTipsFactory);
     }
 
     /// <summary>Registers a live actor condition predicate used by <see cref="SsaEventPower"/> triggers.</summary>

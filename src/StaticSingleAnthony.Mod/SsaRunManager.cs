@@ -582,8 +582,11 @@ public static class SsaRunManager
             RuntimePortraitSources.Value,
             randomPortraits: SsaModSettings.RandomPortraits);
 
-        var nameReference = host.Registration.ReferenceCards?.ToArray()
-            ?? VanillaCatalogRegistry.GetByCharacter(profile.CharacterId);
+        var nameReference = VanillaCatalogRegistry.AllEntries
+            .Select(e => e.Card)
+            .Concat(Hosts.Values.SelectMany(h => h.Registration.ReferenceCards ?? []))
+            .DistinctBy(c => c.Shell.Id)
+            .ToArray();
         var usedZh = new HashSet<string>(StringComparer.Ordinal);
         var usedEn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -596,7 +599,8 @@ public static class SsaRunManager
                 nameReference,
                 identityRng,
                 usedZh,
-                usedEn);
+                usedEn,
+                Registry);
 
             slots[i] = entry.BaseCard with
             {
@@ -669,6 +673,7 @@ public static class SsaRunManager
         var cardsTable = LocManager.Instance?.GetTable("cards");
         if (cardsTable is null) return;
         var chinese = LocManager.Instance?.Language is "zhs" or "zht";
+        SyncFoolMelodyNamesFromLoc(cardsTable, chinese);
         var dict = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var host in Hosts.Values)
@@ -679,13 +684,117 @@ public static class SsaRunManager
                 var card = host.SlotCards[i];
                 if (card is null) continue;
                 var modelId = ModelDb.GetId(host.SlotTypes[i]);
-                dict[modelId.Entry + ".title"] = chinese ? card.Shell.ChineseTitle : card.Shell.EnglishTitle;
+                dict[modelId.Entry + ".title"] = FormatTitle(card, chinese);
                 dict[modelId.Entry + ".description"] = FormatDescription(card, chinese);
             }
         }
 
         cardsTable.MergeWith(dict);
     }
+
+    private static void SyncFoolMelodyNamesFromLoc(LocTable cardsTable, bool chinese)
+    {
+        var tipsTable = LocManager.Instance?.GetTable("static_hover_tips");
+        var wah = ResolveMelodyLabel(tipsTable, cardsTable, chinese, "WAH_MELODY.title", "WAH_BLAST.title", "哇", "Wah");
+        var cho = ResolveMelodyLabel(tipsTable, cardsTable, chinese, "CHO_MELODY.title", "CHO_BARBS.title", "啾", "Cho");
+        var ki = ResolveMelodyLabel(tipsTable, cardsTable, chinese, "KI_MELODY.title", "KI_HOP.title", "叽", "Ki");
+        ApplyMelodyLabel("wah", wah, chinese);
+        ApplyMelodyLabel("cho", cho, chinese);
+        ApplyMelodyLabel("ki", ki, chinese);
+        ApplyPairMelodyPredicate("wah_or_cho", wah, cho, chinese);
+        ApplyPairMelodyPredicate("cho_or_ki", cho, ki, chinese);
+        ApplyPairMelodyPredicate("wah_or_ki", wah, ki, chinese);
+    }
+
+    private static string ResolveMelodyLabel(
+        LocTable? tipsTable,
+        LocTable cardsTable,
+        bool chinese,
+        string hoverTitleKey,
+        string sampleCardTitleKey,
+        string defaultZh,
+        string defaultEn)
+    {
+        if (cardsTable.HasEntry(sampleCardTitleKey))
+        {
+            var rawTitle = cardsTable.GetRawText(sampleCardTitleKey).Trim();
+            var space = rawTitle.IndexOf(' ');
+            if (space > 0)
+                return rawTitle[..space].Trim();
+        }
+        if (tipsTable is not null && tipsTable.HasEntry(hoverTitleKey))
+        {
+            var rawTip = tipsTable.GetRawText(hoverTitleKey).Trim();
+            if (chinese && rawTip.EndsWith("旋律", StringComparison.Ordinal) && rawTip.Length > 2)
+                rawTip = rawTip[..^2].Trim();
+            else if (!chinese && rawTip.EndsWith(" Melody", StringComparison.OrdinalIgnoreCase) && rawTip.Length > 7)
+                rawTip = rawTip[..^7].Trim();
+            if (!string.IsNullOrEmpty(rawTip))
+                return rawTip;
+        }
+        return chinese ? defaultZh : defaultEn;
+    }
+
+    private static void ApplyMelodyLabel(string melodyId, string label, bool chinese)
+    {
+        if (Registry.CustomKeywords.TryGetValue(melodyId, out var kw))
+        {
+            Registry.RegisterCustomKeyword(chinese
+                ? kw with { ChineseName = label }
+                : kw with { EnglishName = label });
+        }
+        if (Registry.Predicates.TryGetValue(melodyId, out var pred))
+        {
+            Registry.RegisterPredicate(chinese
+                ? pred with { ChineseAdjective = $"“{label}”" }
+                : pred with { EnglishAdjective = label });
+        }
+    }
+
+    private static void ApplyPairMelodyPredicate(string predId, string a, string b, bool chinese)
+    {
+        if (Registry.Predicates.TryGetValue(predId, out var pred))
+        {
+            Registry.RegisterPredicate(chinese
+                ? pred with { ChineseAdjective = $"“{a}”或“{b}”" }
+                : pred with { EnglishAdjective = $"{a} or {b}" });
+        }
+    }
+
+    internal static string FormatTitle(SsaCard card, bool chinese)
+    {
+        var title = chinese ? card.Shell.ChineseTitle : card.Shell.EnglishTitle;
+        if (card.Shell.CustomKeywords.Count == 0)
+            return title;
+
+        var titleKeywords = card.Shell.CustomKeywords
+            .Select(k => Registry.CustomKeywords.GetValueOrDefault(k))
+            .Where(d => d is { ShowInCardTitleInsteadOfBody: true })
+            .Cast<CustomKeywordDescriptor>()
+            .ToArray();
+        if (titleKeywords.Length == 0)
+            return title;
+
+        // Strip any baked-in melody prefix (哇/啾/叽 or Wah/Cho/Ki) and prepend live synced labels (supports HaJiMi mods).
+        var parts = title.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var skip = 0;
+        while (skip < parts.Length && IsKnownMelodyTitleToken(parts[skip]))
+            skip++;
+        var rear = skip > 0 && skip < parts.Length
+            ? string.Join(' ', parts.Skip(skip))
+            : title;
+        var prefix = string.Join(' ', titleKeywords.Select(d => chinese ? d.ChineseName : d.EnglishName));
+        return $"{prefix} {rear}";
+    }
+
+    private static bool IsKnownMelodyTitleToken(string token) =>
+        token is "哇" or "啾" or "叽"
+        || token.Equals("Wah", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("Cho", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("Ki", StringComparison.OrdinalIgnoreCase)
+        || Registry.CustomKeywords.Values.Any(k => k.ShowInCardTitleInsteadOfBody
+            && (string.Equals(token, k.ChineseName, StringComparison.Ordinal)
+                || string.Equals(token, k.EnglishName, StringComparison.OrdinalIgnoreCase)));
 
     internal static string FormatDescription(
         SsaCard card,

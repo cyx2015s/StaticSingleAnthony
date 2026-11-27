@@ -60,8 +60,10 @@ internal static class SsaSts2Executor
     private static readonly Dictionary<string, SsaEnchantRuntime> EnchantRuntimes = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, SsaOrbRuntime> OrbRuntimes = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, Func<CardModel, bool>> PredicateMatchers = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, Func<IEnumerable<IHoverTip>>> PredicateHoverTipFactories = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, SsaCustomKeywordRuntime> CustomKeywordRuntimes = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, Func<Player, ICombatState, int>> CounterQueries = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, Func<IEnumerable<IHoverTip>>> CounterHoverTipFactories = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, Func<Creature, bool>> ActorConditionMatchers = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, List<Func<Player, ICombatState, CardModel, int, int>>> ResourceXModifiers = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, Func<Player, ICombatState, Creature?, CardModel?, int>> StatQueries = new(StringComparer.Ordinal);
@@ -89,14 +91,28 @@ internal static class SsaSts2Executor
     public static void RegisterOrbRuntime(string orbId, SsaOrbRuntime runtime) =>
         OrbRuntimes[orbId] = runtime;
 
-    public static void RegisterPredicateMatcher(string predicateId, Func<CardModel, bool> matcher) =>
+    public static void RegisterPredicateMatcher(
+        string predicateId,
+        Func<CardModel, bool> matcher,
+        Func<IEnumerable<IHoverTip>>? hoverTipsFactory = null)
+    {
         PredicateMatchers[predicateId] = matcher;
+        if (hoverTipsFactory is not null)
+            PredicateHoverTipFactories[predicateId] = hoverTipsFactory;
+    }
 
     public static void RegisterCustomKeywordRuntime(string keywordId, SsaCustomKeywordRuntime runtime) =>
         CustomKeywordRuntimes[keywordId] = runtime;
 
-    public static void RegisterCounterQuery(string counterId, Func<Player, ICombatState, int> query) =>
+    public static void RegisterCounterQuery(
+        string counterId,
+        Func<Player, ICombatState, int> query,
+        Func<IEnumerable<IHoverTip>>? hoverTipsFactory = null)
+    {
         CounterQueries[counterId] = query;
+        if (hoverTipsFactory is not null)
+            CounterHoverTipFactories[counterId] = hoverTipsFactory;
+    }
 
     public static void RegisterActorConditionMatcher(string conditionId, Func<Creature, bool> matcher) =>
         ActorConditionMatchers[conditionId] = matcher;
@@ -282,6 +298,39 @@ internal static class SsaSts2Executor
         if (CustomOpHoverTipFactories.TryGetValue($"{op.Namespace}:{op.Opcode}", out var fn))
         {
             tips = fn(op);
+            return true;
+        }
+        tips = [];
+        return false;
+    }
+
+    internal static bool TryGetPredicateHoverTips(string predicateId, out IEnumerable<IHoverTip> tips)
+    {
+        if (PredicateHoverTipFactories.TryGetValue(predicateId, out var fn))
+        {
+            tips = fn();
+            return true;
+        }
+        tips = [];
+        return false;
+    }
+
+    internal static bool TryGetCounterHoverTips(string counterId, out IEnumerable<IHoverTip> tips)
+    {
+        if (CounterHoverTipFactories.TryGetValue(counterId, out var fn))
+        {
+            tips = fn();
+            return true;
+        }
+        tips = [];
+        return false;
+    }
+
+    internal static bool TryGetRuleHoverTips(string ruleId, out IEnumerable<IHoverTip> tips)
+    {
+        if (RuleRuntimes.TryGetValue(ruleId, out var rt) && rt.HoverTipsFactory is not null)
+        {
+            tips = rt.HoverTipsFactory();
             return true;
         }
         tips = [];

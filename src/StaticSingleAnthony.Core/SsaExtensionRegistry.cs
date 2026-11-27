@@ -23,7 +23,10 @@ public sealed record ResourceDescriptor(
     string? GainChineseTemplate = null,
     string? GainEnglishTemplate = null,
     string? SpendChineseTemplate = null,
-    string? SpendEnglishTemplate = null);
+    string? SpendEnglishTemplate = null,
+    int MinRandomGain = 1,
+    int MaxRandomGain = 1,
+    bool AutoHighlightName = true);
 
 public sealed record CounterDescriptor(
     string Id,
@@ -83,7 +86,8 @@ public sealed record PowerDescriptor(
     string? SelfGainChineseTemplate = null,
     string? SelfGainEnglishTemplate = null,
     string? PluralSelfGainEnglishTemplate = null,
-    bool AllowInSynthesis = true);
+    bool AllowInSynthesis = true,
+    bool AutoHighlightName = true);
 
 public sealed record OrbDescriptor(
     string Id,
@@ -120,7 +124,9 @@ public sealed record RuleDescriptor(
     int BaseValue,
     int ValuePerStack = 0,
     IReadOnlyList<string>? AllowedCharacters = null,
-    bool AllowInSynthesis = true);
+    bool AllowInSynthesis = true,
+    int MinRandomAmount = 0,
+    int MaxRandomAmount = 0);
 
 public sealed record CustomKeywordDescriptor(
     string Id,
@@ -128,7 +134,8 @@ public sealed record CustomKeywordDescriptor(
     string EnglishName,
     int MinEnergyCost = 0,
     double EfficiencyAdjustment = 0,
-    IReadOnlyList<string>? AllowedCharacters = null);
+    IReadOnlyList<string>? AllowedCharacters = null,
+    bool ShowInCardTitleInsteadOfBody = false);
 
 public enum SnippetRole
 {
@@ -427,15 +434,16 @@ public sealed class SsaExtensionRegistry
 
         // Resources
         reg.RegisterResource(new("energy", "能量", "Energy", ValuePerPoint: 650, ExpectedPoolAmount: 3.0, IsSpendableCost: true));
-        reg.RegisterResource(new("star", "蓝星", "Star", ValuePerPoint: 420, ExpectedPoolAmount: 3.0, IsSpendableCost: true, AllowedCharacters: ["regent"]));
+        reg.RegisterResource(new("star", "蓝星", "Star", ValuePerPoint: 420, ExpectedPoolAmount: 3.0, IsSpendableCost: true, AllowedCharacters: ["regent"],
+            MinRandomGain: 1, MaxRandomGain: 2));
         reg.RegisterResource(new("forge", "锻造", "Forge", ValuePerPoint: 165, ExpectedPoolAmount: 10.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["regent"],
-            GainChineseTemplate: "铸造{0}。", GainEnglishTemplate: "Forge {0}."));
-        reg.RegisterResource(new("arrow_slot", "箭矢槽位", "Arrow Slot", ValuePerPoint: 650, ExpectedPoolAmount: 1.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["fool"]));
+            GainChineseTemplate: "铸造{0}。", GainEnglishTemplate: "Forge {0}.", MinRandomGain: 4, MaxRandomGain: 8));
+        reg.RegisterResource(new("arrow_slot", "箭矢槽位", "Arrow Slot", ValuePerPoint: 1200, ExpectedPoolAmount: 1.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["fool"]));
         reg.RegisterResource(new("arrow", "箭矢", "Arrow", ValuePerPoint: 450, ExpectedPoolAmount: 1.5, AllowRandomGain: false, AllowRandomThreshold: false, AllowedCharacters: ["fool"]));
         reg.RegisterResource(new("orb_slot", "充能球栏位", "Orb Slot", ValuePerPoint: 580, ExpectedPoolAmount: 3.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["defect"],
-            GainChineseTemplate: "获得{0}个充能球栏位。", GainEnglishTemplate: "Gain {0} Orb {slot}."));
-        reg.RegisterResource(new("osty_summon", "奥斯提", "Osty", ValuePerPoint: 230, ExpectedPoolAmount: 5.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["necrobinder"],
-            GainChineseTemplate: "召唤{0}点奥斯提。", GainEnglishTemplate: "Summon {0} Osty."));
+            GainChineseTemplate: "获得{0}个充能球栏位。", GainEnglishTemplate: "Gain {0} Orb {slot}.", MinRandomGain: 1, MaxRandomGain: 2));
+        reg.RegisterResource(new("osty_summon", "奥斯提", "Osty", ValuePerPoint: 150, ExpectedPoolAmount: 5.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["necrobinder"],
+            GainChineseTemplate: "召唤{0}点奥斯提。", GainEnglishTemplate: "Summon {0} Osty.", MinRandomGain: 4, MaxRandomGain: 7, AutoHighlightName: false));
         reg.RegisterResource(new("gold", "金币", "Gold", ValuePerPoint: 50, ExpectedPoolAmount: 150.0, AllowRandomGain: false, AllowRandomThreshold: false, AllowedCharacters: ["colorless"]));
         reg.RegisterResource(new("hp", "生命", "HP", ValuePerPoint: 220, ExpectedPoolAmount: 65.0, AllowRandomGain: false, AllowRandomThreshold: false));
         reg.RegisterResource(new("max_hp", "最大生命", "Max HP", ValuePerPoint: 450, ExpectedPoolAmount: 80.0, AllowRandomGain: false, AllowRandomThreshold: false));
@@ -547,27 +555,27 @@ public sealed class SsaExtensionRegistry
 
         // Built-in Powers (explicitly distinguishing AdditiveGroup vs InstancedStateful)
         reg.RegisterPower(new("strength", "力量", "Strength", ValuePerStack: 525, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup, ExpectedQueryAmount: 2.5));
-        reg.RegisterPower(new("strength_this_turn", "本回合力量", "Strength this turn", ValuePerStack: 210, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
-        reg.RegisterPower(new("strength_gain", "获得力量", "Strength Gain", ValuePerStack: 525, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
-        reg.RegisterPower(new("strength_loss_this_turn", "失去力量", "Strength loss this turn", ValuePerStack: 180, IsDebuff: true, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("strength_this_turn", "本回合力量", "Strength this turn", ValuePerStack: 210, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup, AutoHighlightName: false));
+        reg.RegisterPower(new("strength_gain", "获得力量", "Strength Gain", ValuePerStack: 525, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup, AutoHighlightName: false));
+        reg.RegisterPower(new("strength_loss_this_turn", "失去力量", "Strength loss this turn", ValuePerStack: 180, IsDebuff: true, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup, AutoHighlightName: false));
         reg.RegisterPower(new("vigor", "活力", "Vigor", ValuePerStack: 185, ChineseUnit: "点", AllowedCharacters: ["regent", "colorless"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("dexterity", "敏捷", "Dexterity", ValuePerStack: 525, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("thorns", "荆棘", "Thorns", ValuePerStack: 420, ChineseUnit: "点", AllowedCharacters: ["silent"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("focus", "集中", "Focus", ValuePerStack: 620, ChineseUnit: "点", AllowedCharacters: ["defect"], Algebra: PowerAlgebraKind.AdditiveGroup));
-        reg.RegisterPower(new("focus_this_turn", "本回合集中", "Focus this turn", ValuePerStack: 260, ChineseUnit: "点", AllowedCharacters: ["defect"], Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("focus_this_turn", "本回合集中", "Focus this turn", ValuePerStack: 260, ChineseUnit: "点", AllowedCharacters: ["defect"], Algebra: PowerAlgebraKind.AdditiveGroup, AutoHighlightName: false));
         reg.RegisterPower(new("plating", "覆甲", "Plating", ValuePerStack: 320, ChineseUnit: "层", AllowedCharacters: ["ironclad", "regent", "colorless"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("intangible", "无实体", "Intangible", ValuePerStack: 1050, ChineseUnit: "层", AllowedCharacters: ["silent"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("energy_next_turn", "下回合能量", "Energy next turn", ValuePerStack: 480, ChineseUnit: "点", AllowedCharacters: ["silent", "defect", "necrobinder", "regent", "fool"], Algebra: PowerAlgebraKind.AdditiveGroup,
-            SelfGainChineseTemplate: "下回合获得{0}点能量。", SelfGainEnglishTemplate: "Gain {0} Energy next turn."));
+            SelfGainChineseTemplate: "下回合获得{0}点能量。", SelfGainEnglishTemplate: "Gain {0} Energy next turn.", AutoHighlightName: false));
         reg.RegisterPower(new("draw_next_turn", "下回合抽牌", "Draw Next Turn", ValuePerStack: 380, ChineseUnit: "张", AllowedCharacters: ["silent", "regent"], Algebra: PowerAlgebraKind.AdditiveGroup,
-            SelfGainChineseTemplate: "下回合多抽{0}张牌。", SelfGainEnglishTemplate: "Draw {0} additional card next turn.", PluralSelfGainEnglishTemplate: "Draw {0} additional cards next turn."));
+            SelfGainChineseTemplate: "下回合多抽{0}张牌。", SelfGainEnglishTemplate: "Draw {0} additional card next turn.", PluralSelfGainEnglishTemplate: "Draw {0} additional cards next turn.", AutoHighlightName: false));
         reg.RegisterPower(new("block_next_turn", "下回合格挡", "Block Next Turn", ValuePerStack: 170, ChineseUnit: "点", AllowedCharacters: ["silent", "regent", "colorless"], Algebra: PowerAlgebraKind.AdditiveGroup,
-            SelfGainChineseTemplate: "下回合获得{0}点格挡。", SelfGainEnglishTemplate: "Next turn, gain {0} Block."));
-        reg.RegisterPower(new("star_next_turn", "下回合蓝星", "Stars next turn", ValuePerStack: 280, ChineseUnit: "点", AllowedCharacters: ["regent"], Algebra: PowerAlgebraKind.AdditiveGroup));
+            SelfGainChineseTemplate: "下回合获得{0}点格挡。", SelfGainEnglishTemplate: "Next turn, gain {0} Block.", AutoHighlightName: false));
+        reg.RegisterPower(new("star_next_turn", "下回合蓝星", "Stars next turn", ValuePerStack: 280, ChineseUnit: "点", AllowedCharacters: ["regent"], Algebra: PowerAlgebraKind.AdditiveGroup, AutoHighlightName: false));
         reg.RegisterPower(new("stretch", "拉伸", "Stretch", ValuePerStack: 190, ChineseUnit: "点", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("aim", "瞄准", "Aim", ValuePerStack: 210, ChineseUnit: "点", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("poison", "中毒", "Poison", ValuePerStack: 200, IsDebuff: true, AllowedCharacters: ["silent"], Algebra: PowerAlgebraKind.AdditiveGroup));
-        reg.RegisterPower(new("doom", "末日", "Doom", ValuePerStack: 145, IsDebuff: true, ChineseUnit: "层", AllowedCharacters: ["necrobinder"], Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("doom", "灾厄", "Doom", ValuePerStack: 72, IsDebuff: true, ChineseUnit: "层", AllowedCharacters: ["necrobinder"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("impaled", "扎穿", "Impaled", ValuePerStack: 180, IsDebuff: true, ChineseUnit: "层", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.InstancedStateful));
         reg.RegisterPower(new("vulnerable", "易伤", "Vulnerable", ValuePerStack: 550, IsDebuff: true, DiminishingDuration: true, Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("weak", "虚弱", "Weak", ValuePerStack: 470, IsDebuff: true, DiminishingDuration: true, Algebra: PowerAlgebraKind.AdditiveGroup));
@@ -611,10 +619,10 @@ public sealed class SsaExtensionRegistry
         reg.RegisterPredicate(new("shoot", "发射", "Shoot", 0.25, AllowedCharacters: ["fool"],
             CardMatcher: c => MatchesTagOrId(c, "shoot") || string.Equals(c.Shell.Id, "tok_the_shot", StringComparison.Ordinal)));
 
-        // Built-in Fool melody tags as character-scoped CustomKeywords
-        reg.RegisterCustomKeyword(new("wah", "哇", "Wah", AllowedCharacters: ["fool"]));
-        reg.RegisterCustomKeyword(new("cho", "啾", "Cho", AllowedCharacters: ["fool"]));
-        reg.RegisterCustomKeyword(new("ki", "叽", "Ki", AllowedCharacters: ["fool"]));
+        // Built-in Fool melody tags as character-scoped CustomKeywords (shown in card title rather than body text)
+        reg.RegisterCustomKeyword(new("wah", "哇", "Wah", AllowedCharacters: ["fool"], ShowInCardTitleInsteadOfBody: true));
+        reg.RegisterCustomKeyword(new("cho", "啾", "Cho", AllowedCharacters: ["fool"], ShowInCardTitleInsteadOfBody: true));
+        reg.RegisterCustomKeyword(new("ki", "叽", "Ki", AllowedCharacters: ["fool"], ShowInCardTitleInsteadOfBody: true));
 
         // Built-in Events (explicitly declaring payload SSA variables and cadence)
         reg.RegisterEvent(new("turn_start", "在你的回合开始时", "At the start of your turn",

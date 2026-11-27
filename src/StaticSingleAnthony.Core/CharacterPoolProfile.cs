@@ -424,14 +424,14 @@ public sealed record CharacterPoolProfile(
         },
         ActionFamilyWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
-            ["damage"] = 1.0, ["block"] = 1.0, ["token"] = 1.5, ["resource"] = 2.0,
+            ["damage"] = 1.2, ["block"] = 1.2, ["token"] = 1.8, ["resource"] = 1.1,
             ["power_buff"] = 1.8, ["power_debuff"] = 0.8, ["status_draw"] = 0.65, ["draw"] = 1.2, ["discard"] = 0.0
         },
         TokenWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
             ["joy"] = 2.2, ["the_shot"] = 2.2, ["sadness"] = 3.2
         },
-        ResourceWeights = new Dictionary<string, double>(StringComparer.Ordinal) { ["arrow_slot"] = 3.8, ["energy"] = 1.0 },
+        ResourceWeights = new Dictionary<string, double>(StringComparer.Ordinal) { ["arrow_slot"] = 0.45, ["energy"] = 1.0 },
         PowerWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
             ["stretch"] = 3.4, ["aim"] = 3.2, ["energy_next_turn"] = 1.6, ["vulnerable"] = 0.8, ["weak"] = 0.8

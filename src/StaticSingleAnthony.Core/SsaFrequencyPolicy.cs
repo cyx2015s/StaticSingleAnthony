@@ -41,6 +41,8 @@ public sealed class SsaFrequencyTracker
     private readonly Dictionary<string, int> _eventObservedCounts = new(StringComparer.Ordinal);
     private readonly CharacterFrequencyConfig _config;
 
+    public CharacterFrequencyConfig Config => _config;
+
     public SsaFrequencyTracker(
         IReadOnlyList<SsaCorpusEntry> corpus,
         SsaExtensionRegistry registry,

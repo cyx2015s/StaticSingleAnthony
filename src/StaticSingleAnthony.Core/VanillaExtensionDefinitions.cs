@@ -102,12 +102,12 @@ internal static class VanillaExtensionDefinitions
         ["osty_all_damage"] = new("奥斯提对所有敌人造成{0}点伤害。", "Osty deals {0} damage to ALL enemies.", 0, 160, IsDamage: true, AllowInSynthesis: true, AllowedCharacters: ["necrobinder"], PreferredType: CardType.Attack),
         ["kill_osty"] = new("奥斯提死去。", "Osty dies.", -420),
         ["heal_osty"] = new("奥斯提回复{0}点生命。", "Osty heals {0} HP.", 0, 120, AllowInSynthesis: true, AllowedCharacters: ["necrobinder"]),
-        ["apply_doom_self"] = new("给予自身{0}层末日。", "Apply {0} Doom to yourself.", 0, -240),
+        ["apply_doom_self"] = new("给予自身{0}层灾厄。", "Apply {0} Doom to yourself.", 0, -240),
         ["double_vuln_weak"] = new("在接下来的{0}回合内，该敌人的易伤与虚弱效果翻倍。", "For the next {0} turns, Vulnerable and Weak on that enemy are doubled.", 0, 480, AllowInSynthesis: true, AllowedCharacters: ["necrobinder"], MinRarity: CardRarity.Uncommon),
         ["double_same_card_damage"] = new("使所有同名牌对这名敌人造成的伤害翻倍。", "Double the damage all copies of this card deal to this enemy.", 750, AllowInSynthesis: true, AllowedCharacters: ["necrobinder"], PreferredType: CardType.Attack, MinRarity: CardRarity.Uncommon),
         ["copy_target_debuffs"] = new("给予其他敌人该敌人身上的所有负面效果。", "Apply all debuffs on that enemy to all other enemies.", 950, AllowInSynthesis: true, AllowedCharacters: ["necrobinder"], MinRarity: CardRarity.Rare),
-        ["kill_enemies_at_doom_threshold"] = new("杀死末日不低于当前生命值的敌人。", "Kill enemies whose Doom is at least their current HP.", 1100, AllowInSynthesis: true, AllowedCharacters: ["necrobinder"], MinRarity: CardRarity.Rare),
-        ["oblivion_doom_per_play"] = new("打出此牌后，在本回合内每打出一张牌，给予该敌人{0}层末日。", "After you play this card, whenever you play a card this turn, apply {0} Doom to that enemy.", 0, 320),
+        ["kill_enemies_at_doom_threshold"] = new("杀死灾厄不低于当前生命值的敌人。", "Kill enemies whose Doom is at least their current HP.", 1100, AllowInSynthesis: true, AllowedCharacters: ["necrobinder"], MinRarity: CardRarity.Rare),
+        ["oblivion_doom_per_play"] = new("打出此牌后，在本回合内每打出一张牌，给予该敌人{0}层灾厄。", "After you play this card, whenever you play a card this turn, apply {0} Doom to that enemy.", 0, 320),
         ["sic_em_osty_summon"] = new("本回合中，奥斯提每次命中这名敌人时召唤{0}。", "Whenever Osty hits this enemy this turn, Summon {0}.", 0, 260),
         ["increase_all_costs_turn"] = new("所有牌在本回合耗能+{0}。", "Cards cost {0} more this turn.", 0, -900),
 
@@ -203,8 +203,8 @@ internal static class VanillaExtensionDefinitions
     internal static bool IsOngoingPowerBuff(PowerDescriptor p) =>
         !p.IsDebuff
         && p.Id is not ("strength_this_turn" or "strength_gain" or "dexterity_this_turn"
-            or "focus_this_turn" or "vigor" or "energy_next_turn"
-            or "draw_next_turn" or "block_next_turn" or "star_next_turn");
+            or "focus_this_turn" or "vigor" or "aim" or "stretch" or "thorns_this_turn"
+            or "energy_next_turn" or "draw_next_turn" or "block_next_turn" or "star_next_turn");
 
     internal static void Register(SsaExtensionRegistry reg)
     {
@@ -220,7 +220,7 @@ internal static class VanillaExtensionDefinitions
         reg.RegisterStat(new("target_intends_attack", "目标意图为攻击", "enemy intends to attack", 1.0, ["defect"], AllowInSynthesis: false));
         reg.RegisterStat(new("first_play_this_turn", "本回合首次打出此牌", "first time played this turn", 1.0, ["necrobinder"], AllowInSynthesis: false));
         reg.RegisterStat(new("osty_attacked_this_turn", "奥斯提本回合攻击过", "Osty attacked this turn", 1.0, ["necrobinder"], AllowInSynthesis: false));
-        reg.RegisterStat(new("doom_applied_this_turn", "本回合曾给予末日", "applied Doom this turn", 1.0, ["necrobinder"]));
+        reg.RegisterStat(new("doom_applied_this_turn", "本回合曾给予灾厄", "applied Doom this turn", 1.0, ["necrobinder"]));
         reg.RegisterStat(new("top_of_draw", "位于抽牌堆顶", "on top of Draw Pile", 1.0, ["regent"], AllowInSynthesis: false));
         reg.RegisterStat(new("target_unique_debuffs", "目标负面效果种类数", "unique debuffs on target", 2.0, ["colorless", "silent", "necrobinder"]));
         reg.RegisterStat(new("has_any_arrow", "拥有箭矢", "you have an Arrow", 1.0, ["fool"], AllowInSynthesis: false));
@@ -252,8 +252,8 @@ internal static class VanillaExtensionDefinitions
         reg.RegisterPool(new("tarot_pool", "塔罗", "Tarot", ["fool"]));
 
         // Temporary Dexterity & Thorns powers
-        reg.RegisterPower(new("dexterity_this_turn", "本回合敏捷", "Dexterity this turn", ValuePerStack: 210, ChineseUnit: "点", AllowedCharacters: ["silent"]));
-        reg.RegisterPower(new("thorns_this_turn", "本回合荆棘", "Thorns this turn", ValuePerStack: 220, ChineseUnit: "点", AllowedCharacters: ["fool"]));
+        reg.RegisterPower(new("dexterity_this_turn", "本回合敏捷", "Dexterity this turn", ValuePerStack: 210, ChineseUnit: "点", AllowedCharacters: ["silent"], AutoHighlightName: false));
+        reg.RegisterPower(new("thorns_this_turn", "本回合荆棘", "Thorns this turn", ValuePerStack: 220, ChineseUnit: "点", AllowedCharacters: ["fool"], AutoHighlightName: false));
 
         // Promoted predicates
         reg.RegisterPredicate(new("soul", "灵魂", "Soul", 0.25, ["necrobinder"]));
@@ -288,7 +288,7 @@ internal static class VanillaExtensionDefinitions
             [], ExpectedTriggersPerCombat: 3.0, ExpectedTriggersThisTurn: 1.0, AllowInRandomEventSlot: true, AllowedCharacters: ["necrobinder"]));
         reg.RegisterEvent(new("osty_loses_hp", "每当奥斯提失去生命时", "Whenever Osty loses HP",
             [], ExpectedTriggersPerCombat: 3.0, ExpectedTriggersThisTurn: 1.0, AllowInRandomEventSlot: true, AllowedCharacters: ["necrobinder"]));
-        reg.RegisterEvent(new("doom_applied", "每当你给予末日时", "Whenever you apply Doom",
+        reg.RegisterEvent(new("doom_applied", "每当你给予灾厄时", "Whenever you apply Doom",
             [], ExpectedTriggersPerCombat: 4.0, ExpectedTriggersThisTurn: 1.3, AllowInRandomEventSlot: true, AllowedCharacters: ["necrobinder"]));
         reg.RegisterEvent(new("debuff_applied", "每当你给予一个敌人负面状态时", "Whenever you apply a debuff to an enemy",
             [new("%ev_actor", SsaType.Actor)], ExpectedTriggersPerCombat: 4.0, ExpectedTriggersThisTurn: 1.3, ImplicitTargetIsEventActor: true, AllowInRandomEventSlot: true, AllowedCharacters: ["necrobinder"]));
@@ -327,28 +327,28 @@ internal static class VanillaExtensionDefinitions
 
         // Promoted rules (executable via STS2 native Powers or SsaEventPower)
         reg.RegisterRule(new("retain_hand_this_turn", "在本回合保留你的手牌。", "Retain your Hand this turn.", BaseValue: 350, AllowedCharacters: ["silent", "regent", "colorless", "fool"]));
-        reg.RegisterRule(new("silent_poison_extra_triggers", "中毒会额外触发{0}次。", "Poison triggers {0} additional time(s).", BaseValue: 1300, ValuePerStack: 400, ["silent"]));
-        reg.RegisterRule(new("silent_shiv_bonus_damage", "小刀额外造成{0}点伤害。", "Shivs deal {0} additional damage.", BaseValue: 900, ValuePerStack: 250, ["silent"]));
+        reg.RegisterRule(new("silent_poison_extra_triggers", "中毒会额外触发{0}次。", "Poison triggers {0} additional time(s).", BaseValue: 1300, ValuePerStack: 400, ["silent"], MinRandomAmount: 1, MaxRandomAmount: 1));
+        reg.RegisterRule(new("silent_shiv_bonus_damage", "小刀额外造成{0}点伤害。", "Shivs deal {0} additional damage.", BaseValue: 900, ValuePerStack: 250, ["silent"], MinRandomAmount: 3, MaxRandomAmount: 5));
         reg.RegisterRule(new("silent_shivs_hit_all", "小刀会攻击所有敌人。", "Shivs hit ALL enemies.", BaseValue: 1100, AllowedCharacters: ["silent"]));
         reg.RegisterRule(new("silent_shivs_retain", "小刀获得保留。", "Shivs have Retain.", BaseValue: 450, AllowedCharacters: ["silent"], AllowInSynthesis: false));
         reg.RegisterRule(new("silent_first_shiv_bonus", "每回合打出的第一张小刀额外造成{0}点伤害。", "The first Shiv played each turn deals {0} additional damage.", BaseValue: 750, AllowedCharacters: ["silent"], AllowInSynthesis: false));
         reg.RegisterRule(new("silent_played_skills_gain_sly", "当你打出技能牌时，该牌获得奇巧。", "Whenever you play a Skill, it gains Sly.", BaseValue: 1850, AllowedCharacters: ["silent"]));
         reg.RegisterRule(new("silent_well_laid_plans", "在你的回合结束时，不再丢弃你的手牌。", "At the end of your turn, do not discard your hand.", BaseValue: 1950, AllowedCharacters: ["silent"]));
-        reg.RegisterRule(new("silent_replay_next_skills", "在本回合，你打出的下{0}张技能牌会被额外打出一次。", "The next {0} Skill(s) you play this turn are played twice.", BaseValue: 1350, AllowedCharacters: ["silent"]));
+        reg.RegisterRule(new("silent_replay_next_skills", "在本回合，你打出的下{0}张技能牌会被额外打出一次。", "The next {0} Skill(s) you play this turn are played twice.", BaseValue: 1350, AllowedCharacters: ["silent"], MinRandomAmount: 1, MaxRandomAmount: 1));
         reg.RegisterRule(new("silent_double_block_this_turn", "本回合你获得的格挡值翻倍。", "Double the Block you gain this turn.", BaseValue: 1450, AllowedCharacters: ["silent"]));
         reg.RegisterRule(new("silent_double_attack_next_turn", "在下个回合，你所有的攻击伤害翻倍。", "Next turn, your Attacks deal double damage.", BaseValue: 1650, AllowedCharacters: ["silent"]));
         reg.RegisterRule(new("silent_add_card_reward", "额外获得一次卡牌奖励。", "Gain an additional card reward.", BaseValue: 1100, AllowedCharacters: ["silent"], AllowInSynthesis: false));
         reg.RegisterRule(new("silent_pinpoint_cost_per_skill", "本回合每打出过一张技能牌，该牌的耗能减少{0}。", "Costs {0} less for each Skill played this turn.", BaseValue: 550, AllowedCharacters: ["silent"], AllowInSynthesis: false));
 
-        reg.RegisterRule(new("defect_buffer", "阻止下{0}次你受到的生命值损伤。", "Prevent the next {0} time(s) you would lose HP.", BaseValue: 1650, ValuePerStack: 600, ["defect"]));
-        reg.RegisterRule(new("defect_signal_boost", "你的下一张能力牌会额外打出一次。", "The next Power you play is played an additional time.", BaseValue: 1350, AllowedCharacters: ["defect"]));
+        reg.RegisterRule(new("defect_buffer", "阻止下{0}次你受到的生命值损伤。", "Prevent the next {0} time(s) you would lose HP.", BaseValue: 1650, ValuePerStack: 600, ["defect"], MinRandomAmount: 1, MaxRandomAmount: 2));
+        reg.RegisterRule(new("defect_signal_boost", "你的下一张能力牌会额外打出一次。", "The next Power you play is played an additional time.", BaseValue: 1350, AllowedCharacters: ["defect"], MinRandomAmount: 1, MaxRandomAmount: 1));
 
-        reg.RegisterRule(new("necro_calcify", "奥斯提的攻击额外造成{0}点伤害。", "Osty's attacks deal {0} additional damage.", BaseValue: 1100, AllowedCharacters: ["necrobinder"]));
+        reg.RegisterRule(new("necro_calcify", "奥斯提的攻击额外造成{0}点伤害。", "Osty's attacks deal {0} additional damage.", BaseValue: 1100, AllowedCharacters: ["necrobinder"], MinRandomAmount: 3, MaxRandomAmount: 5));
         reg.RegisterRule(new("necro_forbidden_grimoire", "在战斗结束时，你可以从你的牌组中选一张牌移除。", "At the end of combat, you may remove a card from your Deck.", BaseValue: 1850, AllowedCharacters: ["necrobinder"], AllowInSynthesis: false));
 
         reg.RegisterRule(new("regent_sovereign_blade_all", "君王之剑现在会对所有敌人造成伤害。", "King's Sword now deals damage to all enemies.", BaseValue: 1350, AllowedCharacters: ["regent"]));
-        reg.RegisterRule(new("regent_sovereign_blade_block", "君王之剑现在能让你获得{0}点格挡。", "Sovereign Blade now gains {0} Block.", BaseValue: 1150, AllowedCharacters: ["regent"]));
-        reg.RegisterRule(new("regent_sovereign_blade_replay", "君王之剑获得重放{0}。", "Sovereign Blade gains Replay {0}.", BaseValue: 1750, AllowedCharacters: ["regent"]));
+        reg.RegisterRule(new("regent_sovereign_blade_block", "君王之剑现在能让你获得{0}点格挡。", "Sovereign Blade now gains {0} Block.", BaseValue: 1150, AllowedCharacters: ["regent"], MinRandomAmount: 4, MaxRandomAmount: 7));
+        reg.RegisterRule(new("regent_sovereign_blade_replay", "君王之剑获得重放{0}。", "Sovereign Blade gains Replay {0}.", BaseValue: 1750, AllowedCharacters: ["regent"], MinRandomAmount: 1, MaxRandomAmount: 1));
         reg.RegisterRule(new("regent_royalties_gold", "在战斗结束时，获得{0}金币。", "At the end of combat, gain {0} Gold.", BaseValue: 1200, AllowedCharacters: ["regent"], AllowInSynthesis: false));
         reg.RegisterRule(new("regent_void_form", "你可以免费打出每回合的前{0}张牌。", "The first {0} cards you play each turn are free to play.", BaseValue: 2600, AllowedCharacters: ["regent"], AllowInSynthesis: false));
 
