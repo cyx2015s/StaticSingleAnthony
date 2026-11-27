@@ -64,9 +64,13 @@ public static class FoolCatalog
                 new DealDamageOp(tgt, C(13), C(1, false), DamageProps.Powered),
                 new ModifyPowerOp(Player, "aim", C(6)))),
 
-            ShootAtk("BlossomShot", "绽放射击", "Blossom Shot", 2, CardRarity.Uncommon, tgt => SsaRegion.FromOps(
-                ShootArrowCustomOpHandler.Create(tgt, 11, 1, 1,
-                    SsaRegion.FromOps(VanillaOp("fool_blossom_stretch"))))),
+            ShootAtk("BlossomShot", "绽放射击", "Blossom Shot", 2, CardRarity.Uncommon, tgt =>
+            {
+                var dealt = Val("%dealt", SsaType.Int);
+                return SsaRegion.FromOps(
+                    ShootArrowCustomOpHandler.Create(tgt, 11, 1, 1,
+                        SsaRegion.FromOps(new ModifyPowerOp(Player, "stretch", V(dealt))), dealtResult: dealt));
+            }),
 
             Skl("BlotOutTheSky", "遮天蔽日", "Blot out the Sky", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new SamplePoolOp("current_character_pool", C(1, false), "shoot", bag),
@@ -139,7 +143,10 @@ public static class FoolCatalog
 
             Atk("Coda", "终曲", "Coda", 6, CardRarity.Rare, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(40), C(1, false), DamageProps.Powered),
-                VanillaOp("fool_melody_cost_reduction_2"))),
+                new QueryCounterOp("melodies_played_this_turn", cnt),
+                new RatioScaleOp(cnt, 2, 1, scaled, UpgradableMultiplier: false, UpgradableDivisor: false),
+                new SubIntOp(C(0, false), V(scaled), sum),
+                new ModifyCardOp(SelfCard, CardModKind.CostDelta, V(sum), CardModLifetime.ThisTurn))),
 
             Skl("DeepStretch", "深度拉伸", "Deep Stretch", 1, CardRarity.Common, TargetMode.Other, _ => SsaRegion.FromOps(
                 new ModifyPowerOp(Player, "stretch", C(7)),
@@ -188,7 +195,8 @@ public static class FoolCatalog
 
             Skl("Growth", "生长", "Growth", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(8), DamageProps.Powered),
-                VanillaOp("fool_transform_sadness_to_self"))),
+                new SampleZoneOp(ZoneId.Hand, C(1, false), "sadness", bag),
+                new TransformCardsOp(bag, "", TargetCardOrBag: SelfCard))),
 
             Skl("HarmonicShield", "和声之盾", "Harmonic Shield", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new QueryCounterOp("melodies_played_this_turn", cnt),
@@ -230,10 +238,20 @@ public static class FoolCatalog
                 new ModifyPowerOp(Player, "energy_next_turn", C(4)),
                 new QueryStatOp(Player, "has_wah_or_cho", cnt),
                 new CompareIntOp(V(cnt), CompareOp.GreaterThan, C(0, false), cond),
-                new IfOp(cond, SsaRegion.FromOps(VanillaOp("retain_hand_this_turn")))), customKw: ["ki"]),
+                new IfOp(cond, SsaRegion.FromOps(new ApplyRuleOp("retain_hand_this_turn")))), customKw: ["ki"]),
 
             Skl("KiVerse", "叽 诗句", "Ki Verse", 1, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
-                VanillaOp("fool_replay_wah_cho", 1)), customKw: ["ki"]),
+                GuardCardEvent("card_played", EventLifetime.ThisTurn, "wah_or_cho",
+                [
+                    new ReadStateOp("uses_left", cnt),
+                    new CompareIntOp(V(cnt), CompareOp.GreaterThan, C(0, false), cond),
+                    new IfOp(cond, SsaRegion.FromOps(
+                        new AddIntOp(V(cnt), C(-1, false), sum),
+                        new WriteStateOp("uses_left", V(sum)),
+                        new ReplayCardOp(evCard, C(1, false))))
+                ],
+                algebra: PowerAlgebraKind.AdditiveGroup,
+                stateSlots: [new PowerStateSlot("uses_left", SsaType.Int, C(1, false), ExposedAsAmount: true)])), customKw: ["ki"]),
 
             Atk("KiWhip", "叽 长鞭", "Ki Whip", 1, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(5), C(1, false), DamageProps.Powered),
@@ -249,7 +267,8 @@ public static class FoolCatalog
                     new AutoPlayOp(bag)), Algebra: PowerAlgebraKind.InstancedStateful))),
 
             Pwr("Lullaby", "摇篮曲", "Lullaby", 1, CardRarity.Rare, () => SsaRegion.FromOps(
-                VanillaOp("fool_all_melodies_block", 12))),
+                new OnEventOp("all_melodies_collected", EventLifetime.Combat, SsaRegion.FromOps(
+                    new GainBlockOp(Player, C(12), DamageProps.Unpowered)), Algebra: PowerAlgebraKind.AdditiveGroup))),
 
             ShootAtk("MelodicShot", "旋律射击", "Melodic Shot", 1, CardRarity.Rare, tgt => SsaRegion.FromOps(
                 new QueryCounterOp("melodies_played_this_turn", cnt),
@@ -262,7 +281,8 @@ public static class FoolCatalog
 
             Atk("MourningBlow", "悲痛一击", "Mourning Blow", 0, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(10), C(1, false), DamageProps.Powered),
-                VanillaOp("fool_self_to_sadness_hand"))),
+                new TransformCardsOp(SelfCard, "sadness", TransformedResult: toks),
+                new MoveCardsOp(toks, ZoneId.Hand, ZoneId.Play))),
 
             Pwr("MythicForm", "神话形态", "Mythic Form", 3, CardRarity.Rare, () => SsaRegion.FromOps(
                 new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
@@ -300,8 +320,14 @@ public static class FoolCatalog
             Pwr("Quiver", "箭袋", "Quiver", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
                 new GainResourceOp("arrow_slot", C(1, false)))),
 
-            ShootAtk("RainShot", "散雨射击", "Rain Shot", 1, CardRarity.Common, tgt => SsaRegion.FromOps(
-                VanillaOp("fool_rain_shot_aoe", 12, target: tgt, isDamage: true))),
+            ShootAtk("RainShot", "散雨射击", "Rain Shot", 1, CardRarity.Common, tgt =>
+            {
+                var dealt = Val("%dealt", SsaType.Int);
+                return SsaRegion.FromOps(
+                    ShootArrowCustomOpHandler.Create(tgt, 12,
+                        followUp: SsaRegion.FromOps(new DealDamageOp(new TargetExpr.AllOtherEnemies(((TargetExpr.SelectedEnemy)tgt).EnemyVar), V(dealt), C(1, false), DamageProps.Unpowered)),
+                        dealtResult: dealt));
+            }),
 
             Skl("Recall", "召回", "Recall", 0, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new QueryPowerOp(tgt, "impaled", imp),

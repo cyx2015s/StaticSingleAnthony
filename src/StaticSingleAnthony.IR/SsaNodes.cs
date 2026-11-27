@@ -51,6 +51,8 @@ public sealed record SsaRegion(
 [JsonDerivedType(typeof(BoolCombineOp), "bool_combine")]
 [JsonDerivedType(typeof(YieldOp), "yield")]
 [JsonDerivedType(typeof(ChannelOrbOp), "channel_orb")]
+[JsonDerivedType(typeof(EvokeOrbOp), "evoke_orb")]
+[JsonDerivedType(typeof(TriggerOrbPassiveOp), "trigger_orb_passive")]
 [JsonDerivedType(typeof(AutoPlayOp), "auto_play")]
 [JsonDerivedType(typeof(ApplyRuleOp), "apply_rule")]
 [JsonDerivedType(typeof(ModifyCardCostRuleOp), "modify_card_cost_rule")]
@@ -84,12 +86,13 @@ public abstract record SsaOp
         if (expr is IntExpr.Var v) yield return v.Value;
     }
 
-    protected static IEnumerable<SsaValue> Ref(TargetExpr target)
+    protected static IEnumerable<SsaValue> Ref(TargetExpr? target)
     {
         switch (target)
         {
             case TargetExpr.SelectedEnemy se: yield return se.EnemyVar; break;
             case TargetExpr.AllEnemies ae: yield return ae.GroupVar; break;
+            case TargetExpr.AllOtherEnemies aoe: yield return aoe.ExcludedEnemyVar; break;
             case TargetExpr.BoundActor ba: yield return ba.ActorVar; break;
             case TargetExpr.BoundCard bc: yield return bc.CardVar; break;
         }
@@ -411,9 +414,27 @@ public sealed record ChannelOrbOp(string OrbId, IntExpr Count) : SsaOp
     public override IEnumerable<SsaValue> ReferencedValues() => Ref(Count);
 }
 
-public sealed record AutoPlayOp(SsaValue CardOrBag) : SsaOp
+public sealed record EvokeOrbOp(string ScopeId, IntExpr Times) : SsaOp
 {
-    public override IEnumerable<SsaValue> ReferencedValues() { yield return CardOrBag; }
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Times);
+}
+
+public sealed record TriggerOrbPassiveOp(string ScopeId, IntExpr Times, TargetExpr? Target = null) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues()
+    {
+        foreach (var v in Ref(Times)) yield return v;
+        foreach (var v in Ref(Target)) yield return v;
+    }
+}
+
+public sealed record AutoPlayOp(SsaValue CardOrBag, TargetExpr? Target = null) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues()
+    {
+        yield return CardOrBag;
+        foreach (var v in Ref(Target)) yield return v;
+    }
 }
 
 public sealed record ApplyRuleOp(string RuleId, IntExpr? Amount = null) : SsaOp
@@ -504,10 +525,18 @@ public sealed record DrawUntilOp(
     public override SsaValue? Output => DrawnResult;
 }
 
-public sealed record TransformCardsOp(SsaValue Cards, string TokenId, SsaValue? TransformedResult = null) : SsaOp
+public sealed record TransformCardsOp(
+    SsaValue Cards,
+    string TokenId,
+    SsaValue? TransformedResult = null,
+    SsaValue? TargetCardOrBag = null) : SsaOp
 {
     public override SsaValue? Output => TransformedResult;
-    public override IEnumerable<SsaValue> ReferencedValues() { yield return Cards; }
+    public override IEnumerable<SsaValue> ReferencedValues()
+    {
+        yield return Cards;
+        if (TargetCardOrBag is not null) yield return TargetCardOrBag;
+    }
 }
 
 /// <summary>

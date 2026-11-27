@@ -1268,14 +1268,23 @@ public sealed class SsaSynthesizer(
                 ops.Add(new PeekZoneOp(ZoneId.Draw, ZoneEdge.Top, new IntExpr.Const(1, Upgradable: false), top));
                 ops.Add(new AutoPlayOp(top));
             }
-            else if (variant == 6 && (!isVanilla || characterId is "silent" or "necrobinder") && _rng.Next(2) == 0)
+            else if (variant == 6 && (!isVanilla || characterId is "silent" or "necrobinder" or "colorless" or "fool") && _rng.Next(2) == 0)
             {
-                var kwSel = new SsaValue(Fresh("kwsel"), SsaType.CardBag);
-                var kind = string.Equals(characterId, "silent", StringComparison.OrdinalIgnoreCase) || (!isVanilla && _rng.Next(2) == 0)
-                    ? CardModKind.AddSly
-                    : CardModKind.AddRetain;
-                ops.Add(new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, new IntExpr.Const(1, Upgradable: false), kind == CardModKind.AddSly ? "skill" : "any", kwSel));
-                ops.Add(new ModifyCardOp(kwSel, kind, new IntExpr.Const(1, Upgradable: false), CardModLifetime.ThisTurn));
+                if ((!isVanilla || characterId is "necrobinder" or "colorless") && _rng.Next(2) == 0)
+                {
+                    var rpSel = new SsaValue(Fresh("rpsel"), SsaType.CardBag);
+                    ops.Add(new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, new IntExpr.Const(1, Upgradable: false), "any", rpSel));
+                    ops.Add(new ModifyCardOp(rpSel, CardModKind.AddReplay, new IntExpr.Const(1), CardModLifetime.Combat));
+                }
+                else
+                {
+                    var kwSel = new SsaValue(Fresh("kwsel"), SsaType.CardBag);
+                    var kind = string.Equals(characterId, "silent", StringComparison.OrdinalIgnoreCase) || (!isVanilla && _rng.Next(2) == 0)
+                        ? CardModKind.AddSly
+                        : CardModKind.AddRetain;
+                    ops.Add(new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, new IntExpr.Const(1, Upgradable: false), kind == CardModKind.AddSly ? "skill" : "any", kwSel));
+                    ops.Add(new ModifyCardOp(kwSel, kind, new IntExpr.Const(1, Upgradable: false), CardModLifetime.ThisTurn));
+                }
             }
             else if (VanillaExtensionDefinitions.GetSynthesizableAtomicIds(characterId, tracker.FreedomMode, CardType.Skill, rarity) is { Count: > 0 } sklVanillaOps)
             {
@@ -1503,7 +1512,7 @@ public sealed class SsaSynthesizer(
     private string PickPredicateId(bool allowAny, SsaFrequencyTracker tracker)
     {
         var preds = registry.GetAllowedPredicates(characterId)
-            .Where(p => (allowAny || p.Id is not ("any" or "non_attack" or "status")) && tracker.PredicateSlotWeight(p) > 0.0)
+            .Where(p => (allowAny || p.Id is not ("any" or "non_attack" or "status" or "no_replay")) && tracker.PredicateSlotWeight(p) > 0.0)
             .ToArray();
         return preds.Length > 0 ? PickWeighted(preds, p => tracker.PredicateSlotWeight(p)).Id : "attack";
     }
@@ -1592,7 +1601,10 @@ public sealed class SsaSynthesizer(
                     var tgt = forceDamage && enemyTarget is TargetExpr.SelectedEnemy
                         ? enemyTarget
                         : (_rng.Next(6) == 0 ? new TargetExpr.LowestHpEnemy() : (_rng.Next(2) == 0 ? enemyTarget : allEnemies));
-                    ops.Add(new DealDamageOp(tgt, new IntExpr.Const(_rng.Next(5, 11)), new IntExpr.Const(1), DamageProps.Powered));
+                    var dmgProps = (isFreeChaos || string.Equals(characterId, "necrobinder", StringComparison.OrdinalIgnoreCase)) && _rng.Next(7) == 0
+                        ? DamageProps.Unblockable
+                        : DamageProps.Powered;
+                    ops.Add(new DealDamageOp(tgt, new IntExpr.Const(_rng.Next(5, 11)), new IntExpr.Const(1), dmgProps));
                     break;
                 case 1:
                     ops.Add(new GainBlockOp(player, new IntExpr.Const(_rng.Next(4, 10)), DamageProps.Powered));
@@ -1620,6 +1632,11 @@ public sealed class SsaSynthesizer(
                     ops.Add(new ModifyPowerOp(player, bpw.Id, new IntExpr.Const(_rng.Next(1, 3))));
                     break;
                 case 30 when debuffPowers.Length > 0:
+                    if (isFreeChaos && _rng.Next(7) == 0)
+                    {
+                        ops.Add(new ModifyPowerOp(_rng.Next(2) == 0 ? allEnemies : enemyTarget, "strength", new IntExpr.Const(-_rng.Next(1, 3))));
+                        break;
+                    }
                     var pw = PickWeighted(debuffPowers, p => tracker.PowerSlotWeight(p));
                     ops.Add(new ModifyPowerOp(_rng.Next(2) == 0 ? allEnemies : enemyTarget, pw.Id,
                         new IntExpr.Const(pw.Id == "doom" ? _rng.Next(4, 10) : _rng.Next(1, 4))));
@@ -1637,8 +1654,24 @@ public sealed class SsaSynthesizer(
                     ops.Add(new GainResourceOp(rs.Id, new IntExpr.Const(resAmt)));
                     break;
                 case 5 when allowedOrbs.Length > 0:
-                    var orb = PickWeighted(allowedOrbs, o => tracker.OrbSlotWeight(o));
-                    ops.Add(new ChannelOrbOp(orb.Id, new IntExpr.Const(_rng.Next(1, 3))));
+                    var orbRoll = _rng.Next(6);
+                    if (orbRoll == 0 && (isFreeChaos || string.Equals(characterId, "defect", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        ops.Add(new EvokeOrbOp("rightmost", new IntExpr.Const(1)));
+                    }
+                    else if (orbRoll == 1 && (isFreeChaos || string.Equals(characterId, "defect", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        ops.Add(new TriggerOrbPassiveOp("rightmost", new IntExpr.Const(1, Upgradable: false)));
+                    }
+                    else if (orbRoll == 2)
+                    {
+                        ops.Add(new ChannelOrbOp("random", new IntExpr.Const(1)));
+                    }
+                    else
+                    {
+                        var orb = PickWeighted(allowedOrbs, o => tracker.OrbSlotWeight(o));
+                        ops.Add(new ChannelOrbOp(orb.Id, new IntExpr.Const(_rng.Next(1, 3))));
+                    }
                     break;
                 case 6 when statusTokens.Length > 0:
                 {

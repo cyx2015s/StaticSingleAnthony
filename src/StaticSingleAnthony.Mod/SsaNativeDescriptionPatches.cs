@@ -21,7 +21,7 @@ internal static class SsaNativeDescriptionController
         internal readonly Dictionary<string, string> Values = new(StringComparer.Ordinal);
     }
 
-    private readonly record struct TemplateKey(string CardId, bool Upgraded, bool Chinese);
+    private readonly record struct TemplateKey(string CardId, bool Upgraded, bool Preview, bool Chinese);
 
     private static readonly ConditionalWeakTable<LocTable, OriginalEntries> Originals = new();
     private static readonly Dictionary<TemplateKey, string> RenderedCache = new();
@@ -64,8 +64,9 @@ internal static class SsaNativeDescriptionController
         }
 
         var chinese = LocManager.Instance.Language is "zhs" or "zht";
-        var upgraded = IsUpgradePreview || card.IsUpgraded;
-        var cacheKey = new TemplateKey(entry.CardId, upgraded, chinese);
+        var preview = IsUpgradePreview;
+        var upgraded = preview || card.IsUpgraded;
+        var cacheKey = new TemplateKey(entry.CardId, upgraded, preview, chinese);
         string template;
         lock (Sync)
         {
@@ -74,7 +75,11 @@ internal static class SsaNativeDescriptionController
                 try
                 {
                     var ssaCard = upgraded ? GetOrUpgrade(entry.CardId, entry.Card) : entry.Card;
-                    template = SsaRunManager.FormatDescription(ssaCard, chinese);
+                    template = SsaRunManager.FormatDescription(
+                        ssaCard,
+                        chinese,
+                        baseCardForUpgradeDiff: upgraded ? entry.Card : null,
+                        highlightChanges: preview && upgraded);
                     RenderedCache[cacheKey] = template;
                 }
                 catch (Exception ex)
@@ -103,20 +108,21 @@ internal static class SsaNativeDescriptionController
 [HarmonyPatch]
 internal static class SsaNativePrivateDescriptionPatch
 {
+    private const int DescriptionPreviewTypeUpgrade = 1;
+
     private static MethodBase TargetMethod() => AccessTools.GetDeclaredMethods(typeof(CardModel))
         .Single(m => m.Name == "GetDescriptionForPile" && m.IsPrivate && m.GetParameters().Length == 3);
 
-    private static void Prefix(CardModel __instance) => SsaNativeDescriptionController.Prepare(__instance);
-}
-
-[HarmonyPatch(typeof(CardModel), nameof(CardModel.GetDescriptionForUpgradePreview))]
-internal static class SsaNativeUpgradePreviewDescriptionPatch
-{
-    private static void Prefix(CardModel __instance)
+    private static void Prefix(CardModel __instance, object previewType)
     {
-        SsaNativeDescriptionController.EnterUpgradePreview();
+        if (Convert.ToInt32(previewType) == DescriptionPreviewTypeUpgrade)
+            SsaNativeDescriptionController.EnterUpgradePreview();
         SsaNativeDescriptionController.Prepare(__instance);
     }
 
-    private static void Finalizer() => SsaNativeDescriptionController.ExitUpgradePreview();
+    private static void Finalizer(object previewType)
+    {
+        if (Convert.ToInt32(previewType) == DescriptionPreviewTypeUpgrade)
+            SsaNativeDescriptionController.ExitUpgradePreview();
+    }
 }

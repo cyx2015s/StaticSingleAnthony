@@ -308,9 +308,36 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             if (def.Shell.Type == CardType.Skill) state.SkillsPlayedThisTurn++;
             if (def.Shell.Keywords.Contains(CardKeyword.Ethereal)) state.EtherealCardsPlayedCombat++;
         }
-        if (state.PredicateEvaluators["wah"](card)) state.MelodyWahPlayedThisTurn++;
-        if (state.PredicateEvaluators["cho"](card)) state.MelodyChoPlayedThisTurn++;
-        if (state.PredicateEvaluators["ki"](card)) state.MelodyKiPlayedThisTurn++;
+        var playedWah = state.PredicateEvaluators["wah"](card);
+        var playedCho = state.PredicateEvaluators["cho"](card);
+        var playedKi = state.PredicateEvaluators["ki"](card);
+        if (playedWah)
+        {
+            state.MelodyWahPlayedThisTurn++;
+            DispatchEvent(state, "melody_wah_gained", card, null, playId);
+        }
+        if (playedCho)
+        {
+            state.MelodyChoPlayedThisTurn++;
+            DispatchEvent(state, "melody_cho_gained", card, null, playId);
+        }
+        if (playedKi)
+        {
+            state.MelodyKiPlayedThisTurn++;
+            DispatchEvent(state, "melody_ki_gained", card, null, playId);
+        }
+        if (playedWah || playedCho || playedKi)
+        {
+            DispatchEvent(state, "melody_gained", card, null, playId);
+            if (!state.AllMelodiesCollectedThisTurn
+                && state.MelodyWahPlayedThisTurn > 0
+                && state.MelodyChoPlayedThisTurn > 0
+                && state.MelodyKiPlayedThisTurn > 0)
+            {
+                state.AllMelodiesCollectedThisTurn = true;
+                DispatchEvent(state, "all_melodies_collected", card, null, playId);
+            }
+        }
 
         foreach (var hook in state.PostPlayHooks)
             hook.OnAfterCardPlayed(state, card, mode);
@@ -342,6 +369,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 state.RuleAmounts["defect_signal_boost"] = pwrRep - 1;
                 PlayCard(state, card, replayTgt, PlayMode.Replay);
             }
+            for (var rep = 0; rep < card.BaseReplayCount; rep++)
+                PlayCard(state, card, replayTgt, PlayMode.Replay);
         }
 
         return commit;
@@ -408,6 +437,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         state.MelodyWahPlayedThisTurn = 0;
         state.MelodyChoPlayedThisTurn = 0;
         state.MelodyKiPlayedThisTurn = 0;
+        state.AllMelodiesCollectedThisTurn = false;
         state.PlayedCardsThisTurn.Clear();
         state.TurnDrawLimitRemaining = null;
         state.TurnPlayLimitRemaining = null;
@@ -538,6 +568,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                         {
                             "block" => state.Player.Actor.Block,
                             "hand_space" => Math.Max(0, 10 - state.Player.Hand.Count),
+                            "other_cards_in_hand" => Math.Max(0, state.Player.Hand.Count - (state.Player.Hand.Contains(hostCard) ? 1 : 0)),
                             "orb_count" => state.Player.Orbs.Count,
                             "unique_orb_count" => state.Player.Orbs.Distinct(StringComparer.Ordinal).Count(),
                             "all_poison_sum" => state.Enemies.Where(e => e.IsAlive).Sum(e => e.Powers.GetValueOrDefault("poison")),
@@ -829,7 +860,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
 
                 case DealDamageOp d:
                 {
-                    var amt = EvalInt(d.Amount, frame);
+                    var amt = Math.Max(0, EvalInt(d.Amount, frame));
                     var hits = EvalInt(d.Hits, frame);
                     ExecuteDealDamageHits(state, frame, d.Target, amt, hits, d.Props, d.DealtResult, d.FatalCountResult);
                     break;
@@ -939,17 +970,33 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 case TransformCardsOp tc:
                 {
                     var cards = AsCardList(frame.Values[tc.Cards.Name]);
-                    var td = registry.Tokens.GetValueOrDefault(tc.TokenId);
+                    var td = string.IsNullOrEmpty(tc.TokenId) ? null : registry.Tokens.GetValueOrDefault(tc.TokenId);
+                    var targetRefs = tc.TargetCardOrBag is null
+                        ? null
+                        : (tc.TargetCardOrBag.Name == "%self"
+                            ? [hostCard]
+                            : AsCardList(frame.Values.GetValueOrDefault(tc.TargetCardOrBag.Name)));
                     var resultCards = new List<MockCardInstance>(cards.Count);
-                    foreach (var c in cards)
+                    for (var ci = 0; ci < cards.Count; ci++)
                     {
-                        var tokDef = new SsaCard(
-                            new CardShell($"tok_{tc.TokenId}", td?.ChineseName ?? tc.TokenId, td?.EnglishSingular ?? tc.TokenId, 0,
-                                td?.IsAttack == true ? CardType.Attack : CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
-                            SsaCard.DefaultEnvironment(TargetMode.Other),
-                            SsaRegion.FromOps());
-                        c.Definition = tokDef;
-                        c.TurnOverrideDefinition = null;
+                        var c = cards[ci];
+                        if (targetRefs is { Count: > 0 })
+                        {
+                            var tmpl = targetRefs[ci % targetRefs.Count];
+                            c.Definition = tmpl.Definition;
+                            c.Upgraded = tmpl.Upgraded;
+                            c.TurnOverrideDefinition = null;
+                        }
+                        else
+                        {
+                            var tokDef = new SsaCard(
+                                new CardShell($"tok_{tc.TokenId}", td?.ChineseName ?? tc.TokenId, td?.EnglishSingular ?? tc.TokenId, 0,
+                                    td?.IsAttack == true ? CardType.Attack : CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+                                SsaCard.DefaultEnvironment(TargetMode.Other),
+                                SsaRegion.FromOps());
+                            c.Definition = tokDef;
+                            c.TurnOverrideDefinition = null;
+                        }
                         resultCards.Add(c);
                     }
                     if (tc.TransformedResult is not null)
@@ -1085,9 +1132,80 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 case ChannelOrbOp ch:
                 {
                     var cnt = EvalInt(ch.Count, frame);
-                    for (var k = 0; k < cnt; k++) state.Player.Orbs.Add(ch.OrbId);
-                    if (ch.OrbId == "lightning" && cnt > 0)
-                        state.LightningChanneledCombat += cnt;
+                    for (var k = 0; k < cnt; k++)
+                    {
+                        var orbId = ch.OrbId == "random"
+                            ? s_randomOrbIds[state.CombatRng.Next(s_randomOrbIds.Length)]
+                            : ch.OrbId;
+                        state.Player.Orbs.Add(orbId);
+                        if (orbId == "lightning")
+                            state.LightningChanneledCombat++;
+                    }
+                    break;
+                }
+
+                case EvokeOrbOp evOrb:
+                {
+                    var times = Math.Max(0, EvalInt(evOrb.Times, frame));
+                    if (evOrb.ScopeId == "all")
+                    {
+                        var snapshot = state.Player.Orbs.ToList();
+                        state.Player.Orbs.Clear();
+                        foreach (var orb in snapshot)
+                        {
+                            for (var k = 0; k < times; k++)
+                            {
+                                if (orb == "lightning")
+                                    DispatchEvent(state, "lightning_evoked", null, state.Enemies.FirstOrDefault(e => e.IsAlive), frame.PlayId);
+                            }
+                        }
+                    }
+                    else if (state.Player.Orbs.Count > 0 && times > 0)
+                    {
+                        var idx = evOrb.ScopeId == "leftmost" ? 0 : state.Player.Orbs.Count - 1;
+                        var orb = state.Player.Orbs[idx];
+                        state.Player.Orbs.RemoveAt(idx);
+                        for (var k = 0; k < times; k++)
+                        {
+                            if (orb == "lightning")
+                                DispatchEvent(state, "lightning_evoked", null, state.Enemies.FirstOrDefault(e => e.IsAlive), frame.PlayId);
+                        }
+                    }
+                    break;
+                }
+
+                case TriggerOrbPassiveOp trOrb:
+                {
+                    var times = Math.Max(0, EvalInt(trOrb.Times, frame));
+                    if (times <= 0 || state.Player.Orbs.Count == 0) break;
+                    IEnumerable<string> orbs = trOrb.ScopeId switch
+                    {
+                        "rightmost" => [state.Player.Orbs[^1]],
+                        "all" => state.Player.Orbs,
+                        _ => state.Player.Orbs.Where(o => string.Equals(o, trOrb.ScopeId, StringComparison.Ordinal))
+                    };
+                    var passiveTgt = trOrb.Target is not null
+                        ? ResolveActors(trOrb.Target, state, frame).FirstOrDefault(e => e.IsAlive)
+                        : state.Enemies.FirstOrDefault(e => e.IsAlive);
+                    foreach (var orb in orbs)
+                    {
+                        switch (orb)
+                        {
+                            case "lightning" when passiveTgt is not null:
+                                passiveTgt.Hp = Math.Max(0, passiveTgt.Hp - Math.Max(0, 3 * times - passiveTgt.Block));
+                                break;
+                            case "frost":
+                                state.Player.Actor.Block += 2 * times;
+                                break;
+                            case "plasma":
+                                state.Player.AddResource("energy", times);
+                                break;
+                            case "glass":
+                                foreach (var e in state.Enemies.Where(e => e.IsAlive))
+                                    e.Hp = Math.Max(0, e.Hp - Math.Max(0, 4 * times - e.Block));
+                                break;
+                        }
+                    }
                     break;
                 }
 
@@ -1096,7 +1214,9 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     var cards = AsCardList(frame.Values[au.CardOrBag.Name]);
                     foreach (var c in cards)
                     {
-                        var tgt = state.Enemies.FirstOrDefault(e => e.IsAlive);
+                        var tgt = au.Target is not null
+                            ? ResolveActors(au.Target, state, frame).FirstOrDefault(e => e.IsAlive)
+                            : state.Enemies.FirstOrDefault(e => e.IsAlive);
                         PlayCard(state, c, tgt, PlayMode.AutoPlay);
                     }
                     break;
@@ -1162,7 +1282,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
 
                     var dmg = sa.IntArgs.TryGetValue("damage", out var dExpr) ? EvalInt(dExpr, frame) : 0;
                     var hits = sa.IntArgs.TryGetValue("hits", out var hExpr) ? Math.Max(1, EvalInt(hExpr, frame)) : 1;
-                    ExecuteDealDamageHits(state, frame, tgtExpr, dmg, hits, DamageProps.Powered, null, null);
+                    ExecuteDealDamageHits(state, frame, tgtExpr, dmg, hits, DamageProps.Powered, sa.Result, null);
 
                     if (sa.Regions is not null && sa.Regions.TryGetValue("follow_up", out var fu))
                     {
@@ -1468,6 +1588,9 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     };
                 }
                 break;
+            case CardModKind.AddReplay:
+                card.BaseReplayCount += amount;
+                return;
         }
 
         if (lifetime == CardModLifetime.ThisTurn)
@@ -1496,7 +1619,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             {
                 if (!enemy.IsAlive) continue;
                 var dmg = ComputeDamage(state, state.Player.Actor, enemy, amt, props, sourceCardInst);
-                var blocked = Math.Min(enemy.Block, dmg);
+                var blocked = props == DamageProps.Unblockable ? 0 : Math.Min(enemy.Block, dmg);
                 enemy.Block -= blocked;
                 var hpDmg = dmg - blocked;
                 var actual = Math.Min(enemy.Hp, hpDmg);
@@ -1579,11 +1702,16 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         _ => []
     };
 
+    private static readonly string[] s_randomOrbIds = ["lightning", "frost", "dark", "plasma"];
+
     private static IReadOnlyList<MockActor> ResolveActors(TargetExpr target, MockCombatState state, SsaRuntimeFrame frame) => target switch
     {
         TargetExpr.PlayerSelf => [state.Player.Actor],
         TargetExpr.SelectedEnemy se => frame.Values[se.EnemyVar.Name] is MockActor a ? [a] : [],
         TargetExpr.AllEnemies => state.Enemies.Where(e => e.IsAlive).ToList(),
+        TargetExpr.AllOtherEnemies aoe => state.Enemies
+            .Where(e => e.IsAlive && !ReferenceEquals(e, frame.Values.GetValueOrDefault(aoe.ExcludedEnemyVar.Name) as MockActor))
+            .ToList(),
         TargetExpr.RandomEnemy => state.Enemies.FirstOrDefault(e => e.IsAlive) is { } r ? [r] : [],
         TargetExpr.LowestHpEnemy => state.Enemies.Where(e => e.IsAlive).OrderBy(e => e.Hp).FirstOrDefault() is { } low ? [low] : [],
         TargetExpr.BoundActor ba => frame.Values[ba.ActorVar.Name] is MockActor b ? [b] : [],
@@ -1673,32 +1801,6 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
 
         switch (id)
         {
-            case "target_lose_strength":
-                if (tgt is not null && amt != 0)
-                    tgt.Powers["strength"] = tgt.Powers.GetValueOrDefault("strength") - Math.Abs(amt);
-                break;
-            case "enemies_lose_strength":
-                foreach (var e in aliveEnemies)
-                    e.Powers["strength"] = e.Powers.GetValueOrDefault("strength") - Math.Abs(amt);
-                break;
-            case "target_lose_hp":
-                if (tgt is not null && amt > 0)
-                {
-                    tgt.Hp = Math.Max(0, tgt.Hp - amt);
-                    if (!tgt.IsAlive) DispatchEvent(state, "creature_dies", null, tgt, frame.PlayId);
-                }
-                break;
-            case "random_enemy_lose_hp":
-                if (aliveEnemies.Count > 0 && amt > 0)
-                {
-                    var picked = aliveEnemies[0];
-                    picked.Hp = Math.Max(0, picked.Hp - amt);
-                    if (!picked.IsAlive) DispatchEvent(state, "creature_dies", null, picked, frame.PlayId);
-                }
-                break;
-            case "retain_cards_this_turn":
-                _ = DrawCardsInternal(state, Math.Max(0, amt), frame.PlayId);
-                break;
             case "remove_block_and_artifact":
                 if (tgt is not null)
                 {
@@ -1712,37 +1814,6 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     var p = e.Powers.GetValueOrDefault("poison");
                     if (p > 0) e.Hp = Math.Max(0, e.Hp - p);
                 }
-                break;
-            case "channel_random_orb":
-                for (var i = 0; i < Math.Max(1, amt); i++)
-                    state.Player.Orbs.Add("lightning");
-                state.LightningChanneledCombat += Math.Max(1, amt);
-                break;
-            case "evoke_rightmost_orb":
-                for (var i = 0; i < Math.Max(1, amt) && state.Player.Orbs.Count > 0; i++)
-                {
-                    var orb = state.Player.Orbs[^1];
-                    state.Player.Orbs.RemoveAt(state.Player.Orbs.Count - 1);
-                    if (orb == "lightning") DispatchEvent(state, "lightning_evoked", null, aliveEnemies.FirstOrDefault(), frame.PlayId);
-                }
-                break;
-            case "evoke_leftmost_orb":
-                if (state.Player.Orbs.Count > 0)
-                {
-                    var orb = state.Player.Orbs[0];
-                    state.Player.Orbs.RemoveAt(0);
-                    if (orb == "lightning") DispatchEvent(state, "lightning_evoked", null, aliveEnemies.FirstOrDefault(), frame.PlayId);
-                }
-                break;
-            case "evoke_all_orbs":
-                foreach (var orb in state.Player.Orbs.ToList())
-                {
-                    if (orb == "lightning") DispatchEvent(state, "lightning_evoked", null, aliveEnemies.FirstOrDefault(), frame.PlayId);
-                }
-                state.Player.Orbs.Clear();
-                break;
-            case "double_energy":
-                state.Player.AddResource("energy", state.Player.GetResource("energy"));
                 break;
             case "increase_same_card_damage":
             {
@@ -1760,15 +1831,13 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 }
                 break;
             case "osty_damage":
-            case "osty_damage_bonus_hp":
-            case "osty_damage_bonus_max_hp":
                 if (state.Player.GetResource("osty_summon") > 0 && tgt is not null)
                 {
                     state.OstyAttacksThisTurn++;
-                    var bonus = id is "osty_damage_bonus_hp" or "osty_damage_bonus_max_hp"
-                        ? state.Player.GetResource("osty_summon") : 0;
-                    var dmg = Math.Max(0, amt + bonus + state.RuleAmounts.GetValueOrDefault("necro_calcify"));
+                    var dmg = Math.Max(0, amt + state.RuleAmounts.GetValueOrDefault("necro_calcify"));
                     tgt.Hp = Math.Max(0, tgt.Hp - Math.Max(0, dmg - tgt.Block));
+                    if (dmg > 0)
+                        DispatchEvent(state, "osty_hits_enemy", hostCard, tgt, frame.PlayId, dmg);
                 }
                 break;
             case "osty_all_damage":
@@ -1777,7 +1846,11 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     state.OstyAttacksThisTurn++;
                     var dmg = Math.Max(0, amt + state.RuleAmounts.GetValueOrDefault("necro_calcify"));
                     foreach (var e in aliveEnemies)
+                    {
                         e.Hp = Math.Max(0, e.Hp - Math.Max(0, dmg - e.Block));
+                        if (dmg > 0)
+                            DispatchEvent(state, "osty_hits_enemy", hostCard, e, frame.PlayId, dmg);
+                    }
                 }
                 break;
             case "double_vuln_weak":
@@ -1794,28 +1867,9 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     DispatchEvent(state, "creature_dies", null, e, frame.PlayId);
                 }
                 break;
-            case "block_triple_osty_max_hp":
-                state.Player.Actor.Block += state.Player.GetResource("osty_summon") * Math.Max(1, amt);
-                break;
-            case "doom_scaled_damage":
-                if (tgt is not null)
-                {
-                    var d = tgt.Powers.GetValueOrDefault("doom");
-                    frame.Values["%__doom_t"] = tgt;
-                    ExecuteDealDamageHits(state, frame, new TargetExpr.BoundActor(new SsaValue("%__doom_t", SsaType.Actor)), d, 1, DamageProps.Powered, null, null);
-                }
-                break;
             case "shuffle_unexhausted_into_draw":
                 foreach (var dc in state.Player.Discard.ToArray()) state.MoveCard(dc, ZoneId.Draw);
                 DispatchEvent(state, "draw_pile_shuffled", null, null, frame.PlayId);
-                break;
-            case "play_top_draw_card":
-                if (state.Player.Draw.Count > 0)
-                {
-                    var topDraw = state.Player.Draw[0];
-                    MoveOutForPlay(state, topDraw);
-                    PlayCard(state, topDraw, aliveEnemies.FirstOrDefault(), PlayMode.AutoPlay);
-                }
                 break;
             case "oblivion_doom_per_play":
                 if (tgt is not null && amt > 0)

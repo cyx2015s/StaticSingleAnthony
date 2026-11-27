@@ -530,7 +530,8 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 var amt = EvalInt(d.Amount, env);
                 var hits = EvalInt(d.Hits, env);
                 var targetMult = d.Target is TargetExpr.AllEnemies ? 1.55 : 1.0;
-                var val = amt * hits * 100.0 * targetMult;
+                var unitDmg = d.Props == DamageProps.Unblockable ? 115.0 : 100.0;
+                var val = amt * hits * unitDmg * targetMult;
                 if (d.DealtResult is not null) env.IntExpectation[d.DealtResult.Name] = amt * hits;
                 if (d.FatalCountResult is not null)
                 {
@@ -610,7 +611,9 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             {
                 var cnt = BagCount(tc.Cards, env);
                 var srcVal = env.CardUnitValue.GetValueOrDefault(tc.Cards.Name, 500.0);
-                var dstVal = registry.Tokens.TryGetValue(tc.TokenId, out var tDesc) ? tDesc.BaseValue : 650.0;
+                var dstVal = tc.TargetCardOrBag is { } targetRef
+                    ? (targetRef.Name == "%self" ? 700.0 : env.CardUnitValue.GetValueOrDefault(targetRef.Name, 650.0))
+                    : (registry.Tokens.TryGetValue(tc.TokenId, out var tDesc) ? tDesc.BaseValue : 650.0);
                 if (tc.TransformedResult is not null)
                 {
                     env.BagCardinality[tc.TransformedResult.Name] = cnt;
@@ -632,6 +635,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     CardModKind.AddEthereal => -cnt * 120.0,
                     CardModKind.AddRetain => cnt * 240.0 * (mc.Lifetime == CardModLifetime.Combat ? 1.25 : 0.9),
                     CardModKind.AddSly => cnt * 280.0 * (mc.Lifetime == CardModLifetime.Combat ? 1.35 : 1.0),
+                    CardModKind.AddReplay => cnt * amt * 650.0 * (mc.Lifetime == CardModLifetime.Combat ? 1.35 : 1.0),
                     _ => 0.0
                 };
             }
@@ -706,8 +710,30 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             case ChannelOrbOp ch:
             {
                 var count = EvalInt(ch.Count, env);
-                var unit = registry.Orbs.TryGetValue(ch.OrbId, out var od) ? od.ChannelValue : 500;
+                var unit = ch.OrbId == "random"
+                    ? 540
+                    : (registry.Orbs.TryGetValue(ch.OrbId, out var od) ? od.ChannelValue : 500);
                 return count * unit;
+            }
+
+            case EvokeOrbOp evOrb:
+            {
+                var times = EvalInt(evOrb.Times, env);
+                var scopeMult = evOrb.ScopeId == "all" ? 2.0 : 1.0;
+                return times * scopeMult * 580.0;
+            }
+
+            case TriggerOrbPassiveOp trOrb:
+            {
+                var times = EvalInt(trOrb.Times, env);
+                var baseVal = trOrb.ScopeId switch
+                {
+                    "dark" => 780.0,
+                    "lightning" => 820.0,
+                    "all" => 950.0,
+                    _ => 580.0
+                };
+                return times * baseVal;
             }
 
             case AutoPlayOp au:
@@ -863,6 +889,12 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     : 400.0;
 
             case CustomOp cu:
+                if (cu.Result is { } cuRes && cu.Namespace == "sts2" && cu.Opcode == "shoot_arrow")
+                {
+                    var sd = cu.IntArgs.TryGetValue("damage", out var sdExpr) ? EvalInt(sdExpr, env) : 0.0;
+                    var sh = cu.IntArgs.TryGetValue("hits", out var shExpr) ? Math.Max(1.0, EvalInt(shExpr, env)) : 1.0;
+                    env.IntExpectation[cuRes.Name] = sd * sh;
+                }
                 return registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var handler)
                     ? handler.EvaluateCost(cu, r => EvaluateRegion(r, env), e => EvalInt(e, env))
                     : 400.0;

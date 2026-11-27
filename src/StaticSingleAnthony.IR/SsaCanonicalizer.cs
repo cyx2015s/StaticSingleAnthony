@@ -83,6 +83,7 @@ public static class SsaCanonicalizer
             TargetExpr.RandomEnemy => "random_enemy",
             TargetExpr.LowestHpEnemy => "lowest_hp_enemy",
             TargetExpr.AllEnemies ae => Val(ae.GroupVar),
+            TargetExpr.AllOtherEnemies aoe => $"other({Val(aoe.ExcludedEnemyVar)})",
             TargetExpr.BoundActor ba => Val(ba.ActorVar),
             TargetExpr.BoundCard bc => Val(bc.CardVar),
             _ => "?"
@@ -128,7 +129,9 @@ public static class SsaCanonicalizer
             case ExhaustCardsOp ex: sb.Append(Val(ex.Cards)); break;
             case MoveCardsOp mv: sb.Append(Val(mv.Cards)).Append("->").Append(mv.Destination); if (mv.DestinationPosition is { } pos) sb.Append('@').Append(pos); break;
             case UpgradeCardsOp up: sb.Append(Val(up.Cards)); break;
-            case TransformCardsOp tc: sb.Append(Val(tc.Cards)).Append("->").Append(tc.TokenId); break;
+            case TransformCardsOp tc:
+                sb.Append(Val(tc.Cards)).Append("->").Append(tc.TargetCardOrBag is null ? tc.TokenId : Val(tc.TargetCardOrBag));
+                break;
             case ModifyCardOp mc: sb.Append(Val(mc.CardOrBag)).Append(',').Append(mc.Kind).Append(',').Append(Int(mc.Amount)).Append(',').Append(mc.Lifetime); break;
             case ModifyPowerOp pw: sb.Append(Tgt(pw.Target)).Append(',').Append(pw.PowerId).Append(',').Append(Int(pw.Amount)); break;
             case GainResourceOp gr: sb.Append(gr.ResourceId).Append(',').Append(Int(gr.Amount)); break;
@@ -139,7 +142,15 @@ public static class SsaCanonicalizer
             case BoolCombineOp bco: sb.Append(bco.Kind).Append(',').Append(Val(bco.Left)).Append(',').Append(bco.Right is null ? "-" : Val(bco.Right)); break;
             case YieldOp yo: sb.Append(Val(yo.Value)); break;
             case ChannelOrbOp ch: sb.Append(ch.OrbId).Append(',').Append(Int(ch.Count)); break;
-            case AutoPlayOp au: sb.Append(Val(au.CardOrBag)); break;
+            case EvokeOrbOp evOrb: sb.Append(evOrb.ScopeId).Append(',').Append(Int(evOrb.Times)); break;
+            case TriggerOrbPassiveOp trOrb:
+                sb.Append(trOrb.ScopeId).Append(',').Append(Int(trOrb.Times));
+                if (trOrb.Target is not null) sb.Append(',').Append(Tgt(trOrb.Target));
+                break;
+            case AutoPlayOp au:
+                sb.Append(Val(au.CardOrBag));
+                if (au.Target is not null) sb.Append("->").Append(Tgt(au.Target));
+                break;
             case ReplayCardOp rc: sb.Append(Val(rc.CardOrBag)).Append(',').Append(Int(rc.ExtraTimes)); break;
             case ApplyRuleOp ar: sb.Append(ar.RuleId).Append(',').Append(ar.Amount is null ? "-" : Int(ar.Amount)); break;
             case ModifyCardCostRuleOp mcRule:

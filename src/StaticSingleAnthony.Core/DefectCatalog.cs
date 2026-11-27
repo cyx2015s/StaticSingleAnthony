@@ -91,7 +91,7 @@ public static class DefectCatalog
                 new GainResourceOp("orb_slot", C(2)))),
 
             Skl("Chaos", "混沌", "Chaos", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
-                VanillaOp("channel_random_orb", 1))),
+                new ChannelOrbOp("random", C(1)))),
 
             Skl("ChargeBattery", "充电", "Charge Battery", 1, CardRarity.Common, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(7), DamageProps.Powered),
@@ -122,7 +122,7 @@ public static class DefectCatalog
             Pwr("ConsumingShadow", "吞噬暗影", "Consuming Shadow", 2, CardRarity.Rare, () => SsaRegion.FromOps(
                 new ChannelOrbOp("dark", C(2)),
                 new OnEventOp("turn_end", EventLifetime.Combat, SsaRegion.FromOps(
-                    VanillaOp("evoke_leftmost_orb")), Algebra: PowerAlgebraKind.AdditiveGroup))),
+                    new EvokeOrbOp("leftmost", C(1, false))), Algebra: PowerAlgebraKind.AdditiveGroup))),
 
             Pwr("Coolant", "冷却剂", "Coolant", 1, CardRarity.Rare, () => SsaRegion.FromOps(
                 new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
@@ -141,7 +141,7 @@ public static class DefectCatalog
 
             Skl("Darkness", "漆黑", "Darkness", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new ChannelOrbOp("dark", C(1)),
-                VanillaOp("trigger_dark_passives"))),
+                new TriggerOrbPassiveOp("dark", C(1, false)))),
 
             Skl("DefendDefect", "防御", "Defend", 1, CardRarity.Basic, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(5), DamageProps.Powered))),
@@ -150,10 +150,11 @@ public static class DefectCatalog
                 new ModifyPowerOp(Player, "focus", C(1)))),
 
             Skl("DoubleEnergy", "双倍能量", "Double Energy", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
-                VanillaOp("double_energy")), [CardKeyword.Exhaust]),
+                new QueryResourceOp(Player, "energy", cnt),
+                new GainResourceOp("energy", V(cnt))), [CardKeyword.Exhaust]),
 
             Skl("Dualcast", "双重释放", "Dualcast", 1, CardRarity.Basic, TargetMode.Other, _ => SsaRegion.FromOps(
-                VanillaOp("evoke_rightmost_orb", 2))),
+                new EvokeOrbOp("rightmost", C(2, false)))),
 
             Pwr("EchoForm", "回响形态", "Echo Form", 3, CardRarity.Rare, () => SsaRegion.FromOps(
                 new OnEventOp("card_played", EventLifetime.Combat, SsaRegion.WithParams([evCard],
@@ -268,7 +269,7 @@ public static class DefectCatalog
 
             Pwr("Loop", "循环", "Loop", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
                 new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
-                    VanillaOp("trigger_rightmost_orb_passive", 1)), Algebra: PowerAlgebraKind.AdditiveGroup))),
+                    new TriggerOrbPassiveOp("rightmost", C(1, false))), Algebra: PowerAlgebraKind.AdditiveGroup))),
 
             Pwr("MachineLearning", "机器学习", "Machine Learning", 1, CardRarity.Rare, () => SsaRegion.FromOps(
                 new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
@@ -288,7 +289,7 @@ public static class DefectCatalog
                 new ModifyCardOp(SelfCard, CardModKind.SetCost, C(0, false), CardModLifetime.Combat))),
 
             Skl("MultiCast", "多重释放", "Multi-Cast", 0, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
-                VanillaOp("evoke_rightmost_orb_x")), hasCostX: true),
+                new EvokeOrbOp("rightmost", new IntExpr.XParam("energy"))), hasCostX: true),
 
             Atk("Null", "空值", "Null", 2, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(10), C(1, false), DamageProps.Powered),
@@ -301,7 +302,7 @@ public static class DefectCatalog
                 new MoveCardsOp(toks, ZoneId.Discard))),
 
             Skl("Quadcast", "四重释放", "Quadcast", 1, CardRarity.Ancient, TargetMode.Other, _ => SsaRegion.FromOps(
-                VanillaOp("evoke_rightmost_orb", 4))),
+                new EvokeOrbOp("rightmost", C(4)))),
 
             Skl("Rainbow", "彩虹", "Rainbow", 2, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
                 new ChannelOrbOp("lightning", C(1)),
@@ -341,7 +342,7 @@ public static class DefectCatalog
 
             Atk("Shatter", "打碎", "Shatter", 1, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
                 new DealDamageOp(AllEnemies, C(7), C(1, false), DamageProps.Powered),
-                VanillaOp("evoke_all_orbs", 2)), [CardKeyword.Exhaust]),
+                new EvokeOrbOp("all", C(2))), [CardKeyword.Exhaust]),
 
             Skl("SignalBoost", "信号增强", "Signal Boost", 1, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
                 new ApplyRuleOp("defect_signal_boost")), [CardKeyword.Exhaust]),
@@ -389,11 +390,11 @@ public static class DefectCatalog
                 new ModifyCardCostRuleOp("power", C(0, false), EventLifetime.Combat, C(1, false)))),
 
             Skl("Tempest", "暴风雨", "Tempest", 0, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
-                VanillaOp("channel_lightning_x")), hasCostX: true),
+                new ChannelOrbOp("lightning", new IntExpr.XParam("energy"))), hasCostX: true),
 
             Atk("TeslaCoil", "特斯拉线圈", "Tesla Coil", 0, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(3), C(1, false), DamageProps.Powered),
-                VanillaOp("trigger_lightning_passives_at_target", target: tgt, isDamage: true))),
+                new TriggerOrbPassiveOp("lightning", C(1, false), tgt))),
 
             Pwr("Thunder", "雷霆", "Thunder", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
                 new OnEventOp("lightning_evoked", EventLifetime.Combat, SsaRegion.WithParams([evActor],
@@ -402,7 +403,7 @@ public static class DefectCatalog
 
             Pwr("TrashToTreasure", "化废为宝", "Trash to Treasure", 1, CardRarity.Rare, () => SsaRegion.FromOps(
                 new OnEventOp("status_generated", EventLifetime.Combat, SsaRegion.WithParams([evCard],
-                    VanillaOp("channel_random_orb", 1)), Algebra: PowerAlgebraKind.AdditiveGroup))),
+                    new ChannelOrbOp("random", C(1))), Algebra: PowerAlgebraKind.AdditiveGroup))),
 
             Skl("Turbo", "内核加速", "TURBO", 0, CardRarity.Common, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainResourceOp("energy", C(2)),
@@ -419,7 +420,9 @@ public static class DefectCatalog
                 new ChannelOrbOp("lightning", V(cnt))), [CardKeyword.Exhaust]),
 
             Skl("WhiteNoise", "白噪声", "White Noise", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
-                VanillaOp("add_random_power_free_this_turn")), [CardKeyword.Exhaust]),
+                new SamplePoolOp("any_power_pool", C(1, false), "power", toks),
+                new ModifyCardOp(toks, CardModKind.SetCost, C(0, false), CardModLifetime.ThisTurn),
+                new MoveCardsOp(toks, ZoneId.Hand)), [CardKeyword.Exhaust]),
 
             Skl("Zap", "电击", "Zap", 1, CardRarity.Basic, TargetMode.Other, _ => SsaRegion.FromOps(
                 new ChannelOrbOp("lightning", C(1))))

@@ -18,6 +18,7 @@ public sealed class MockCardInstance
     public SsaCard CurrentCardDefinition => TurnOverrideDefinition ?? Definition;
     public ZoneId CurrentZone { get; set; }
     public bool Upgraded { get; set; }
+    public int BaseReplayCount { get; set; }
 
     public MockCardInstance(SsaCard definition, ZoneId zone = ZoneId.Hand)
     {
@@ -242,6 +243,7 @@ public sealed class MockCombatState
     public int MelodyWahPlayedThisTurn { get; internal set; }
     public int MelodyChoPlayedThisTurn { get; internal set; }
     public int MelodyKiPlayedThisTurn { get; internal set; }
+    public bool AllMelodiesCollectedThisTurn { get; internal set; }
     public int CardsDrawnThisCombat { get; internal set; }
     public int CardsDrawnThisTurn { get; internal set; }
     public int CardsPlayedCombat { get; internal set; }
@@ -334,6 +336,10 @@ public sealed class MockCombatState
         PredicateEvaluators["cho"] = c => HasKeywordTag(c, "cho");
         PredicateEvaluators["ki"] = c => HasKeywordTag(c, "ki");
         PredicateEvaluators["wah_or_ki"] = c => HasKeywordTag(c, "wah") || HasKeywordTag(c, "ki");
+        PredicateEvaluators["wah_or_cho"] = c => HasKeywordTag(c, "wah") || HasKeywordTag(c, "cho");
+        PredicateEvaluators["cho_or_ki"] = c => HasKeywordTag(c, "cho") || HasKeywordTag(c, "ki");
+        PredicateEvaluators["melody"] = c => HasKeywordTag(c, "wah") || HasKeywordTag(c, "cho") || HasKeywordTag(c, "ki");
+        PredicateEvaluators["no_replay"] = c => c.BaseReplayCount == 0;
         PredicateEvaluators["sadness"] = c => string.Equals(c.CurrentCardDefinition.Shell.Id, "tok_sadness", StringComparison.Ordinal);
         PredicateEvaluators["shoot"] = c => HasKeywordTag(c, "shoot") || string.Equals(c.CurrentCardDefinition.Shell.Id, "tok_the_shot", StringComparison.Ordinal);
         PredicateEvaluators["status"] = c =>

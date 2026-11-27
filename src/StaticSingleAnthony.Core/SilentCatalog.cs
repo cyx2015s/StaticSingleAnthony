@@ -162,7 +162,7 @@ public static class SilentCatalog
                     new IfOp(chk, SsaRegion.FromOps(new GainBlockOp(Player, C(3), DamageProps.Powered))))))),
 
             Skl("Expertise", "独门技术", "Expertise", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
-                VanillaOp("retain_cards_this_turn", 2))),
+                new ApplyRuleOp("retain_hand_this_turn"))),
 
             Skl("Expose", "暴露", "Expose", 0, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 VanillaOp("remove_block_and_artifact", target: tgt),
@@ -221,7 +221,8 @@ public static class SilentCatalog
                     new MoveCardsOp(toks, ZoneId.Hand)), Algebra: PowerAlgebraKind.AdditiveGroup))),
 
             Skl("KnifeTrap", "刀刃陷阱", "Knife Trap", 2, CardRarity.Rare, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
-                VanillaOp("play_exhausted_shivs_at_target", target: tgt, isDamage: true))),
+                new FilterZoneOp(ZoneId.Exhaust, "shiv", bag),
+                new AutoPlayOp(bag, tgt))),
 
             Atk("LeadingStrike", "先制打击", "Leading Strike", 1, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(3), C(1, false), DamageProps.Powered),
@@ -233,7 +234,8 @@ public static class SilentCatalog
                 new GainBlockOp(Player, C(11), DamageProps.Powered))),
 
             Skl("Malaise", "萎靡", "Malaise", 0, CardRarity.Rare, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
-                VanillaOp("enemy_lose_strength_x", target: tgt),
+                new SubIntOp(C(0, false), new IntExpr.XParam("energy"), cnt),
+                new ModifyPowerOp(tgt, "strength", V(cnt)),
                 new ModifyPowerOp(tgt, "weak", new IntExpr.XParam("energy"))), [CardKeyword.Exhaust], hasCostX: true),
 
             Pwr("MasterPlanner", "谋划专家", "Master Planner", 2, CardRarity.Rare, () => SsaRegion.FromOps(
@@ -257,7 +259,11 @@ public static class SilentCatalog
                 new ModifyPowerOp(tgt, "weak", C(1)))),
 
             Skl("Nightmare", "夜魇", "Nightmare", 3, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
-                VanillaOp("copy_selected_next_turn", 3)), [CardKeyword.Exhaust]),
+                new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, C(1, false), "any", sel),
+                new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
+                    new CloneCardOp(sel, C(3, false), toks),
+                    new MoveCardsOp(toks, ZoneId.Hand),
+                    new RemoveSelfPowerOp()), Algebra: PowerAlgebraKind.InstancedStateful)), [CardKeyword.Exhaust]),
 
             Pwr("NoxiousFumes", "毒雾", "Noxious Fumes", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
                 new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
@@ -287,8 +293,10 @@ public static class SilentCatalog
                 new ModifyCardCostRuleOp("skill", C(0, false), EventLifetime.Combat, C(1, false)))),
 
             Atk("PreciseCut", "精确切击", "Precise Cut", 0, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
-                new DealDamageOp(tgt, C(13), C(1, false), DamageProps.Powered),
-                VanillaOp("damage_minus_per_other_hand_card", 2))),
+                new QueryStatOp(Player, "other_cards_in_hand", cnt),
+                new RatioScaleOp(cnt, 2, 1, scaled),
+                new SubIntOp(C(13), V(scaled), sum),
+                new DealDamageOp(tgt, V(sum), C(1, false), DamageProps.Powered))),
 
             Atk("Predator", "猎杀者", "Predator", 2, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(15), C(1, false), DamageProps.Powered),
@@ -388,7 +396,7 @@ public static class SilentCatalog
             Pwr("WraithForm", "幽魂形态", "Wraith Form", 3, CardRarity.Ancient, () => SsaRegion.FromOps(
                 new ModifyPowerOp(Player, "intangible", C(2)),
                 new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
-                    VanillaOp("lose_dexterity", 1)), Algebra: PowerAlgebraKind.AdditiveGroup)))
+                    new ModifyPowerOp(Player, "dexterity", C(-1, false))), Algebra: PowerAlgebraKind.AdditiveGroup)))
         ];
     }
 }

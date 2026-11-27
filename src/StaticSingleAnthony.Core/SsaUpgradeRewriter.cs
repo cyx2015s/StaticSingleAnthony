@@ -242,21 +242,45 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
 
                 case ModifyPowerOp pwr when pwr.Amount is IntExpr.Const { Upgradable: true } pa:
                 {
-                    var delta = pa.Value >= 4 ? 2 : 1;
-                    EmitOpRewrite("BoostPower", $"{pwr.PowerId} {pa.Value} -> {pa.Value + delta}",
-                        pwr with { Amount = pa with { Value = pa.Value + delta } });
+                    if (pa.Value < 0)
+                    {
+                        var nextVal = pwr.Target is TargetExpr.PlayerSelf
+                            ? Math.Min(0, pa.Value + 1)
+                            : pa.Value - 1;
+                        if (nextVal != pa.Value)
+                        {
+                            EmitOpRewrite("TunePower", $"{pwr.PowerId} {pa.Value} -> {nextVal}",
+                                pwr with { Amount = pa with { Value = nextVal } });
+                        }
+                    }
+                    else
+                    {
+                        var delta = pa.Value >= 4 ? 2 : 1;
+                        EmitOpRewrite("BoostPower", $"{pwr.PowerId} {pa.Value} -> {pa.Value + delta}",
+                            pwr with { Amount = pa with { Value = pa.Value + delta } });
+                    }
                     break;
                 }
+
+                case EvokeOrbOp eo when eo.Times is IntExpr.Const { Upgradable: true } eoc:
+                    EmitOpRewrite("BoostEvokeOrb", $"Evoke {eo.ScopeId} {eoc.Value} -> {eoc.Value + 1}",
+                        eo with { Times = eoc with { Value = eoc.Value + 1 } });
+                    break;
+
+                case TriggerOrbPassiveOp to when to.Times is IntExpr.Const { Upgradable: true } toc:
+                    EmitOpRewrite("BoostTriggerPassive", $"Trigger {to.ScopeId} {toc.Value} -> {toc.Value + 1}",
+                        to with { Times = toc with { Value = toc.Value + 1 } });
+                    break;
 
                 case GainResourceOp res when res.Amount is IntExpr.Const { Upgradable: true } ra:
                     EmitOpRewrite("BoostResource", $"{res.ResourceId} {ra.Value} -> {ra.Value + 1}",
                         res with { Amount = ra with { Value = ra.Value + 1 } });
                     break;
 
-                case ModifyCardOp mc when mc.Kind is CardModKind.DamageDelta or CardModKind.BlockDelta
+                case ModifyCardOp mc when mc.Kind is CardModKind.DamageDelta or CardModKind.BlockDelta or CardModKind.AddReplay
                     && mc.Amount is IntExpr.Const { Upgradable: true, Value: > 0 } ma:
                 {
-                    var delta = Math.Max(1, (int)Math.Ceiling(ma.Value * 0.4));
+                    var delta = mc.Kind == CardModKind.AddReplay ? 1 : Math.Max(1, (int)Math.Ceiling(ma.Value * 0.4));
                     EmitOpRewrite($"Boost{mc.Kind}", $"{mc.Kind} +{ma.Value} -> +{ma.Value + delta}",
                         mc with { Amount = ma with { Value = ma.Value + delta } });
                     break;
@@ -386,6 +410,14 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                         EmitOpRewrite("BoostAddBase", $"Base {rc.Value} -> {rc.Value + delta}",
                             ai with { Right = rc with { Value = rc.Value + delta } });
                     }
+                    break;
+                }
+
+                case SubIntOp si when si.Left is IntExpr.Const { Upgradable: true, Value: > 0 } slc:
+                {
+                    var delta = Math.Max(2, (int)Math.Ceiling(slc.Value * 0.3));
+                    EmitOpRewrite("BoostSubBase", $"Base {slc.Value} -> {slc.Value + delta}",
+                        si with { Left = slc with { Value = slc.Value + delta } });
                     break;
                 }
 

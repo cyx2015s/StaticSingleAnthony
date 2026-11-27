@@ -100,8 +100,15 @@ public static class SsaValidator
 
             var childDeferred = insideDeferredEvent
                 || (op is OnEventOp ev && ev.Lifetime != EventLifetime.Immediate);
+            var childEnv = env;
+            if (op is CustomOp && op.Output is { } cuOut)
+            {
+                var nextChildEnv = new Dictionary<string, SsaType>(env, StringComparer.Ordinal);
+                nextChildEnv[cuOut.Name] = cuOut.Type;
+                childEnv = nextChildEnv;
+            }
             foreach (var (_, child) in op.ChildRegions())
-                _ = ValidateRegion(child, env, childStates, childDeferred, ref usedImmediateTarget, errors);
+                _ = ValidateRegion(child, childEnv, childStates, childDeferred, ref usedImmediateTarget, errors);
 
             if (op.Output is { } output)
             {
@@ -258,6 +265,14 @@ public static class SsaValidator
                     errors.Add($"TransformCardsOp target must be CardRef or CardBag, got {tc.Cards.Type}.");
                 if (tc.TransformedResult is not null && tc.TransformedResult.Type != SsaType.CardBag)
                     errors.Add($"TransformCardsOp result must be CardBag, got {tc.TransformedResult.Type}.");
+                if (tc.TargetCardOrBag is not null && tc.TargetCardOrBag.Type is not (SsaType.CardRef or SsaType.CardBag))
+                    errors.Add($"TransformCardsOp TargetCardOrBag must be CardRef or CardBag, got {tc.TargetCardOrBag.Type}.");
+                break;
+            case EvokeOrbOp eo when eo.Times is IntExpr.Const { Value: < 0 }:
+                errors.Add("EvokeOrbOp times cannot be negative.");
+                break;
+            case TriggerOrbPassiveOp to when to.Times is IntExpr.Const { Value: < 0 }:
+                errors.Add("TriggerOrbPassiveOp times cannot be negative.");
                 break;
             case ReadStateOp rs:
                 if (!stateSlots.TryGetValue(rs.SlotName, out var rsSlot))

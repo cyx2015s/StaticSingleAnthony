@@ -86,10 +86,10 @@ internal static class SsaSettingsUiState
                 : "Allows broader random portrait selection within semantic groups (next run).",
             ["SSA_RANDOM_PORTRAITS_ON"] = zh ? "已开启随机卡图（下一局生效）。" : "Random Portraits enabled (next run).",
             ["SSA_RANDOM_PORTRAITS_OFF"] = zh ? "已关闭随机卡图（下一局恢复）。" : "Random Portraits disabled (next run).",
-            ["SSA_REWRITE_VANILLA"] = zh ? "按照 SSA 规则重绘原版卡面" : "Rewrite Vanilla Cards via SSA",
+            ["SSA_REWRITE_VANILLA"] = zh ? "按照 SSA 规则重绘原版卡面（分解仅作参考）" : "Rewrite Vanilla Cards via SSA (Reference Only)",
             ["SSA_REWRITE_VANILLA_DESC"] = zh
-                ? "开启后仅在卡面显示层面按 SSA 规则重新描述原版卡牌效果，不影响实际机制（即时生效）。"
-                : "Visual-only toggle rendering vanilla cards via SSA IR phrasing without altering gameplay.",
+                ? "仅作参考：按 SSA 分解规则重绘原版卡面描述，可能存在细微误差，不影响原版卡牌的实际机制（即时生效）。"
+                : "Reference only: renders vanilla cards via SSA phrasing (may have minor discrepancies) without altering gameplay.",
             ["SSA_REWRITE_VANILLA_ON"] = zh ? "原版卡面已切换为 SSA 描述。" : "Vanilla cards now show SSA descriptions.",
             ["SSA_REWRITE_VANILLA_OFF"] = zh ? "原版卡面已恢复原版描述。" : "Vanilla cards restored to native descriptions."
         });

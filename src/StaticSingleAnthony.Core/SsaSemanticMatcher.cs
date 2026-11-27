@@ -107,6 +107,7 @@ public static class SsaSemanticMatcher
     {
         TargetExpr.PlayerSelf => "self",
         TargetExpr.AllEnemies => "all",
+        TargetExpr.AllOtherEnemies => "other_enemies",
         TargetExpr.RandomEnemy => "rnd",
         TargetExpr.LowestHpEnemy => "low_hp",
         TargetExpr.SelectedEnemy => "single",
@@ -164,6 +165,9 @@ public static class SsaSemanticMatcher
             $"orb:{ch.OrbId}",
             "orb",
             820),
+
+        EvokeOrbOp eo => ($"orb_evoke:{eo.ScopeId}", "orb", 760),
+        TriggerOrbPassiveOp to => ($"orb_passive:{to.ScopeId}", "orb", 740),
 
         InstantiateTokenOp tk => (
             $"tok:{tk.TokenId}:{tk.EnchantId ?? "-"}",

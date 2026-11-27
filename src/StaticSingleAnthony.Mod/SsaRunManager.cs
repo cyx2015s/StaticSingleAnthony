@@ -65,10 +65,12 @@ public static class SsaRunManager
     public sealed record RuntimePoolSnapshotState(
         int ActiveSeed,
         SynthesisFreedomMode FreedomMode,
+        bool IsHistoryViewActive,
         IReadOnlyDictionary<string, (SsaCard[] BaseCards, SsaCard?[] UpgradedCards, bool IsActive)> HostStates);
 
     public static int ActiveSeed { get; private set; }
     public static SynthesisFreedomMode FreedomMode { get; set; } = SynthesisFreedomMode.VanillaCurated;
+    public static bool IsHistoryViewActive { get; private set; }
     public static bool IsAnyRunActive => Hosts.Values.Any(h => h.IsActiveInRun);
 
     public static void EnsureBuiltInsRegistered()
@@ -219,31 +221,29 @@ public static class SsaRunManager
         InstallAllDescriptions();
     }
 
-    public static void ActivateForRun(int seed, IEnumerable<string> activeCharacterIds)
+    public static void ActivateForRun(int seed, IEnumerable<string> activeCharacterIds, bool isHistoryView = false)
     {
         EnsureBuiltInsRegistered();
         var activeSet = activeCharacterIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
         ActiveSeed = seed;
+        IsHistoryViewActive = isHistoryView;
 
         var totalGenerated = 0;
-        foreach (var (id, host) in Hosts)
+        foreach (var (_, host) in Hosts)
         {
-            var shouldActivate = activeSet.Contains(id) || (host.Registration.IsColorless && activeSet.Count > 0);
-            host.IsActiveInRun = shouldActivate;
-            if (shouldActivate)
-            {
-                GeneratePoolForHost(host, seed, activateRun: true);
-                totalGenerated += host.SlotCards.Length;
-            }
+            host.IsActiveInRun = true;
+            GeneratePoolForHost(host, seed, activateRun: true);
+            totalGenerated += host.SlotCards.Length;
         }
 
         InstallAllDescriptions();
         InvalidateSnapshotCache();
-        Log.Info($"[StaticSingleAnthony] Activated [{string.Join(", ", activeSet)}] (+colorless) with {totalGenerated} generated SSA cards for seed {seed}.");
+        Log.Info($"[StaticSingleAnthony] Activated all {Hosts.Count} registered pools (primary: [{string.Join(", ", activeSet)}]) with {totalGenerated} generated SSA cards for seed {seed}.");
     }
 
     public static void DeactivateAll()
     {
+        IsHistoryViewActive = false;
         foreach (var host in Hosts.Values)
             host.IsActiveInRun = false;
         InvalidateSnapshotCache();
@@ -278,13 +278,15 @@ public static class SsaRunManager
         var pools = new List<SsaSavedCharacterPool>(activeHosts.Count);
         foreach (var host in activeHosts)
         {
-            var slots = new SsaSavedCardSlot[host.SlotCards.Length];
+            var slots = new List<SsaSavedCardSlot>(host.SlotCards.Length);
             for (var i = 0; i < host.SlotCards.Length; i++)
             {
+                var baseCard = host.SlotCards[i];
+                if (baseCard is null) continue;
                 var upg = (uint)i < (uint)host.SavedUpgradedSlotCards.Length
                     ? host.SavedUpgradedSlotCards[i]
                     : null;
-                slots[i] = new SsaSavedCardSlot(i, host.SlotCards[i], upg);
+                slots.Add(new SsaSavedCardSlot(i, baseCard, upg));
             }
             pools.Add(new SsaSavedCharacterPool(host.Registration.Profile.CharacterId, slots));
         }
@@ -347,6 +349,7 @@ public static class SsaRunManager
             if (Enum.TryParse<SynthesisFreedomMode>(envelope.FreedomMode, ignoreCase: true, out var parsedMode))
                 FreedomMode = parsedMode;
             ActiveSeed = envelope.Seed != 0 ? envelope.Seed : fallbackSeed;
+            IsHistoryViewActive = isHistoryView;
             _defaultsInitialized = true;
 
             var activeSet = new HashSet<string>(envelope.ActiveCharacters, StringComparer.OrdinalIgnoreCase);
@@ -355,7 +358,8 @@ public static class SsaRunManager
 
             foreach (var host in Hosts.Values)
             {
-                var shouldActivate = activeSet.Contains(host.Registration.Profile.CharacterId)
+                var shouldActivate = !isHistoryView
+                    || activeSet.Contains(host.Registration.Profile.CharacterId)
                     || (host.Registration.IsColorless && activeSet.Count > 0);
                 host.IsActiveInRun = shouldActivate;
             }
@@ -370,12 +374,15 @@ public static class SsaRunManager
 
                 host.IsActiveInRun = true;
                 var targetLen = host.SlotTypes.Count;
-                if (host.SlotCards.Length != targetLen)
+                if (isHistoryView || host.SlotCards.Length != targetLen)
                 {
                     var nextBase = new SsaCard[targetLen];
                     var nextUpg = new SsaCard?[targetLen];
-                    Array.Copy(host.SlotCards, nextBase, Math.Min(host.SlotCards.Length, targetLen));
-                    Array.Copy(host.SavedUpgradedSlotCards, nextUpg, Math.Min(host.SavedUpgradedSlotCards.Length, targetLen));
+                    if (!isHistoryView)
+                    {
+                        Array.Copy(host.SlotCards, nextBase, Math.Min(host.SlotCards.Length, targetLen));
+                        Array.Copy(host.SavedUpgradedSlotCards, nextUpg, Math.Min(host.SavedUpgradedSlotCards.Length, targetLen));
+                    }
                     host.SlotCards = nextBase;
                     host.SavedUpgradedSlotCards = nextUpg;
                 }
@@ -406,10 +413,11 @@ public static class SsaRunManager
                 }
             }
 
-            // Fill any missing slots defensively so non-history pools remain complete if new slots were added in a newer version
+            // Fill any missing slots defensively so non-history pools remain complete across all registered characters
             if (!isHistoryView)
             {
-                foreach (var host in Hosts.Values.Where(h => h.IsActiveInRun && h.SlotCards.Any(c => c is null)))
+                foreach (var host in Hosts.Values.Where(h => h.IsActiveInRun
+                    && (h.SlotCards.Length < h.Registration.Profile.TotalCards || h.SlotCards.Any(c => c is null))))
                 {
                     var orig = host.SlotCards.ToArray();
                     GeneratePoolForHost(host, ActiveSeed, activateRun: true);
@@ -441,7 +449,7 @@ public static class SsaRunManager
         var dict = new Dictionary<string, (SsaCard[] BaseCards, SsaCard?[] UpgradedCards, bool IsActive)>(StringComparer.OrdinalIgnoreCase);
         foreach (var (id, host) in Hosts)
             dict[id] = (host.SlotCards.ToArray(), host.SavedUpgradedSlotCards.ToArray(), host.IsActiveInRun);
-        return new RuntimePoolSnapshotState(ActiveSeed, FreedomMode, dict);
+        return new RuntimePoolSnapshotState(ActiveSeed, FreedomMode, IsHistoryViewActive, dict);
     }
 
     internal static void RestoreRuntimeState(RuntimePoolSnapshotState state)
@@ -450,6 +458,7 @@ public static class SsaRunManager
         {
             ActiveSeed = state.ActiveSeed;
             FreedomMode = state.FreedomMode;
+            IsHistoryViewActive = state.IsHistoryViewActive;
             foreach (var (id, saved) in state.HostStates)
             {
                 if (!Hosts.TryGetValue(id, out var host)) continue;
@@ -465,9 +474,13 @@ public static class SsaRunManager
     public static SsaCard GetSlot(string characterId, int slot)
     {
         InitializeDefaults();
-        if (!Hosts.TryGetValue(characterId, out var host) || host.SlotCards.Length == 0)
-            return Hosts["ironclad"].SlotCards[0];
-        return (uint)slot < (uint)host.SlotCards.Length ? host.SlotCards[slot] : host.SlotCards[0];
+        SsaCard? resolved = null;
+        if (Hosts.TryGetValue(characterId, out var host) && host.SlotCards.Length > 0)
+        {
+            resolved = (uint)slot < (uint)host.SlotCards.Length ? host.SlotCards[slot] : null;
+            resolved ??= host.SlotCards.FirstOrDefault(c => c is not null);
+        }
+        return resolved ?? Hosts["ironclad"].SlotCards.FirstOrDefault(c => c is not null)!;
     }
 
     public static CardPoolModel GetPoolModel(string characterId)
@@ -663,8 +676,9 @@ public static class SsaRunManager
             var len = Math.Min(host.SlotTypes.Count, host.SlotCards.Length);
             for (var i = 0; i < len; i++)
             {
-                var modelId = ModelDb.GetId(host.SlotTypes[i]);
                 var card = host.SlotCards[i];
+                if (card is null) continue;
+                var modelId = ModelDb.GetId(host.SlotTypes[i]);
                 dict[modelId.Entry + ".title"] = chinese ? card.Shell.ChineseTitle : card.Shell.EnglishTitle;
                 dict[modelId.Entry + ".description"] = FormatDescription(card, chinese);
             }
@@ -673,15 +687,20 @@ public static class SsaRunManager
         cardsTable.MergeWith(dict);
     }
 
-    internal static string FormatDescription(SsaCard card, bool chinese)
-    {
-        var raw = chinese
-            ? PrettyPrinter.RenderChinese(card, includeBuiltInKeywords: false)
-            : PrettyPrinter.RenderEnglish(card, includeBuiltInKeywords: false);
-        return chinese
-            ? Regex.Replace(raw, @"获得(\d+)点能量", m => $"获得{{energyPrefix:energyIcons({m.Groups[1].Value})}}")
-            : Regex.Replace(raw, @"Gain (\d+) Energy", m => $"Gain {{energyPrefix:energyIcons({m.Groups[1].Value})}}");
-    }
+    internal static string FormatDescription(
+        SsaCard card,
+        bool chinese,
+        SsaCard? baseCardForUpgradeDiff = null,
+        bool highlightChanges = false) =>
+        SsaCardDescriptionFormatter.FormatForSts2(
+            card,
+            PrettyPrinter,
+            Registry,
+            chinese,
+            includeBuiltInKeywords: false,
+            baseCardForUpgradeDiff: baseCardForUpgradeDiff,
+            highlightChanges: highlightChanges,
+            formatEnergyIcons: true);
 
     private static NCardPoolFilter? GetLibraryFilter(NCardLibrary library, string fieldName) =>
         HarmonyLib.AccessTools.Field(typeof(NCardLibrary), fieldName)?.GetValue(library) as NCardPoolFilter;

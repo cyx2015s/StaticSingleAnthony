@@ -3184,7 +3184,214 @@ Console.WriteLine("\n=== 9. Generalized Same-Card Scaling/Doubling & Promoted Va
         var fcReport = freeChaosSynth.GeneratePool(fcPlan, balanced: false, frequencyConfig: fcFreq);
         Assert(fcReport.Entries.Count == 40 && fcReport.Entries.All(e => SsaValidator.Validate(e.BaseCard).IsValid),
             "FreeChaos pool with fine-grained combinatorial primitives must synthesize 40/40 valid cards.");
+
+        // Decomposed vanilla primitives: rendering, runtime execution, predicates & FreeChaos coverage
+        Assert(printer.RenderChinese(silentById["Expertise"]).Contains("保留你的手牌", StringComparison.Ordinal)
+            && printer.RenderChinese(silentById["PreciseCut"]).Contains("手牌中每有1张其他牌，这张牌的伤害降低2点", StringComparison.Ordinal)
+            && printer.RenderChinese(colorlessById["Omnislice"]).Contains("所有其他敌人", StringComparison.Ordinal)
+            && printer.RenderChinese(foolById["BlossomShot"]).Contains("等同于所造成伤害", StringComparison.Ordinal)
+            && printer.RenderChinese(foolById["RainShot"]).Contains("所有其他敌人", StringComparison.Ordinal)
+            && printer.RenderChinese(foolById["Lullaby"]).Contains("集齐所有旋律", StringComparison.Ordinal)
+            && printer.RenderChinese(foolById["KiVerse"]).Contains("“哇”或“啾”", StringComparison.Ordinal)
+            && printer.RenderChinese(defectById["DoubleEnergy"]).Contains("翻倍", StringComparison.Ordinal)
+            && printer.RenderChinese(necroById["Sacrifice"]).Contains("奥斯提最大生命值3倍", StringComparison.Ordinal),
+            "Decomposed vanilla cards must render accurate Chinese descriptions.");
+
+        var c4 = new MockCombatState();
+        c4.Player.Resources["energy"] = 20;
+        c4.Player.Resources["arrow"] = 5;
+        c4.Player.Resources["osty_summon"] = 8;
+        var ce1 = new MockActor("Primary", 50, 50) { Block = 10 };
+        var ce2 = new MockActor("Secondary", 50, 50);
+        c4.Enemies.AddRange([ce1, ce2]);
+
+        // Unblockable (CaptureSpirit) ignores enemy Block
+        var capSp = new MockCardInstance(necroById["CaptureSpirit"], ZoneId.Hand);
+        c4.Player.Hand.Add(capSp);
+        auditInterp.PlayCard(c4, capSp, ce1);
+        Assert(ce1.Hp == 47 && ce1.Block == 10, $"CaptureSpirit Unblockable must bypass Block (hp={ce1.Hp}, blk={ce1.Block}).");
+
+        // AllOtherEnemies (Omnislice)
+        ce1.Block = 0;
+        var omni = new MockCardInstance(colorlessById["Omnislice"], ZoneId.Hand);
+        c4.Player.Hand.Add(omni);
+        auditInterp.PlayCard(c4, omni, ce1);
+        Assert(ce1.Hp == 39 && ce2.Hp == 42, $"Omnislice must hit ce1 (47->39) then ce2 (50->42), got ce1={ce1.Hp}, ce2={ce2.Hp}.");
+
+        // BlossomShot (ShootArrow DealtResult -> follow_up Stretch) & RainShot (AllOtherEnemies in follow_up)
+        var blossom = new MockCardInstance(foolById["BlossomShot"], ZoneId.Hand);
+        var rain = new MockCardInstance(foolById["RainShot"], ZoneId.Hand);
+        c4.Player.Hand.AddRange([blossom, rain]);
+        auditInterp.PlayCard(c4, blossom, ce1);
+        Assert(c4.Player.Actor.Powers.GetValueOrDefault("stretch") == 11 && ce1.Hp == 28,
+            $"BlossomShot must grant Stretch equal to damage dealt (got stretch={c4.Player.Actor.Powers.GetValueOrDefault("stretch")}).");
+        c4.Player.Resources["arrow"] = 5;
+        auditInterp.PlayCard(c4, rain, ce2);
+        Assert(ce2.Hp == 30 && ce1.Hp == 16, $"RainShot must deal 12 to ce2 and 12 to other enemy ce1 (got ce1={ce1.Hp}, ce2={ce2.Hp}).");
+
+        // EvokeOrbOp, TriggerOrbPassiveOp & DoubleEnergy
+        c4.Player.Orbs.Clear();
+        c4.Player.Orbs.AddRange(["lightning", "frost"]);
+        var hpBeforeCoil = ce1.Hp;
+        var coil = new MockCardInstance(defectById["TeslaCoil"], ZoneId.Hand);
+        var dual = new MockCardInstance(defectById["Dualcast"], ZoneId.Hand);
+        var csh = new MockCardInstance(defectById["ConsumingShadow"], ZoneId.Hand);
+        var dbl = new MockCardInstance(defectById["DoubleEnergy"], ZoneId.Hand);
+        c4.Player.Hand.AddRange([coil, dual, csh, dbl]);
+        auditInterp.PlayCard(c4, coil, ce1);
+        Assert(ce1.Hp == hpBeforeCoil - 6, $"TeslaCoil must deal 3 + trigger Lightning 3 damage (delta={hpBeforeCoil - ce1.Hp}).");
+        auditInterp.PlayCard(c4, dual);
+        Assert(c4.Player.Orbs.Count == 1 && c4.Player.Orbs[0] == "lightning", $"Dualcast must evoke rightmost orb (orbs={c4.Player.Orbs.Count}).");
+        var ePreDouble = c4.Player.GetResource("energy");
+        auditInterp.PlayCard(c4, dbl);
+        Assert(c4.Player.GetResource("energy") == (ePreDouble - 1) * 2, $"DoubleEnergy must double remaining energy.");
+
+        // AddReplay + "no_replay" + Nightmare cross-turn CloneCardOp + PreciseCut
+        c4.Player.Draw.Clear();
+        var repTarget = new MockCardInstance(icById["DefendIronclad"], ZoneId.Draw);
+        Assert(c4.PredicateEvaluators["no_replay"](repTarget), "Fresh card must satisfy no_replay.");
+        c4.Player.Draw.Add(repTarget);
+        var hiddenGem = new MockCardInstance(colorlessById["HiddenGem"], ZoneId.Hand);
+        c4.Player.Hand.Add(hiddenGem);
+        auditInterp.PlayCard(c4, hiddenGem);
+        Assert(repTarget.BaseReplayCount == 2 && !c4.PredicateEvaluators["no_replay"](repTarget),
+            $"HiddenGem must add +2 Replay and clear no_replay (rep={repTarget.BaseReplayCount}).");
+        c4.MoveCard(repTarget, ZoneId.Hand);
+        var blkBeforeRep = c4.Player.Actor.Block;
+        auditInterp.PlayCard(c4, repTarget);
+        Assert(c4.Player.Actor.Block == blkBeforeRep + 15, $"Defend with Replay 2 must gain 15 Block (got +{c4.Player.Actor.Block - blkBeforeRep}).");
+
+        // Nightmare cross-turn clone + PreciseCut (with >= 7 other cards in Hand -> clamped to 0)
+        var cloneSrc = new MockCardInstance(icById["StrikeIronclad"], ZoneId.Hand);
+        var nightmare = new MockCardInstance(silentById["Nightmare"], ZoneId.Hand);
+        c4.Player.Hand.AddRange([nightmare, cloneSrc]);
+        c4.SelectionPolicy = (pool, _) => pool.Contains(cloneSrc) ? [cloneSrc] : pool.Take(1).ToList();
+        auditInterp.PlayCard(c4, nightmare);
+        auditInterp.FireTurnEnd(c4);
+        auditInterp.FireTurnStart(c4);
+        Assert(c4.Player.Hand.Count(c => c.Definition.Shell.Id == icById["StrikeIronclad"].Shell.Id) == 4,
+            "Nightmare must clone 3 copies of selected card at next turn start.");
+        c4.Player.Hand.Add(new MockCardInstance(icById["DefendIronclad"], ZoneId.Hand));
+        c4.Player.Hand.Add(new MockCardInstance(icById["DefendIronclad"], ZoneId.Hand));
+        var pCut = new MockCardInstance(silentById["PreciseCut"], ZoneId.Hand);
+        c4.Player.Hand.Add(pCut);
+        var ce1PreCut = ce1.Hp;
+        auditInterp.PlayCard(c4, pCut, ce1); // hand has >= 7 other cards -> 13 - 2*other clamped at 0
+        Assert(ce1.Hp == ce1PreCut, $"PreciseCut with >=7 other cards in hand must clamp damage to 0 (delta={ce1PreCut - ce1.Hp}).");
+
+        // Fool Lullaby (all_melodies_collected) + KiVerse (wah_or_cho)
+        var c5 = new MockCombatState();
+        c5.Player.Resources["energy"] = 20;
+        var fE = new MockActor("FoolTarget", 200, 200);
+        c5.Enemies.Add(fE);
+        var lullaby = new MockCardInstance(foolById["Lullaby"], ZoneId.Hand);
+        var mWah = new MockCardInstance(foolById["WahBlast"], ZoneId.Hand); // 14 x 2 = 28 dmg
+        var mCho = new MockCardInstance(foolById["ChoFirm"], ZoneId.Hand); // 5 x 2 = 10 blk
+        var mKi = new MockCardInstance(foolById["KiWhip"], ZoneId.Hand);   // 5 dmg
+        var kv = new MockCardInstance(foolById["KiVerse"], ZoneId.Hand);    // Replay next wah_or_cho
+        c5.Player.Hand.AddRange([lullaby, mWah, mCho, mKi, kv]);
+        auditInterp.PlayCard(c5, lullaby);
+        auditInterp.PlayCard(c5, mWah, fE); // without Cho/Ki active yet -> 14 dmg once
+        Assert(fE.Hp == 186 && c5.Player.Actor.Block == 0, $"WahBlast deals 14 without Cho/Ki (hp={fE.Hp}).");
+        auditInterp.PlayCard(c5, mCho);
+        Assert(c5.Player.Actor.Block == 10, $"Lullaby must not fire before Ki (blk={c5.Player.Actor.Block}).");
+        auditInterp.PlayCard(c5, kv); // KiVerse carries 'ki', completing Wah+Cho+Ki and arming replay on next Wah/Cho!
+        Assert(c5.Player.Actor.Block == 22, $"Lullaby must grant +12 Block when all 3 melodies collected (blk={c5.Player.Actor.Block}).");
+        var mWah2 = new MockCardInstance(foolById["WahBlast"], ZoneId.Hand);
+        c5.Player.Hand.Add(mWah2);
+        auditInterp.PlayCard(c5, mWah2, fE); // Cho+Ki active -> 28 dmg, replayed once by KiVerse -> 56 dmg!
+        Assert(fE.Hp == 186 - 56, $"KiVerse must replay next Wah/Cho card for 56 damage (hp={fE.Hp}).");
     }
+}
+
+Console.WriteLine("\n=== Card Description Formatter (Keywords, Tokens & Upgrade Deltas) ===");
+{
+    var fmtReg = SsaExtensionRegistry.CreateWithBuiltIns();
+    fmtReg.RegisterResource(new("lexkela", "蕾克拉", "LexKela", ValuePerPoint: 430, ExpectedPoolAmount: 3.0));
+    fmtReg.RegisterToken(new("lan_blade", "岚刀", "Arashi Blade", "Arashi Blades", BaseValue: 540, UpgradedValue: 740, IsAttack: true, CanTargetEnemy: true));
+    fmtReg.RegisterCustomKeyword(new("lexninja:science", "科学忍具", "Science Tool", MinEnergyCost: 3, EfficiencyAdjustment: 150.0));
+    fmtReg.RegisterPower(new("chakra_burn", "灼脉", "Chakra Burn", ValuePerStack: 210, IsDebuff: true));
+    var fmtPrinter = new SsaPrettyPrinter(fmtReg);
+
+    var fmtEnv = SsaCard.DefaultEnvironment(TargetMode.SingleEnemy);
+    var fmtTarget = new TargetExpr.SelectedEnemy(fmtEnv.First(v => v.Name == "%target"));
+    var fmtSelf = new TargetExpr.PlayerSelf();
+    var shBag = new SsaValue("%sh", SsaType.CardBag);
+    var lbBag = new SsaValue("%lb", SsaType.CardBag);
+
+    var baseFmtCard = new SsaCard(
+        new CardShell("fmt_test", "Fmt", "格式化测试", 1, CardType.Skill, TargetMode.SingleEnemy, CardRarity.Common, [],
+            CustomKeywords: ["lexninja:science"]),
+        fmtEnv,
+        SsaRegion.FromOps(
+            new DealDamageOp(fmtTarget, new IntExpr.Const(6), new IntExpr.Const(1), DamageProps.Powered),
+            new GainBlockOp(fmtSelf, new IntExpr.Const(5), DamageProps.Powered),
+            new ModifyPowerOp(fmtTarget, "vulnerable", new IntExpr.Const(1)),
+            new GainResourceOp("energy", new IntExpr.Const(1)),
+            new InstantiateTokenOp("shiv", null, false, new IntExpr.Const(1), shBag),
+            new MoveCardsOp(shBag, ZoneId.Hand),
+            new InstantiateTokenOp("lan_blade", null, false, new IntExpr.Const(1), lbBag),
+            new MoveCardsOp(lbBag, ZoneId.Hand),
+            new ModifyPowerOp(fmtTarget, "chakra_burn", new IntExpr.Const(2)),
+            new ChannelOrbOp("lightning", new IntExpr.Const(1)),
+            new ExhaustCardsOp(new SsaValue("%self", SsaType.CardRef))));
+
+    var upgFmtCard = baseFmtCard with
+    {
+        Body = SsaRegion.FromOps(
+            new DealDamageOp(fmtTarget, new IntExpr.Const(9), new IntExpr.Const(1), DamageProps.Powered),
+            new GainBlockOp(fmtSelf, new IntExpr.Const(8), DamageProps.Powered),
+            new ModifyPowerOp(fmtTarget, "vulnerable", new IntExpr.Const(2)),
+            new GainResourceOp("energy", new IntExpr.Const(2)),
+            new InstantiateTokenOp("shiv", null, false, new IntExpr.Const(1), shBag),
+            new MoveCardsOp(shBag, ZoneId.Hand),
+            new InstantiateTokenOp("lan_blade", null, false, new IntExpr.Const(1), lbBag),
+            new MoveCardsOp(lbBag, ZoneId.Hand),
+            new ModifyPowerOp(fmtTarget, "chakra_burn", new IntExpr.Const(3)),
+            new ChannelOrbOp("lightning", new IntExpr.Const(1)),
+            new ExhaustCardsOp(new SsaValue("%self", SsaType.CardRef)))
+    };
+
+    var zhNormal = SsaCardDescriptionFormatter.FormatForSts2(baseFmtCard, fmtPrinter, fmtReg, chinese: true);
+    var enNormal = SsaCardDescriptionFormatter.FormatForSts2(baseFmtCard, fmtPrinter, fmtReg, chinese: false);
+
+    Assert(zhNormal.Contains("[gold]科学忍具[/gold]", StringComparison.Ordinal), $"ZH should gold-highlight custom keyword, got: {zhNormal}");
+    Assert(zhNormal.Contains("[gold]格挡[/gold]", StringComparison.Ordinal), $"ZH should gold-highlight Block, got: {zhNormal}");
+    Assert(zhNormal.Contains("[gold]易伤[/gold]", StringComparison.Ordinal), $"ZH should gold-highlight Vulnerable, got: {zhNormal}");
+    Assert(zhNormal.Contains("{energyPrefix:energyIcons(1)}", StringComparison.Ordinal), $"ZH should format energy icon, got: {zhNormal}");
+    Assert(!zhNormal.Contains("{[gold]", StringComparison.Ordinal), $"ZH must not inject gold inside placeholders, got: {zhNormal}");
+    Assert(zhNormal.Contains("[gold]小刀[/gold]", StringComparison.Ordinal), $"ZH should gold-highlight derived token Shiv, got: {zhNormal}");
+    Assert(zhNormal.Contains("[gold]岚刀[/gold]", StringComparison.Ordinal), $"ZH should gold-highlight registered third-party token, got: {zhNormal}");
+    Assert(zhNormal.Contains("[gold]灼脉[/gold]", StringComparison.Ordinal), $"ZH should gold-highlight registered third-party power, got: {zhNormal}");
+    Assert(zhNormal.Contains("[gold]闪电[/gold]", StringComparison.Ordinal), $"ZH should gold-highlight Lightning orb, got: {zhNormal}");
+    Assert(!zhNormal.Contains("[green]", StringComparison.Ordinal), $"Non-preview should not contain green tags, got: {zhNormal}");
+
+    Assert(enNormal.Contains("[gold]Science Tool[/gold]", StringComparison.Ordinal), $"EN should gold-highlight custom keyword, got: {enNormal}");
+    Assert(enNormal.Contains("[gold]Block[/gold]", StringComparison.Ordinal), $"EN should gold-highlight Block, got: {enNormal}");
+    Assert(enNormal.Contains("[gold]Vulnerable[/gold]", StringComparison.Ordinal), $"EN should gold-highlight Vulnerable, got: {enNormal}");
+    Assert(enNormal.Contains("[gold]Arashi Blade[/gold]", StringComparison.Ordinal), $"EN should gold-highlight registered token, got: {enNormal}");
+    Assert(enNormal.Contains("{energyPrefix:energyIcons(1)}", StringComparison.Ordinal), $"EN should format energy icon, got: {enNormal}");
+
+    var zhPreview = SsaCardDescriptionFormatter.FormatForSts2(
+        upgFmtCard, fmtPrinter, fmtReg, chinese: true, baseCardForUpgradeDiff: baseFmtCard, highlightChanges: true);
+    var enPreview = SsaCardDescriptionFormatter.FormatForSts2(
+        upgFmtCard, fmtPrinter, fmtReg, chinese: false, baseCardForUpgradeDiff: baseFmtCard, highlightChanges: true);
+
+    Assert(zhPreview.Contains("[green]9[/green]点伤害", StringComparison.Ordinal), $"ZH preview should highlight upgraded damage, got: {zhPreview}");
+    Assert(zhPreview.Contains("[green]8[/green]点[gold]格挡[/gold]", StringComparison.Ordinal), $"ZH preview should highlight upgraded block, got: {zhPreview}");
+    Assert(zhPreview.Contains("[green]{energyPrefix:energyIcons(2)}[/green]", StringComparison.Ordinal), $"ZH preview should green-wrap upgraded energy icons, got: {zhPreview}");
+    Assert(enPreview.Contains("[green]9[/green] damage", StringComparison.Ordinal), $"EN preview should highlight upgraded damage, got: {enPreview}");
+    Assert(enPreview.Contains("[green]{energyPrefix:energyIcons(2)}[/green]", StringComparison.Ordinal), $"EN preview should green-wrap upgraded energy icons, got: {enPreview}");
+
+    var drawBase = new SsaCard(
+        new CardShell("draw_fmt", "Draw", "抽牌", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(new DrawCardsOp(new IntExpr.Const(1))));
+    var drawUpg = drawBase with { Body = SsaRegion.FromOps(new DrawCardsOp(new IntExpr.Const(2))) };
+    var drawEnPreview = SsaCardDescriptionFormatter.FormatForSts2(
+        drawUpg, fmtPrinter, fmtReg, chinese: false, baseCardForUpgradeDiff: drawBase, highlightChanges: true);
+    Assert(drawEnPreview.Contains("[green]2[/green]", StringComparison.Ordinal) && !drawEnPreview.Contains("[green]cards[/green]", StringComparison.Ordinal),
+        $"EN plural shift on upgrade should only green the changed number, got: {drawEnPreview}");
 }
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");

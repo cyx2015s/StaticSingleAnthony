@@ -55,6 +55,7 @@ public sealed class SsaEventPower : PowerModel
     private PowerType _powerType = PowerType.Buff;
     private ModelId? _sameCardId;
     private bool _statusDrawnFirstUsedThisTurn;
+    private bool _allMelodiesCollectedThisTurn;
 
     public override PowerType Type => _powerType;
     public override PowerStackType StackType => PowerStackType.Counter;
@@ -451,6 +452,7 @@ public sealed class SsaEventPower : PowerModel
         if (side != Owner.Side) return;
         TurnTriggerCount = 0;
         _statusDrawnFirstUsedThisTurn = false;
+        _allMelodiesCollectedThisTurn = false;
         if (ListenerOp?.StateSlots is { Count: > 0 } slots && InstanceState.ContainsKey("uses_left"))
         {
             var slot = slots.First(s => s.Name == "uses_left");
@@ -540,6 +542,25 @@ public sealed class SsaEventPower : PowerModel
             await TryFireAsync("soul_played", choiceContext, eventCard: cardPlay.Card, playId: cardPlay.Card.GetHashCode());
         if (cardPlay.Card.Keywords.Contains(StsCardKeyword.Ethereal))
             await TryFireAsync("ethereal_played", choiceContext, eventCard: cardPlay.Card, playId: cardPlay.Card.GetHashCode());
+        var playHash = cardPlay.Card.GetHashCode();
+        var playedWah = SsaSts2Executor.MatchesPredicate(cardPlay.Card, "wah");
+        var playedCho = SsaSts2Executor.MatchesPredicate(cardPlay.Card, "cho");
+        var playedKi = SsaSts2Executor.MatchesPredicate(cardPlay.Card, "ki");
+        if (playedWah)
+            await TryFireAsync("melody_wah_gained", choiceContext, eventCard: cardPlay.Card, playId: playHash);
+        if (playedCho)
+            await TryFireAsync("melody_cho_gained", choiceContext, eventCard: cardPlay.Card, playId: playHash);
+        if (playedKi)
+            await TryFireAsync("melody_ki_gained", choiceContext, eventCard: cardPlay.Card, playId: playHash);
+        if (playedWah || playedCho || playedKi)
+        {
+            await TryFireAsync("melody_gained", choiceContext, eventCard: cardPlay.Card, playId: playHash);
+            if (!_allMelodiesCollectedThisTurn && MelodyCmd.MelodiesThisTurn(Owner.Player) >= 3)
+            {
+                _allMelodiesCollectedThisTurn = true;
+                await TryFireAsync("all_melodies_collected", choiceContext, eventCard: cardPlay.Card, playId: playHash);
+            }
+        }
     }
 
     public override async Task AfterCardDrawn(PlayerChoiceContext choiceContext, CardModel card, bool fromHandDraw)
@@ -607,6 +628,8 @@ public sealed class SsaEventPower : PowerModel
 
     public override async Task AfterDamageGiven(PlayerChoiceContext choiceContext, Creature? dealer, DamageResult result, ValueProp props, Creature target, CardModel? cardSource)
     {
+        if (Owner.Player?.Osty is { } osty && dealer == osty && target != Owner && target != osty && result.TotalDamage > 0)
+            await TryFireAsync("osty_hits_enemy", choiceContext, eventCard: cardSource, eventActor: target, eventAmount: result.TotalDamage);
         if (dealer != Owner || target == Owner || !props.IsPoweredAttack()) return;
         if (result.UnblockedDamage > 0)
             await TryFireAsync("attack_unblocked_damage", choiceContext, eventCard: cardSource, eventActor: target, eventAmount: result.UnblockedDamage);

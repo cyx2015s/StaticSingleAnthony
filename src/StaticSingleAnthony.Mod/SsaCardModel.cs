@@ -48,7 +48,8 @@ public abstract class SsaCardModel : CardModel
 
     public SsaCard BaseSsaCard => SsaRunManager.GetSlot(CharacterId, Slot);
 
-    public SsaCard CurrentSsaCard => _turnModifiedCard ?? _combatModifiedCard ?? _upgradedSsaCard ?? BaseSsaCard;
+    public SsaCard CurrentSsaCard =>
+        _turnModifiedCard ?? _combatModifiedCard ?? (IsUpgraded ? _upgradedSsaCard : null) ?? BaseSsaCard;
 
     public void ApplyCombatModification(SsaCard modified, CardModLifetime lifetime = CardModLifetime.Combat)
     {
@@ -200,110 +201,343 @@ public abstract class SsaCardModel : CardModel
             {
                 if (SsaSts2Executor.TryGetCustomKeywordHoverTip(kw, out var kwTip))
                     tips.Add(kwTip);
+                else
+                    TryAddCustomKeywordFallbackTip(kw, tips);
             }
-            foreach (var op in SsaSts2Executor.EnumerateAllOps(CurrentSsaCard.Body).Concat(SsaSts2Executor.EnumerateAllOps(CurrentSsaCard.Passives)))
+            var allOps = SsaSts2Executor.EnumerateAllOps(CurrentSsaCard.Prelude)
+                .Concat(SsaSts2Executor.EnumerateAllOps(CurrentSsaCard.Body))
+                .Concat(SsaSts2Executor.EnumerateAllOps(CurrentSsaCard.Passives));
+            foreach (var op in allOps)
             {
                 switch (op)
                 {
-                    case ModifyPowerOp mp when SsaSts2Executor.TryGetPowerHoverTip(mp.PowerId, null, out var powerTip):
-                        tips.Add(powerTip);
+                    case GainBlockOp:
+                        tips.Add(HoverTipFactory.Static(StaticHoverTip.Block));
                         break;
-                    case ModifyPowerOp { PowerId: "vulnerable" }: tips.Add(HoverTipFactory.FromPower<VulnerablePower>()); break;
-                    case ModifyPowerOp { PowerId: "weak" }: tips.Add(HoverTipFactory.FromPower<WeakPower>()); break;
-                    case ModifyPowerOp { PowerId: "strength" or "strength_this_turn" }: tips.Add(HoverTipFactory.FromPower<StrengthPower>()); break;
-                    case ModifyPowerOp { PowerId: "vigor" }: tips.Add(HoverTipFactory.FromPower<VigorPower>()); break;
-                    case ModifyPowerOp { PowerId: "dexterity" or "dexterity_this_turn" }: tips.Add(HoverTipFactory.FromPower<DexterityPower>()); break;
-                    case ModifyPowerOp { PowerId: "thorns" }: tips.Add(HoverTipFactory.FromPower<ThornsPower>()); break;
-                    case ModifyPowerOp { PowerId: "plating" }: tips.Add(HoverTipFactory.FromPower<PlatingPower>()); break;
-                    case ModifyPowerOp { PowerId: "poison" }: tips.Add(HoverTipFactory.FromPower<PoisonPower>()); break;
-                    case ModifyPowerOp { PowerId: "intangible" }: tips.Add(HoverTipFactory.FromPower<IntangiblePower>()); break;
-                    case ModifyPowerOp { PowerId: "stretch" }: tips.Add(HoverTipFactory.FromPower<StretchPower>()); break;
-                    case ModifyPowerOp { PowerId: "aim" }: tips.Add(HoverTipFactory.FromPower<AimPower>()); break;
-                    case ModifyPowerOp { PowerId: "focus" }: tips.Add(HoverTipFactory.FromPower<FocusPower>()); break;
-                    case ModifyPowerOp { PowerId: "doom" }: tips.Add(HoverTipFactory.FromPower<DoomPower>()); break;
-                    case ChannelOrbOp ch when SsaSts2Executor.TryGetOrbHoverTip(ch.OrbId, out var orbTip):
-                        tips.Add(orbTip);
+                    case ModifyPowerOp mp:
+                        TryAddPowerHoverTip(mp.PowerId, tips);
                         break;
-                    case ChannelOrbOp { OrbId: "lightning" }: tips.Add(HoverTipFactory.FromOrb<LightningOrb>()); break;
-                    case ChannelOrbOp { OrbId: "frost" }: tips.Add(HoverTipFactory.FromOrb<FrostOrb>()); break;
-                    case ChannelOrbOp { OrbId: "dark" }: tips.Add(HoverTipFactory.FromOrb<DarkOrb>()); break;
-                    case ChannelOrbOp { OrbId: "plasma" }: tips.Add(HoverTipFactory.FromOrb<PlasmaOrb>()); break;
-                    case ChannelOrbOp { OrbId: "glass" }: tips.Add(HoverTipFactory.FromOrb<GlassOrb>()); break;
-                    case ExhaustCardsOp: tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Exhaust)); break;
-                    case GainResourceOp gr when SsaSts2Executor.TryGetResourceHoverTip(gr.ResourceId, this, out var grTip):
-                        tips.Add(grTip);
+                    case ChannelOrbOp ch:
+                        tips.Add(HoverTipFactory.Static(StaticHoverTip.Channeling));
+                        TryAddOrbHoverTip(ch.OrbId, tips);
                         break;
-                    case GainResourceOp { ResourceId: "energy" }: tips.Add(HoverTipFactory.ForEnergy(this)); break;
-                    case GainResourceOp { ResourceId: "forge" }: tips.AddRange(HoverTipFactory.FromForge()); break;
-                    case SpendResourceOp sr when SsaSts2Executor.TryGetResourceHoverTip(sr.ResourceId, this, out var srTip):
-                        tips.Add(srTip);
+                    case TriggerOrbPassiveOp trp:
+                        TryAddOrbHoverTip(trp.ScopeId, tips);
                         break;
-                    case SpendAllResourceOp sar when SsaSts2Executor.TryGetResourceHoverTip(sar.ResourceId, this, out var sarTip):
-                        tips.Add(sarTip);
+                    case EvokeOrbOp:
+                        tips.Add(HoverTipFactory.Static(StaticHoverTip.Evoke));
                         break;
-                    case TrySpendResourceOp tsr when SsaSts2Executor.TryGetResourceHoverTip(tsr.ResourceId, this, out var tsrTip):
-                        tips.Add(tsrTip);
+                    case ExhaustCardsOp:
+                        tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Exhaust));
                         break;
-                    case RequireResourceOp rr when SsaSts2Executor.TryGetResourceHoverTip(rr.ResourceId, this, out var rrTip):
-                        tips.Add(rrTip);
+                    case GainResourceOp gr:
+                        TryAddResourceHoverTip(gr.ResourceId, tips);
                         break;
-                    case QueryResourceOp qr when SsaSts2Executor.TryGetResourceHoverTip(qr.ResourceId, this, out var qrTip):
-                        tips.Add(qrTip);
+                    case SpendResourceOp sr:
+                        TryAddResourceHoverTip(sr.ResourceId, tips);
+                        break;
+                    case SpendAllResourceOp sar:
+                        TryAddResourceHoverTip(sar.ResourceId, tips);
+                        break;
+                    case TrySpendResourceOp tsr:
+                        TryAddResourceHoverTip(tsr.ResourceId, tips);
+                        break;
+                    case RequireResourceOp rr:
+                        TryAddResourceHoverTip(rr.ResourceId, tips);
+                        break;
+                    case QueryResourceOp qr:
+                        TryAddResourceHoverTip(qr.ResourceId, tips);
                         break;
                     case InstantiateTokenOp tk:
-                        if (SsaSts2Executor.TryGetTokenHoverTip(tk.TokenId, tk.Upgraded, out var tokTip))
-                            tips.Add(tokTip);
-                        else
-                        {
-                            switch (tk.TokenId)
-                            {
-                                case "shiv": tips.Add(HoverTipFactory.FromCard<Shiv>(tk.Upgraded)); break;
-                                case "soul": tips.Add(HoverTipFactory.FromCard<Soul>(tk.Upgraded)); break;
-                                case "sweeping_gaze": tips.Add(HoverTipFactory.FromCard<SweepingGaze>(tk.Upgraded)); break;
-                                case "giant_rock": tips.Add(HoverTipFactory.FromCard<GiantRock>(tk.Upgraded)); break;
-                                case "fuel": tips.Add(HoverTipFactory.FromCard<Fuel>(tk.Upgraded)); break;
-                                case "luminesce": tips.Add(HoverTipFactory.FromCard<Luminesce>(tk.Upgraded)); break;
-                                case "sovereign_blade": tips.Add(HoverTipFactory.FromCard<SovereignBlade>(tk.Upgraded)); break;
-                                case "minion_strike": tips.Add(HoverTipFactory.FromCard<MinionStrike>(tk.Upgraded)); break;
-                                case "minion_dive_bomb": tips.Add(HoverTipFactory.FromCard<MinionDiveBomb>(tk.Upgraded)); break;
-                                case "minion_sacrifice": tips.Add(HoverTipFactory.FromCard<MinionSacrifice>(tk.Upgraded)); break;
-                                case "joy": tips.Add(HoverTipFactory.FromCard<Joy>(tk.Upgraded)); break;
-                                case "the_shot": tips.Add(HoverTipFactory.FromCard<TheShot>(tk.Upgraded)); break;
-                                case "sadness": tips.Add(HoverTipFactory.FromCard<Sadness>()); break;
-                                case "wound": tips.Add(HoverTipFactory.FromCard<Wound>()); break;
-                                case "burn": tips.Add(HoverTipFactory.FromCard<Burn>()); break;
-                                case "dazed": tips.Add(HoverTipFactory.FromCard<Dazed>()); break;
-                                case "void": tips.Add(HoverTipFactory.FromCard<MegaCrit.Sts2.Core.Models.Cards.Void>()); break;
-                                case "slimed": tips.Add(HoverTipFactory.FromCard<Slimed>()); break;
-                                case "debris": tips.Add(HoverTipFactory.FromCard<Debris>()); break;
-                                case "curse_clumsy": tips.Add(HoverTipFactory.FromCard<Clumsy>()); break;
-                                case "curse_decay": tips.Add(HoverTipFactory.FromCard<Decay>()); break;
-                                case "curse_doubt": tips.Add(HoverTipFactory.FromCard<Doubt>()); break;
-                                case "curse_injury": tips.Add(HoverTipFactory.FromCard<Injury>()); break;
-                                case "curse_regret": tips.Add(HoverTipFactory.FromCard<Regret>()); break;
-                                case "curse_shame": tips.Add(HoverTipFactory.FromCard<Shame>()); break;
-                                case "curse_writhe": tips.Add(HoverTipFactory.FromCard<Writhe>()); break;
-                                case "curse_bad_luck": tips.Add(HoverTipFactory.FromCard<BadLuck>()); break;
-                                case "curse_debt": tips.Add(HoverTipFactory.FromCard<Debt>()); break;
-                                case "curse_normality": tips.Add(HoverTipFactory.FromCard<Normality>()); break;
-                            }
-                        }
+                        TryAddTokenHoverTip(tk.TokenId, tk.Upgraded, tips);
                         if (!string.IsNullOrEmpty(tk.EnchantId) && SsaSts2Executor.TryGetEnchantHoverTips(tk.EnchantId, 1, out var encTips))
                             tips.AddRange(encTips);
                         break;
-                    case ModifyCardOp { Kind: CardModKind.AddEthereal }: tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Ethereal)); break;
-                    case ModifyCardOp { Kind: CardModKind.AddRetain }: tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Retain)); break;
-                    case ModifyCardOp { Kind: CardModKind.AddSly }: tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Sly)); break;
-                    case CustomOp cu when SsaSts2Executor.TryGetCustomOpHoverTips(cu, out var cuTips):
-                        tips.AddRange(cuTips);
+                    case TransformCardsOp tr:
+                        TryAddTokenHoverTip(tr.TokenId, upgraded: false, tips);
                         break;
-                    case CustomOp { Namespace: "sts2", Opcode: "shoot_arrow" } or CustomOp { Namespace: "sts2", Opcode: "dislodge_arrows" }:
-                        if (Owner is not null) tips.Add(HoverTipFactory.ForArrow(Owner, false));
-                        tips.Add(HoverTipFactory.FromPower<ImpaledPower>());
+                    case ModifyCardOp mc:
+                        switch (mc.Kind)
+                        {
+                            case CardModKind.AddEthereal: tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Ethereal)); break;
+                            case CardModKind.AddRetain: tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Retain)); break;
+                            case CardModKind.AddSly: tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Sly)); break;
+                            case CardModKind.AddReplay: tips.Add(HoverTipFactory.Static(StaticHoverTip.ReplayStatic)); break;
+                        }
+                        break;
+                    case CheckCardOp cc:
+                        TryAddPredicateHoverTips(cc.PredicateId, tips);
+                        break;
+                    case SelectCardsOp sc:
+                        TryAddPredicateHoverTips(sc.PredicateId, tips);
+                        break;
+                    case FilterZoneOp fz:
+                        TryAddPredicateHoverTips(fz.PredicateId, tips);
+                        break;
+                    case SampleZoneOp sz:
+                        TryAddPredicateHoverTips(sz.PredicateId, tips);
+                        break;
+                    case ModifyCardCostRuleOp mcc:
+                        TryAddPredicateHoverTips(mcc.PredicateId, tips);
+                        break;
+                    case TurnCardMultiplierOp tcm:
+                        TryAddPredicateHoverTips(tcm.PredicateId, tips);
+                        break;
+                    case DamageMultiplierRuleOp dmr:
+                        if (string.Equals(dmr.ActorConditionId, "vulnerable", StringComparison.OrdinalIgnoreCase))
+                            tips.Add(HoverTipFactory.FromPower<VulnerablePower>());
+                        break;
+                    case QueryCounterOp qc:
+                        TryAddCounterHoverTips(qc.CounterId, tips);
+                        break;
+                    case ApplyRuleOp ar:
+                        TryAddRuleHoverTips(ar.RuleId, tips);
+                        break;
+                    case OnEventOp ev:
+                        switch (ev.EventId)
+                        {
+                            case "fatal": tips.Add(HoverTipFactory.Static(StaticHoverTip.Fatal)); break;
+                            case "card_exhausted" or "self_exhausted": tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Exhaust)); break;
+                            case "vulnerable_applied": tips.Add(HoverTipFactory.FromPower<VulnerablePower>()); break;
+                            case "block_gained": tips.Add(HoverTipFactory.Static(StaticHoverTip.Block)); break;
+                        }
+                        break;
+                    case CustomOp cu:
+                        if (SsaSts2Executor.TryGetCustomOpHoverTips(cu, out var cuTips))
+                            tips.AddRange(cuTips);
+                        else if (cu is { Namespace: "sts2", Opcode: "shoot_arrow" or "dislodge_arrows" })
+                        {
+                            if (Owner is not null) tips.Add(HoverTipFactory.ForArrow(Owner, false));
+                            tips.Add(HoverTipFactory.FromPower<ImpaledPower>());
+                        }
+                        else if (cu is { Namespace: "sts2", Opcode: "vanilla_op" or "vanilla_dmg_op" })
+                        {
+                            switch (cu.SymbolArgs.GetValueOrDefault("id"))
+                            {
+                                case "osty_damage" or "osty_damage_bonus_hp" or "osty_damage_bonus_max_hp" or "osty_all_damage" or "kill_osty" or "heal_osty":
+                                    tips.Add(HoverTipFactory.Static(StaticHoverTip.SummonStatic));
+                                    break;
+                                case "double_vuln_weak":
+                                    tips.Add(HoverTipFactory.FromPower<VulnerablePower>());
+                                    tips.Add(HoverTipFactory.FromPower<WeakPower>());
+                                    break;
+                                case "kill_enemies_at_doom_threshold" or "apply_doom_self" or "oblivion_doom_per_play":
+                                    tips.Add(HoverTipFactory.FromPower<DoomPower>());
+                                    break;
+                                case "trigger_poison_now":
+                                    tips.Add(HoverTipFactory.FromPower<PoisonPower>());
+                                    break;
+                            }
+                        }
                         break;
                 }
             }
             return IHoverTip.RemoveDupes(tips);
+        }
+    }
+
+    private void TryAddCustomKeywordFallbackTip(string keyword, List<IHoverTip> tips)
+    {
+        switch (keyword.ToLowerInvariant())
+        {
+            case "wah": tips.Add(HoverTipFactory.Static(StaticHoverTip.WahMelody)); break;
+            case "cho": tips.Add(HoverTipFactory.Static(StaticHoverTip.ChoMelody)); break;
+            case "ki": tips.Add(HoverTipFactory.Static(StaticHoverTip.KiMelody)); break;
+            case "shoot":
+                if (Owner is not null) tips.Add(HoverTipFactory.ForArrow(Owner, false));
+                break;
+        }
+    }
+
+    private void TryAddPowerHoverTip(string powerId, List<IHoverTip> tips)
+    {
+        if (SsaSts2Executor.TryGetPowerHoverTip(powerId, null, out var powerTip))
+        {
+            tips.Add(powerTip);
+            return;
+        }
+        switch (powerId)
+        {
+            case "vulnerable": tips.Add(HoverTipFactory.FromPower<VulnerablePower>()); break;
+            case "weak": tips.Add(HoverTipFactory.FromPower<WeakPower>()); break;
+            case "strength" or "strength_this_turn" or "strength_gain" or "strength_loss_this_turn":
+                tips.Add(HoverTipFactory.FromPower<StrengthPower>()); break;
+            case "vigor": tips.Add(HoverTipFactory.FromPower<VigorPower>()); break;
+            case "dexterity" or "dexterity_this_turn": tips.Add(HoverTipFactory.FromPower<DexterityPower>()); break;
+            case "thorns" or "thorns_this_turn": tips.Add(HoverTipFactory.FromPower<ThornsPower>()); break;
+            case "plating": tips.Add(HoverTipFactory.FromPower<PlatingPower>()); break;
+            case "poison": tips.Add(HoverTipFactory.FromPower<PoisonPower>()); break;
+            case "intangible": tips.Add(HoverTipFactory.FromPower<IntangiblePower>()); break;
+            case "stretch": tips.Add(HoverTipFactory.FromPower<StretchPower>()); break;
+            case "aim": tips.Add(HoverTipFactory.FromPower<AimPower>()); break;
+            case "focus" or "focus_this_turn": tips.Add(HoverTipFactory.FromPower<FocusPower>()); break;
+            case "doom": tips.Add(HoverTipFactory.FromPower<DoomPower>()); break;
+            case "impaled": tips.Add(HoverTipFactory.FromPower<ImpaledPower>()); break;
+            case "energy_next_turn": tips.Add(HoverTipFactory.ForEnergy(this)); break;
+            case "block_next_turn": tips.Add(HoverTipFactory.Static(StaticHoverTip.Block)); break;
+        }
+    }
+
+    private static void TryAddOrbHoverTip(string orbId, List<IHoverTip> tips)
+    {
+        if (SsaSts2Executor.TryGetOrbHoverTip(orbId, out var orbTip))
+        {
+            tips.Add(orbTip);
+            return;
+        }
+        switch (orbId)
+        {
+            case "lightning": tips.Add(HoverTipFactory.FromOrb<LightningOrb>()); break;
+            case "frost": tips.Add(HoverTipFactory.FromOrb<FrostOrb>()); break;
+            case "dark": tips.Add(HoverTipFactory.FromOrb<DarkOrb>()); break;
+            case "plasma": tips.Add(HoverTipFactory.FromOrb<PlasmaOrb>()); break;
+            case "glass": tips.Add(HoverTipFactory.FromOrb<GlassOrb>()); break;
+        }
+    }
+
+    private void TryAddResourceHoverTip(string resourceId, List<IHoverTip> tips)
+    {
+        if (SsaSts2Executor.TryGetResourceHoverTip(resourceId, this, out var rtTip))
+        {
+            tips.Add(rtTip);
+            return;
+        }
+        switch (resourceId)
+        {
+            case "energy": tips.Add(HoverTipFactory.ForEnergy(this)); break;
+            case "forge": tips.AddRange(HoverTipFactory.FromForge()); break;
+            case "osty_summon": tips.Add(HoverTipFactory.Static(StaticHoverTip.SummonStatic)); break;
+        }
+    }
+
+    private static void TryAddTokenHoverTip(string tokenId, bool upgraded, List<IHoverTip> tips)
+    {
+        if (SsaSts2Executor.TryGetTokenHoverTip(tokenId, upgraded, out var tokTip))
+        {
+            tips.Add(tokTip);
+            return;
+        }
+        switch (tokenId)
+        {
+            case "shiv": tips.Add(HoverTipFactory.FromCard<Shiv>(upgraded)); break;
+            case "soul": tips.Add(HoverTipFactory.FromCard<Soul>(upgraded)); break;
+            case "sweeping_gaze": tips.Add(HoverTipFactory.FromCard<SweepingGaze>(upgraded)); break;
+            case "giant_rock": tips.Add(HoverTipFactory.FromCard<GiantRock>(upgraded)); break;
+            case "fuel": tips.Add(HoverTipFactory.FromCard<Fuel>(upgraded)); break;
+            case "luminesce": tips.Add(HoverTipFactory.FromCard<Luminesce>(upgraded)); break;
+            case "sovereign_blade": tips.Add(HoverTipFactory.FromCard<SovereignBlade>(upgraded)); break;
+            case "minion_strike": tips.Add(HoverTipFactory.FromCard<MinionStrike>(upgraded)); break;
+            case "minion_dive_bomb": tips.Add(HoverTipFactory.FromCard<MinionDiveBomb>(upgraded)); break;
+            case "minion_sacrifice": tips.Add(HoverTipFactory.FromCard<MinionSacrifice>(upgraded)); break;
+            case "joy": tips.Add(HoverTipFactory.FromCard<Joy>(upgraded)); break;
+            case "the_shot": tips.Add(HoverTipFactory.FromCard<TheShot>(upgraded)); break;
+            case "sadness": tips.Add(HoverTipFactory.FromCard<Sadness>()); break;
+            case "wound": tips.Add(HoverTipFactory.FromCard<Wound>()); break;
+            case "burn": tips.Add(HoverTipFactory.FromCard<Burn>()); break;
+            case "dazed": tips.Add(HoverTipFactory.FromCard<Dazed>()); break;
+            case "void": tips.Add(HoverTipFactory.FromCard<MegaCrit.Sts2.Core.Models.Cards.Void>()); break;
+            case "slimed": tips.Add(HoverTipFactory.FromCard<Slimed>()); break;
+            case "debris": tips.Add(HoverTipFactory.FromCard<Debris>()); break;
+            case "curse_clumsy": tips.Add(HoverTipFactory.FromCard<Clumsy>()); break;
+            case "curse_decay": tips.Add(HoverTipFactory.FromCard<Decay>()); break;
+            case "curse_doubt": tips.Add(HoverTipFactory.FromCard<Doubt>()); break;
+            case "curse_injury": tips.Add(HoverTipFactory.FromCard<Injury>()); break;
+            case "curse_regret": tips.Add(HoverTipFactory.FromCard<Regret>()); break;
+            case "curse_shame": tips.Add(HoverTipFactory.FromCard<Shame>()); break;
+            case "curse_writhe": tips.Add(HoverTipFactory.FromCard<Writhe>()); break;
+            case "curse_bad_luck": tips.Add(HoverTipFactory.FromCard<BadLuck>()); break;
+            case "curse_debt": tips.Add(HoverTipFactory.FromCard<Debt>()); break;
+            case "curse_normality": tips.Add(HoverTipFactory.FromCard<Normality>()); break;
+        }
+    }
+
+    private static void TryAddPredicateHoverTips(string? predicateId, List<IHoverTip> tips)
+    {
+        switch (predicateId)
+        {
+            case "shiv": tips.Add(HoverTipFactory.FromCard<Shiv>()); break;
+            case "sadness": tips.Add(HoverTipFactory.FromCard<Sadness>()); break;
+            case "ethereal": tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Ethereal)); break;
+            case "gains_block": tips.Add(HoverTipFactory.Static(StaticHoverTip.Block)); break;
+            case "wah": tips.Add(HoverTipFactory.Static(StaticHoverTip.WahMelody)); break;
+            case "cho": tips.Add(HoverTipFactory.Static(StaticHoverTip.ChoMelody)); break;
+            case "ki": tips.Add(HoverTipFactory.Static(StaticHoverTip.KiMelody)); break;
+            case "wah_or_cho":
+                tips.Add(HoverTipFactory.Static(StaticHoverTip.WahMelody));
+                tips.Add(HoverTipFactory.Static(StaticHoverTip.ChoMelody));
+                break;
+            case "cho_or_ki":
+                tips.Add(HoverTipFactory.Static(StaticHoverTip.ChoMelody));
+                tips.Add(HoverTipFactory.Static(StaticHoverTip.KiMelody));
+                break;
+            case "wah_or_ki":
+                tips.Add(HoverTipFactory.Static(StaticHoverTip.WahMelody));
+                tips.Add(HoverTipFactory.Static(StaticHoverTip.KiMelody));
+                break;
+            case "melody":
+                tips.Add(HoverTipFactory.Static(StaticHoverTip.WahMelody));
+                tips.Add(HoverTipFactory.Static(StaticHoverTip.ChoMelody));
+                tips.Add(HoverTipFactory.Static(StaticHoverTip.KiMelody));
+                break;
+        }
+    }
+
+    private static void TryAddCounterHoverTips(string? counterId, List<IHoverTip> tips)
+    {
+        switch (counterId)
+        {
+            case "lightning_channeled_combat": tips.Add(HoverTipFactory.FromOrb<LightningOrb>()); break;
+            case "sadness_generated_combat": tips.Add(HoverTipFactory.FromCard<Sadness>()); break;
+            case "deck_cho_or_ki_count":
+                tips.Add(HoverTipFactory.Static(StaticHoverTip.ChoMelody));
+                tips.Add(HoverTipFactory.Static(StaticHoverTip.KiMelody));
+                break;
+            case "osty_attacks_this_turn" or "osty_attack_cards_owned" or "other_osty_attack_cards_owned":
+                tips.Add(HoverTipFactory.Static(StaticHoverTip.SummonStatic));
+                break;
+        }
+    }
+
+    private static void TryAddRuleHoverTips(string ruleId, List<IHoverTip> tips)
+    {
+        switch (ruleId)
+        {
+            case "retain_hand_this_turn":
+                tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Retain));
+                break;
+            case "silent_poison_extra_triggers":
+                tips.Add(HoverTipFactory.FromPower<PoisonPower>());
+                break;
+            case "silent_shiv_bonus_damage" or "silent_shivs_hit_all":
+                tips.Add(HoverTipFactory.FromCard<Shiv>());
+                break;
+            case "silent_shivs_retain":
+                tips.Add(HoverTipFactory.FromCard<Shiv>());
+                tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Retain));
+                break;
+            case "silent_played_skills_gain_sly":
+                tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Sly));
+                break;
+            case "silent_replay_next_skills":
+                tips.Add(HoverTipFactory.Static(StaticHoverTip.ReplayStatic));
+                break;
+            case "silent_double_block_this_turn" or "keep_block_next_turn" or "retain_block_between_turns":
+                tips.Add(HoverTipFactory.Static(StaticHoverTip.Block));
+                break;
+            case "regent_sovereign_blade_all":
+                tips.Add(HoverTipFactory.FromCard<SovereignBlade>());
+                break;
+            case "regent_sovereign_blade_block":
+                tips.Add(HoverTipFactory.FromCard<SovereignBlade>());
+                tips.Add(HoverTipFactory.Static(StaticHoverTip.Block));
+                break;
+            case "regent_sovereign_blade_replay":
+                tips.Add(HoverTipFactory.FromCard<SovereignBlade>());
+                tips.Add(HoverTipFactory.Static(StaticHoverTip.ReplayStatic));
+                break;
+            case "necro_calcify":
+                tips.Add(HoverTipFactory.Static(StaticHoverTip.SummonStatic));
+                break;
         }
     }
 
@@ -313,10 +547,19 @@ public abstract class SsaCardModel : CardModel
         var cardsTable = LocManager.Instance?.GetTable("cards");
         if (cardsTable is not null)
         {
+            var preview = SsaNativeDescriptionController.IsUpgradePreview;
+            var targetCard = preview && !IsUpgraded
+                ? (ResolveUpgradedSsaCard() ?? CurrentSsaCard)
+                : CurrentSsaCard;
+            var baseDiff = preview ? BaseSsaCard : null;
             cardsTable.MergeWith(new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 [Id.Entry + ".title"] = Title,
-                [Id.Entry + ".description"] = SsaRunManager.FormatDescription(CurrentSsaCard, chinese)
+                [Id.Entry + ".description"] = SsaRunManager.FormatDescription(
+                    targetCard,
+                    chinese,
+                    baseCardForUpgradeDiff: baseDiff,
+                    highlightChanges: preview)
             });
         }
         description.Add("energyPrefix", Pool.EnergyColorName);
@@ -330,6 +573,17 @@ public abstract class SsaCardModel : CardModel
         _turnModifiedCard = null;
         LastSeriesPrePlayCommit = null;
         if (!IsUpgraded) _upgradedSsaCard = null;
+    }
+
+    protected override void AfterDowngraded()
+    {
+        base.AfterDowngraded();
+        if (!IsUpgraded)
+        {
+            _upgradedSsaCard = null;
+            _combatModifiedCard = null;
+            _turnModifiedCard = null;
+        }
     }
 
     protected override async Task OnPlay(PlayerChoiceContext choiceContext, CardPlay cardPlay)
@@ -363,12 +617,15 @@ public abstract class SsaCardModel : CardModel
         return base.ModifyCardPlayResultLocation(card, isAutoPlay, resources, location);
     }
 
+    private SsaCard? ResolveUpgradedSsaCard() =>
+        SsaRunManager.TryGetSavedUpgrade(CharacterId, Slot, out var savedUpgraded)
+            ? savedUpgraded
+            : SsaRunManager.UpgradeRewriter.GenerateCandidates(BaseSsaCard).FirstOrDefault()?.UpgradedCard;
+
     protected override void OnUpgrade()
     {
         var baseCard = BaseSsaCard;
-        var upgraded = SsaRunManager.TryGetSavedUpgrade(CharacterId, Slot, out var savedUpgraded)
-            ? savedUpgraded
-            : SsaRunManager.UpgradeRewriter.GenerateCandidates(baseCard).FirstOrDefault()?.UpgradedCard;
+        var upgraded = ResolveUpgradedSsaCard();
         if (upgraded is null) return;
 
         _upgradedSsaCard = upgraded;

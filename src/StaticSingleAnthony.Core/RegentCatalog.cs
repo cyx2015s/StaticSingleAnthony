@@ -120,7 +120,7 @@ public static class RegentCatalog
                 VanillaOp("double_sovereign_blade_target", target: tgt))),
 
             Skl("Convergence", "汇流", "Convergence", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
-                VanillaOp("retain_hand_this_turn"),
+                new ApplyRuleOp("retain_hand_this_turn"),
                 new ModifyPowerOp(Player, "energy_next_turn", C(1)),
                 new ModifyPowerOp(Player, "star_next_turn", C(1)))),
 
@@ -262,8 +262,19 @@ public static class RegentCatalog
                 new DealDamageOp(tgt, C(4), V(cnt), DamageProps.Powered))),
 
             Atk("MakeItSo", "如此甚好", "Make It So", 0, CardRarity.Rare, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
-                new DealDamageOp(tgt, C(6), C(1, false), DamageProps.Powered),
-                VanillaOp("return_after_skills_played", 3))),
+                new DealDamageOp(tgt, C(6), C(1, false), DamageProps.Powered)),
+                passives: SsaRegion.FromOps(
+                    GuardCardEvent("card_played", EventLifetime.WhileInZone, "skill",
+                    [
+                        new QueryCounterOp("skills_played_this_turn", cnt),
+                        new CompareIntOp(V(cnt), CompareOp.GreaterThan, C(0, false), cond),
+                        new IfOp(cond, SsaRegion.FromOps(
+                            new RatioScaleOp(cnt, 1, 3, scaled, UpgradableMultiplier: false, UpgradableDivisor: false),
+                            new RatioScaleOp(scaled, 3, 1, sum, UpgradableMultiplier: false, UpgradableDivisor: false),
+                            new CompareIntOp(V(cnt), CompareOp.Equal, V(sum), Val("%cond_mod", SsaType.Bool)),
+                            new IfOp(Val("%cond_mod", SsaType.Bool), SsaRegion.FromOps(
+                                new MoveCardsOp(SelfCard, ZoneId.Hand, ZoneId.Discard)))))
+                    ], requiredSelfZone: ZoneId.Discard))),
 
             Skl("ManifestAuthority", "君权自授", "Manifest Authority", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(7), DamageProps.Powered),
@@ -362,7 +373,7 @@ public static class RegentCatalog
 
             Skl("Resonance", "共鸣", "Resonance", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new ModifyPowerOp(Player, "strength", C(1)),
-                VanillaOp("enemies_lose_strength", 1)), starCost: 2),
+                new ModifyPowerOp(AllEnemies, "strength", C(-1))), starCost: 2),
 
             Skl("RoyalGamble", "胜券在王", "Royal Gamble", 0, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainResourceOp("star", C(9))), [CardKeyword.Exhaust], starCost: 5),

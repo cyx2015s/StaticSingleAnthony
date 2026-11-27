@@ -67,7 +67,7 @@ internal static class SsaRitsuLibSettingsBridge
                         "Visual-only options that never alter vanilla card execution, saves, or multiplayer determinism.")))
                     .AddToggle(
                         "rewrite_vanilla_cards",
-                        Txt(() => L("按照 SSA 规则重绘原版卡面描述", "Rewrite Vanilla Descriptions via SSA")),
+                        Txt(() => L("按照 SSA 规则重绘原版卡面（分解仅作参考）", "Rewrite Vanilla Descriptions via SSA (Reference Only)")),
                         ModSettingsBindings.Callback(
                             ModId,
                             "rewrite_vanilla_cards",
@@ -76,8 +76,8 @@ internal static class SsaRitsuLibSettingsBridge
                             SsaModSettings.Save,
                             SaveScope.Global),
                         Txt(() => L(
-                            "开启后仅在卡面 UI 层按 StaticSingleAnthony SSA 分解规则重新描述原版卡牌效果，不改变实际机制（即时生效）。",
-                            "Visual-only toggle that renders vanilla cards using SSA decomposition phrasing without altering gameplay.")))));
+                            "仅作参考：按 StaticSingleAnthony SSA 分解规则重绘原版卡面描述，可能存在细微误差，不影响原版卡牌的实际效果（即时生效）。",
+                            "Reference only: renders vanilla cards via SSA decomposition phrasing (may have minor discrepancies) without affecting actual gameplay.")))));
 
             IsRegistered = true;
             Log.Info("[StaticSingleAnthony] Registered Mod Settings page with RitsuLib.");

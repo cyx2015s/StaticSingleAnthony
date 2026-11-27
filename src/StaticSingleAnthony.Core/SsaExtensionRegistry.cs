@@ -192,15 +192,17 @@ public sealed class ShootArrowCustomOpHandler : ICustomOpHandler
         int damage,
         int hits = 1,
         int arrows = 1,
-        SsaRegion? followUp = null) =>
-        Create(target, damage, new IntExpr.Const(hits, Upgradable: false), arrows, followUp);
+        SsaRegion? followUp = null,
+        SsaValue? dealtResult = null) =>
+        Create(target, damage, new IntExpr.Const(hits, Upgradable: false), arrows, followUp, dealtResult);
 
     public static CustomOp Create(
         TargetExpr target,
         int damage,
         IntExpr hits,
         int arrows = 1,
-        SsaRegion? followUp = null)
+        SsaRegion? followUp = null,
+        SsaValue? dealtResult = null)
     {
         var regions = followUp is { Operations.Count: > 0 }
             ? new Dictionary<string, SsaRegion>(StringComparer.Ordinal) { ["follow_up"] = followUp }
@@ -216,7 +218,7 @@ public sealed class ShootArrowCustomOpHandler : ICustomOpHandler
             },
             new Dictionary<string, SsaValue>(StringComparer.Ordinal),
             new Dictionary<string, string>(StringComparer.Ordinal),
-            Result: null,
+            Result: dealtResult,
             Regions: regions,
             TargetArgs: new Dictionary<string, TargetExpr>(StringComparer.Ordinal) { ["target"] = target });
     }

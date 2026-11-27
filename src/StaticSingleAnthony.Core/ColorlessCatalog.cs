@@ -91,11 +91,13 @@ public static class ColorlessCatalog
 
             Pwr("Entropy", "熵", "Entropy", 1, CardRarity.Rare, () => SsaRegion.FromOps(
                 new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
-                    VanillaOp("transform_selected_hand_card")), Algebra: PowerAlgebraKind.AdditiveGroup))),
+                    new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, C(1, false), "any", sel),
+                    new SamplePoolOp("current_character_pool", C(1, false), "any", rnd),
+                    new TransformCardsOp(sel, "", TargetCardOrBag: rnd)), Algebra: PowerAlgebraKind.AdditiveGroup))),
 
             Skl("Equilibrium", "均衡", "Equilibrium", 2, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(13), DamageProps.Powered),
-                VanillaOp("retain_hand_this_turn"))),
+                new ApplyRuleOp("retain_hand_this_turn"))),
 
             Pwr("EternalArmor", "永恒铠甲", "Eternal Armor", 3, CardRarity.Rare, () => SsaRegion.FromOps(
                 new ModifyPowerOp(Player, "plating", C(9)))),
@@ -122,7 +124,8 @@ public static class ColorlessCatalog
                 new IfOp(cond, SsaRegion.FromOps(new GainResourceOp("gold", C(20)))))),
 
             Skl("HiddenGem", "未掘宝石", "Hidden Gem", 1, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
-                VanillaOp("give_random_draw_replay", 2))),
+                new SampleZoneOp(ZoneId.Draw, C(1, false), "no_replay", bag),
+                new ModifyCardOp(bag, CardModKind.AddReplay, C(2), CardModLifetime.Combat))),
 
             Skl("Impatience", "急躁", "Impatience", 0, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new FilterZoneOp(ZoneId.Hand, "attack", bag),
@@ -136,14 +139,16 @@ public static class ColorlessCatalog
 
             Atk("Jackpot", "大奖", "Jackpot", 3, CardRarity.Rare, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(25), C(1, false), DamageProps.Powered),
-                VanillaOp("add_random_zero_cost_hand", 3))),
+                new SamplePoolOp("current_character_pool", C(3), "zero_cost", toks),
+                new MoveCardsOp(toks, ZoneId.Hand))),
 
             Skl("MasterOfStrategy", "战略大师", "Master of Strategy", 0, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
                 new DrawCardsOp(C(3))), [CardKeyword.Exhaust]),
 
             Pwr("Mayhem", "乱战", "Mayhem", 2, CardRarity.Rare, () => SsaRegion.FromOps(
                 new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
-                    VanillaOp("play_top_draw_card")), Algebra: PowerAlgebraKind.AdditiveGroup))),
+                    new PeekZoneOp(ZoneId.Draw, ZoneEdge.Top, C(1, false), bag),
+                    new AutoPlayOp(bag)), Algebra: PowerAlgebraKind.AdditiveGroup))),
 
             Atk("MindBlast", "心灵震慑", "Mind Blast", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new FilterZoneOp(ZoneId.Draw, "any", bag),
@@ -168,7 +173,7 @@ public static class ColorlessCatalog
 
             Atk("Omnislice", "万向斩", "Omnislice", 0, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(8), C(1, false), DamageProps.Powered, DealtResult: cnt),
-                VanillaOp("damage_other_enemies_equal"))),
+                new DealDamageOp(new TargetExpr.AllOtherEnemies(((TargetExpr.SelectedEnemy)tgt).EnemyVar), V(cnt), C(1, false), DamageProps.Unpowered))),
 
             Pwr("Panache", "神气制胜", "Panache", 0, CardRarity.Uncommon, () => SsaRegion.FromOps(
                 new OnEventOp("card_played", EventLifetime.Combat, SsaRegion.WithParams([evCard],
@@ -227,7 +232,7 @@ public static class ColorlessCatalog
 
             Atk("Salvo", "箭雨", "Salvo", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(10), C(1, false), DamageProps.Powered),
-                VanillaOp("retain_hand_this_turn"))),
+                new ApplyRuleOp("retain_hand_this_turn"))),
 
             Skl("Scrawl", "潦草急就", "Scrawl", 1, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
                 new QueryStatOp(Player, "hand_space", cnt),
