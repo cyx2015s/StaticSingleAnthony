@@ -44,7 +44,9 @@ public static class NecrobinderCatalog
             Atk("BansheesCry", "女妖之嚎", "Banshee's Cry", 9, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
                 new DealDamageOp(AllEnemies, C(33), C(1, false), DamageProps.Powered),
                 new QueryCounterOp("ethereal_cards_played_combat", cnt),
-                new ModifyCardOp(SelfCard, CardModKind.CostDelta, V(cnt), CardModLifetime.Combat))),
+                new RatioScaleOp(cnt, 2, 1, scaled, UpgradableMultiplier: false, UpgradableDivisor: false),
+                new SubIntOp(C(0, false), V(scaled), sum),
+                new ModifyCardOp(SelfCard, CardModKind.CostDelta, V(sum), CardModLifetime.Combat))),
 
             Atk("BlightStrike", "荒疫打击", "Blight Strike", 1, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(8), C(1, false), DamageProps.Powered, DealtResult: cnt),
@@ -74,6 +76,7 @@ public static class NecrobinderCatalog
             Pwr("CallOfTheVoid", "虚空之唤", "Call of the Void", 1, CardRarity.Rare, () => SsaRegion.FromOps(
                 new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
                     new SamplePoolOp("current_character_pool", C(1), "any", toks),
+                    new ModifyCardOp(toks, CardModKind.AddEthereal, C(1, false), CardModLifetime.Combat),
                     new MoveCardsOp(toks, ZoneId.Hand)), Algebra: PowerAlgebraKind.AdditiveGroup))),
 
             Skl("CaptureSpirit", "捕捉灵魂", "Capture Spirit", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
@@ -104,11 +107,22 @@ public static class NecrobinderCatalog
                 new ModifyPowerOp(AllEnemies, "doom", C(21)),
                 new ModifyPowerOp(AllEnemies, "weak", C(1)))),
 
-            Skl("DeathsDoor", "死亡之门", "Death's Door", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
-                new GainBlockOp(Player, C(6), DamageProps.Powered),
-                new QueryStatOp(Player, "doom_applied_this_turn", st),
-                new CompareIntOp(V(st), CompareOp.GreaterThan, C(0, false), cond),
-                new IfOp(cond, SsaRegion.FromOps(new GainBlockOp(Player, C(6), DamageProps.Powered))))),
+            Skl("DeathsDoor", "死亡之门", "Death's Door", 1, CardRarity.Uncommon, TargetMode.Other, _ =>
+            {
+                var t2 = Val("%t2", SsaType.Int);
+                var f0 = Val("%f0", SsaType.Int);
+                var bonus = Val("%bonus_blk", SsaType.Int);
+                var totalCnt = Val("%blk_cnt", SsaType.Int);
+                return SsaRegion.FromOps(
+                    new QueryStatOp(Player, "doom_applied_this_turn", st),
+                    new CompareIntOp(V(st), CompareOp.GreaterThan, C(0, false), cond),
+                    new IfOp(cond,
+                        Then: SsaRegion.FromOps(new AddIntOp(C(2, false), C(0, false), t2), new YieldOp(t2)),
+                        Else: SsaRegion.FromOps(new AddIntOp(C(0, false), C(0, false), f0), new YieldOp(f0)),
+                        Result: bonus),
+                    new AddIntOp(C(1, false), V(bonus), totalCnt),
+                    new RepeatOp(V(totalCnt), SsaRegion.FromOps(new GainBlockOp(Player, C(6), DamageProps.Powered))));
+            }),
 
             Atk("Debilitate", "摧残", "Debilitate", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(10), C(1, false), DamageProps.Powered),
@@ -241,7 +255,7 @@ public static class NecrobinderCatalog
                 new GainResourceOp("energy", C(3)),
                 new DrawCardsOp(C(2)),
                 new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
-                    VanillaOp("apply_doom_self", 1)), Algebra: PowerAlgebraKind.AdditiveGroup))),
+                    VanillaOp("apply_doom_self", 3, upgradable: false)), Algebra: PowerAlgebraKind.AdditiveGroup))),
 
             Skl("NoEscape", "无处可逃", "No Escape", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new QueryPowerOp(tgt, "doom", cnt),
@@ -250,9 +264,7 @@ public static class NecrobinderCatalog
                 new ModifyPowerOp(tgt, "doom", V(sum)))),
 
             Skl("Oblivion", "湮灭", "Oblivion", 0, CardRarity.Rare, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
-                new ModifyPowerOp(tgt, "doom", C(3)),
-                new OnEventOp("card_played", EventLifetime.ThisTurn, SsaRegion.WithParams([evCard],
-                    new ModifyPowerOp(AllEnemies, "doom", C(3)))))),
+                VanillaOp("oblivion_doom_per_play", 3, target: tgt))),
 
             Pwr("Pagestorm", "书页风暴", "Pagestorm", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
                 new OnEventOp("ethereal_drawn", EventLifetime.Combat, SsaRegion.FromOps(
@@ -280,7 +292,9 @@ public static class NecrobinderCatalog
                 new ModifyPowerOp(tgt, "vulnerable", C(2))), [CardKeyword.Exhaust]),
 
             Atk("Rattle", "猛晃", "Rattle", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
-                VanillaOp("osty_damage", 7, target: tgt, isDamage: true))),
+                new QueryCounterOp("osty_attacks_this_turn", cnt),
+                new AddIntOp(C(1, false), V(cnt), sum),
+                new RepeatOp(V(sum), SsaRegion.FromOps(VanillaOp("osty_damage", 7, target: tgt, isDamage: true))))),
 
             Skl("Reanimate", "死者苏生", "Reanimate", 3, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainResourceOp("osty_summon", C(20))), [CardKeyword.Exhaust]),
@@ -289,8 +303,9 @@ public static class NecrobinderCatalog
                 new DealDamageOp(tgt, C(27), C(1, false), DamageProps.Powered)), [CardKeyword.Retain]),
 
             Pwr("ReaperForm", "死神形态", "Reaper Form", 3, CardRarity.Rare, () => SsaRegion.FromOps(
-                new OnEventOp("attack_unblocked_damage", EventLifetime.Combat, SsaRegion.WithParams([evActor],
-                    VanillaOp("apply_event_dmg_as_doom", target: new TargetExpr.BoundActor(evActor))),
+                new OnEventOp("attack_damages_enemy", EventLifetime.Combat, SsaRegion.WithParams([evActor],
+                    new QueryStatOp(Player, "event_amount", st),
+                    new ModifyPowerOp(new TargetExpr.BoundActor(evActor), "doom", V(st))),
                     Algebra: PowerAlgebraKind.AdditiveGroup))),
 
             Atk("Reave", "剥夺", "Reave", 1, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
@@ -358,13 +373,13 @@ public static class NecrobinderCatalog
             Atk("Snap", "响指", "Snap", 1, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 VanillaOp("osty_damage", 7, target: tgt, isDamage: true),
                 new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, C(1, false), "any", sel),
-                VanillaOp("grant_retain_selected"))),
+                new ModifyCardOp(sel, CardModKind.AddRetain, C(1, false), CardModLifetime.Combat))),
 
             Atk("SoulStorm", "灵魂风暴", "Soul Storm", 1, CardRarity.Rare, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new FilterZoneOp(ZoneId.Exhaust, "soul", bag),
                 new CountBagOp(bag, cnt),
                 new RatioScaleOp(cnt, 4, 1, scaled),
-                new AddIntOp(C(1), V(scaled), sum),
+                new AddIntOp(C(9), V(scaled), sum),
                 new DealDamageOp(tgt, V(sum), C(1, false), DamageProps.Powered))),
 
             Atk("Sow", "播种", "Sow", 1, CardRarity.Common, TargetMode.Other, _ => SsaRegion.FromOps(
@@ -379,7 +394,10 @@ public static class NecrobinderCatalog
                 VanillaOp("heal_osty", 5)), [CardKeyword.Retain]),
 
             Atk("Squeeze", "榨取", "Squeeze", 3, CardRarity.Rare, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
-                VanillaOp("osty_damage", 25, target: tgt, isDamage: true))),
+                new QueryCounterOp("other_osty_attack_cards_owned", cnt),
+                new RatioScaleOp(cnt, 5, 1, scaled),
+                new AddIntOp(C(25), V(scaled), sum),
+                VanillaOp("osty_damage", target: tgt, isDamage: true, amountExpr: V(sum)))),
 
             Atk("StrikeNecrobinder", "打击", "Strike", 1, CardRarity.Basic, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(6), C(1, false), DamageProps.Powered))),

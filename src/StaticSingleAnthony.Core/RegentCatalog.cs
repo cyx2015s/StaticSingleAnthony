@@ -67,7 +67,7 @@ public static class RegentCatalog
                 new GainResourceOp("forge", C(5))), [CardKeyword.Exhaust]),
 
             Pwr("BlackHole", "黑洞", "Black Hole", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
-                new OnEventOp("star_spent", EventLifetime.Combat, SsaRegion.FromOps(
+                new OnEventOp("star_gained_or_spent", EventLifetime.Combat, SsaRegion.FromOps(
                     new DealDamageOp(AllEnemies, C(3), C(1, false), DamageProps.Unpowered)), Algebra: PowerAlgebraKind.AdditiveGroup))),
 
             Atk("Bombardment", "轰击", "Bombardment", 3, CardRarity.Rare, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
@@ -91,9 +91,16 @@ public static class RegentCatalog
                 new SelectCardsOp(ZoneId.Draw, SelectionMode.Exact, C(2, false), "any", sel),
                 new TransformCardsOp(sel, "minion_dive_bomb"))),
 
-            Pwr("ChildOfTheStars", "群星之子", "Child of the Stars", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
-                new OnEventOp("star_spent", EventLifetime.Combat, SsaRegion.FromOps(
-                    new GainBlockOp(Player, C(2), DamageProps.Unpowered)), Algebra: PowerAlgebraKind.AdditiveGroup))),
+            Pwr("ChildOfTheStars", "群星之子", "Child of the Stars", 1, CardRarity.Uncommon, () =>
+            {
+                var evAmt = Val("%ev_amt", SsaType.Int);
+                var scaledBlk = Val("%scaled_blk", SsaType.Int);
+                return SsaRegion.FromOps(
+                    new OnEventOp("star_spent", EventLifetime.Combat, SsaRegion.FromOps(
+                        new QueryStatOp(Player, "event_amount", evAmt),
+                        new RatioScaleOp(evAmt, 2, 1, scaledBlk, UpgradableMultiplier: true, UpgradableDivisor: false),
+                        new GainBlockOp(Player, V(scaledBlk), DamageProps.Unpowered)), Algebra: PowerAlgebraKind.AdditiveGroup));
+            }),
 
             Skl("CloakOfStars", "群星斗篷", "Cloak of Stars", 0, CardRarity.Common, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(7), DamageProps.Powered)), starCost: 1),
@@ -120,7 +127,7 @@ public static class RegentCatalog
             Skl("CosmicIndifference", "宇宙冷漠", "Cosmic Indifference", 1, CardRarity.Common, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(6), DamageProps.Powered),
                 new SelectCardsOp(ZoneId.Discard, SelectionMode.Exact, C(1, false), "any", sel),
-                VanillaOp("put_selected_on_draw_top"))),
+                new MoveCardsOp(sel, ZoneId.Draw, ZoneId.Discard, ZoneEdge.Top))),
 
             Atk("CrashLanding", "迫降", "Crash Landing", 1, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
                 new DealDamageOp(AllEnemies, C(21), C(1, false), DamageProps.Powered),
@@ -141,7 +148,7 @@ public static class RegentCatalog
             Skl("DecisionsDecisions", "抉择，抉择", "Decisions, Decisions", 0, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
                 new DrawCardsOp(C(3)),
                 new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, C(1, false), "skill", sel),
-                new ReplayCardOp(sel, C(2, false))), [CardKeyword.Exhaust], starCost: 6),
+                new RepeatOp(C(3, false), SsaRegion.FromOps(new AutoPlayOp(sel)))), [CardKeyword.Exhaust], starCost: 6),
 
             Skl("DefendRegent", "防御", "Defend", 1, CardRarity.Basic, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(5), DamageProps.Powered))),
@@ -184,7 +191,7 @@ public static class RegentCatalog
             Skl("Glimmer", "微光", "Glimmer", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new DrawCardsOp(C(3)),
                 new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, C(1, false), "any", sel),
-                VanillaOp("put_selected_on_draw_top"))),
+                new MoveCardsOp(sel, ZoneId.Draw, ZoneId.Hand, ZoneEdge.Top))),
 
             Skl("Glitterstream", "流光溢彩", "Glitterstream", 2, CardRarity.Common, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(11), DamageProps.Powered),
@@ -196,7 +203,7 @@ public static class RegentCatalog
                 new ModifyPowerOp(Player, "draw_next_turn", C(1)))),
 
             Skl("Guards", "护驾！！！", "GUARDS!!!", 2, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
-                new SelectCardsOp(ZoneId.Hand, SelectionMode.UpTo, C(5, false), "any", sel),
+                new SelectCardsOp(ZoneId.Hand, SelectionMode.UpTo, C(99, false), "any", sel),
                 new TransformCardsOp(sel, "minion_sacrifice")), [CardKeyword.Exhaust]),
 
             Atk("GuidingStar", "引导之星", "Guiding Star", 1, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
@@ -280,9 +287,30 @@ public static class RegentCatalog
             Pwr("NeutronAegis", "中子护盾", "Neutron Aegis", 1, CardRarity.Rare, () => SsaRegion.FromOps(
                 new ModifyPowerOp(Player, "plating", C(8))), starCost: 5),
 
-            Pwr("Orbit", "环绕轨道", "Orbit", 2, CardRarity.Uncommon, () => SsaRegion.FromOps(
-                new OnEventOp("energy_spent", EventLifetime.Combat, SsaRegion.FromOps(
-                    new GainResourceOp("energy", C(1))), Algebra: PowerAlgebraKind.AdditiveGroup))),
+            Pwr("Orbit", "环绕轨道", "Orbit", 2, CardRarity.Uncommon, () =>
+            {
+                var cur = Val("%cur", SsaType.Int);
+                var evAmt = Val("%ev_amt", SsaType.Int);
+                var used = Val("%used", SsaType.Int);
+                return SsaRegion.FromOps(
+                    new OnEventOp("energy_spent", EventLifetime.Combat, SsaRegion.FromOps(
+                        new ReadStateOp("spent", cur),
+                        new QueryStatOp(Player, "event_amount", evAmt),
+                        new AddIntOp(V(cur), V(evAmt), sum),
+                        new RatioScaleOp(sum, 1, 4, cnt, UpgradableMultiplier: false, UpgradableDivisor: false),
+                        new RatioScaleOp(cnt, 4, 1, used, UpgradableMultiplier: false, UpgradableDivisor: false),
+                        new SubIntOp(V(sum), V(used), scaled),
+                        new WriteStateOp("spent", V(scaled)),
+                        new ReadStateOp("amt", st),
+                        new RepeatOp(V(cnt), SsaRegion.FromOps(
+                            new GainResourceOp("energy", V(st))))),
+                        Algebra: PowerAlgebraKind.AdditiveGroup,
+                        StateSlots:
+                        [
+                            new PowerStateSlot("spent", SsaType.Int, C(0, false)),
+                            new PowerStateSlot("amt", SsaType.Int, C(1, false), ExposedAsAmount: true)
+                        ]));
+            }),
 
             Pwr("PaleBlueDot", "暗淡蓝点", "Pale Blue Dot", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
                 new OnEventOp("turn_end", EventLifetime.Combat, SsaRegion.FromOps(
@@ -296,7 +324,7 @@ public static class RegentCatalog
 
             Skl("ParticleWall", "粒子墙", "Particle Wall", 0, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(9), DamageProps.Powered),
-                VanillaOp("return_this_to_hand")), starCost: 2),
+                new MoveCardsOp(SelfCard, ZoneId.Hand, ZoneId.Play)), starCost: 2),
 
             Skl("Patter", "星星点点", "Patter", 1, CardRarity.Common, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(8), DamageProps.Powered),
@@ -306,7 +334,7 @@ public static class RegentCatalog
                 new DealDamageOp(tgt, C(10), C(1, false), DamageProps.Powered),
                 new DrawCardsOp(C(1)),
                 new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, C(1, false), "any", sel),
-                VanillaOp("put_selected_on_draw_top"))),
+                new MoveCardsOp(sel, ZoneId.Draw, ZoneId.Hand, ZoneEdge.Top))),
 
             Pwr("PillarOfCreation", "创世之柱", "Pillar of Creation", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
                 new OnEventOp("card_generated", EventLifetime.Combat, SsaRegion.WithParams([evCard],
@@ -316,7 +344,9 @@ public static class RegentCatalog
                 new DrawCardsOp(C(6)))),
 
             Skl("Quasar", "类星体", "Quasar", 0, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
-                VanillaOp("choose_colorless_to_hand", 3)), starCost: 2),
+                new SamplePoolOp("colorless_pool", C(3, false), "any", toks),
+                new SelectFromBagOp(toks, C(1, false), sel),
+                new MoveCardsOp(sel, ZoneId.Hand)), starCost: 2),
 
             Atk("Radiate", "辐射", "Radiate", 0, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new QueryCounterOp("stars_gained_this_turn", cnt),
@@ -350,7 +380,7 @@ public static class RegentCatalog
             Atk("ShiningStrike", "明耀打击", "Shining Strike", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(8), C(1, false), DamageProps.Powered),
                 new GainResourceOp("star", C(2)),
-                VanillaOp("put_this_on_draw_top"))),
+                new MoveCardsOp(SelfCard, ZoneId.Draw, ZoneId.Play, ZoneEdge.Top))),
 
             Atk("SolarStrike", "太阳打击", "Solar Strike", 1, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(9), C(1, false), DamageProps.Powered),

@@ -212,6 +212,17 @@ public static class SsaValidator
             case AddIntOp add when add.Result.Type != SsaType.Int:
                 errors.Add($"AddIntOp result must be Int, got {add.Result.Type}.");
                 break;
+            case SubIntOp sub when sub.Result.Type != SsaType.Int:
+                errors.Add($"SubIntOp result must be Int, got {sub.Result.Type}.");
+                break;
+            case SelectFromBagOp sfb:
+                if (sfb.SourceBag.Type != SsaType.CardBag)
+                    errors.Add($"SelectFromBagOp SourceBag must be CardBag, got {sfb.SourceBag.Type}.");
+                if (sfb.Count is IntExpr.Const { Value: <= 0 })
+                    errors.Add("SelectFromBagOp must request a positive count.");
+                if (sfb.Result.Type != SsaType.CardBag)
+                    errors.Add($"SelectFromBagOp result must be CardBag, got {sfb.Result.Type}.");
+                break;
             case RequireResourceOp rr when rr.Result.Type != SsaType.Bool:
                 errors.Add($"RequireResourceOp result must be Bool, got {rr.Result.Type}.");
                 break;

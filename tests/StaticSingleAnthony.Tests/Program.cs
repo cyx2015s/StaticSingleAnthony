@@ -2034,7 +2034,7 @@ Console.WriteLine("\n=== 10. Keyword Multipliers, Sly Template Cost, Fatal 0.18,
     // Fool melodies: 2x Wah + 1x Cho = 2 distinct melodies this turn
     var wahCard = new SsaCard(new CardShell("t_wah", "哇", "Wah", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], ["wah"]),
         SsaCard.DefaultEnvironment(TargetMode.Other), SsaRegion.FromOps(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(2), DamageProps.Powered)));
-    var choCard = new SsaCard(new CardShell("t_cho", "乔", "Cho", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], ["cho"]),
+    var choCard = new SsaCard(new CardShell("t_cho", "啾", "Cho", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], ["cho"]),
         SsaCard.DefaultEnvironment(TargetMode.Other), SsaRegion.FromOps(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(2), DamageProps.Powered)));
     interp107.PlayCard(rt107, new MockCardInstance(wahCard));
     interp107.PlayCard(rt107, new MockCardInstance(wahCard));
@@ -2454,10 +2454,14 @@ Console.WriteLine("\n=== 10. Keyword Multipliers, Sly Template Cost, Fatal 0.18,
             new ModifyCardOp(retBag, CardModKind.SetCost, new IntExpr.Const(0, false), CardModLifetime.ThisTurn)));
     var retZh = printer.RenderChinese(retrieveFmt);
     var retEn = printer.RenderEnglish(retrieveFmt);
-    Assert(retZh.Contains("将弃牌堆中的1张牌放入手牌。", StringComparison.Ordinal) && retZh.Contains("本回合该牌的耗能变为0。", StringComparison.Ordinal),
-        $"Discard retrieve + cost 0 ZH must avoid duplicate zone & use pronoun: {retZh}");
-    Assert(retEn.Contains("It costs 0 this turn.", StringComparison.Ordinal),
-        $"Discard retrieve + cost 0 EN must use pronoun: {retEn}");
+    Assert(retZh.Contains("选择弃牌堆中的1张牌。", StringComparison.Ordinal)
+        && retZh.Contains("将该牌放入手牌。", StringComparison.Ordinal)
+        && retZh.Contains("本回合该牌的耗能变为0。", StringComparison.Ordinal),
+        $"Discard retrieve + cost 0 ZH must emit producer then pronouns without duplicate zone: {retZh}");
+    Assert(retEn.Contains("Choose 1 card in your Discard Pile.", StringComparison.Ordinal)
+        && retEn.Contains("Put that card into your Hand.", StringComparison.Ordinal)
+        && retEn.Contains("It costs 0 this turn.", StringComparison.Ordinal),
+        $"Discard retrieve + cost 0 EN must emit producer then pronouns: {retEn}");
 
     var xShackles = new SsaCard(
         new CardShell("t_xsh", "萎靡", "Malaise", -1, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], [], HasEnergyCostX: true),
@@ -2644,9 +2648,22 @@ Console.WriteLine("\n=== 8. All Vanilla Catalogs SSA Lowering, Naming & Portrait
     Assert(VanillaCatalogRegistry.Defect.Count == 86, $"Defect expected 86, got {VanillaCatalogRegistry.Defect.Count}.");
     Assert(VanillaCatalogRegistry.Necrobinder.Count == 86, $"Necrobinder expected 86, got {VanillaCatalogRegistry.Necrobinder.Count}.");
     Assert(VanillaCatalogRegistry.Regent.Count == 86, $"Regent expected 86, got {VanillaCatalogRegistry.Regent.Count}.");
+    Assert(VanillaCatalogRegistry.Fool.Count == 85, $"Fool expected 85, got {VanillaCatalogRegistry.Fool.Count}.");
     Assert(VanillaCatalogRegistry.Colorless.Count == 52, $"Colorless expected 52, got {VanillaCatalogRegistry.Colorless.Count}.");
-    Assert(VanillaCatalogRegistry.AllEntries.Count == 481, $"Total expected 481, got {VanillaCatalogRegistry.AllEntries.Count}.");
-    Assert(VanillaNamePartsCatalog.Count == 481, $"NameParts expected 481, got {VanillaNamePartsCatalog.Count}.");
+    Assert(VanillaCatalogRegistry.AllEntries.Count == 566, $"Total expected 566, got {VanillaCatalogRegistry.AllEntries.Count}.");
+    Assert(VanillaNamePartsCatalog.Count == 566, $"NameParts expected 566, got {VanillaNamePartsCatalog.Count}.");
+
+    var foolById = VanillaCatalogRegistry.Fool.ToDictionary(c => c.Shell.Id.Split('/')[^1], StringComparer.Ordinal);
+    Assert(printer.RenderChinese(foolById["ChoFirm"]).Contains("如果你拥有箭矢，", StringComparison.Ordinal),
+        $"ChoFirm boolean arrow check must render cleanly: {printer.RenderChinese(foolById["ChoFirm"])}");
+    Assert(printer.RenderChinese(foolById["Simpleton"]).Contains("在你的回合结束时，自动打出手牌中耗能最低的1张牌。", StringComparison.Ordinal),
+        $"Simpleton must not duplicate turn-end text: {printer.RenderChinese(foolById["Simpleton"])}");
+    Assert(printer.RenderChinese(foolById["WahKi"]).Contains("放到抽牌堆顶端。", StringComparison.Ordinal),
+        $"WahKi must put discard card on top of draw pile: {printer.RenderChinese(foolById["WahKi"])}");
+    Assert(upgrader.GenerateCandidates(foolById["Optimism"]).Any(c => c.RewriteKind == "RemoveKeyword" && c.Description == "-Exhaust"),
+        "Optimism+ must offer -Exhaust upgrade.");
+    Assert(upgrader.GenerateCandidates(foolById["Recall"]).Any(c => c.RewriteKind == "RemoveKeyword" && c.Description == "-Exhaust"),
+        "Recall+ must offer -Exhaust upgrade.");
 
     foreach (var vEntry in VanillaCatalogRegistry.AllEntries)
     {
@@ -2919,6 +2936,254 @@ Console.WriteLine("\n=== 9. Generalized Same-Card Scaling/Doubling & Promoted Va
             Assert(!pe.BaseCard.Body.Operations.OfType<ModifyPowerOp>().Any(mp => forbiddenPowerBuffs.Contains(mp.PowerId)),
                 $"Power card {pe.BaseCard.Shell.Id} in {prof.CharacterId}/{mode} leaked transient buff.");
         }
+    }
+
+    // Audit fixes: Headbutt Top-of-Draw (render + runtime), Havoc & InfernalBlade multi-use non-inlining, TrueGrit+ (9 Block + Chosen),
+    // Tremble+/Feed+/Impervious+ retain Exhaust, FightMe/ExpectAFight/PhantomBlades/Speedster/Equilibrium/Salvo accuracy, and directional move whitelist
+    var icById = VanillaCatalogRegistry.Ironclad.ToDictionary(c => c.Shell.Id.Split('/')[^1], StringComparer.Ordinal);
+    var headbuttCard = icById["Headbutt"];
+    var headbuttZh = printer.RenderChinese(headbuttCard);
+    Assert(headbuttZh.Contains("放到抽牌堆顶端。", StringComparison.Ordinal),
+        $"Headbutt must render Top of Draw Pile: {headbuttZh}");
+    var hbCombat = new MockCombatState { Enemies = { new MockActor("Jaw", 40, 40) } };
+    var hbDummyTop = new MockCardInstance(icById["StrikeIronclad"], ZoneId.Draw);
+    var hbExistingDraw = new MockCardInstance(icById["DefendIronclad"], ZoneId.Draw);
+    hbCombat.Player.Draw.Add(hbExistingDraw);
+    hbCombat.Player.Discard.Add(hbDummyTop);
+    new SsaInterpreter(registry).PlayCard(hbCombat, new MockCardInstance(headbuttCard), hbCombat.Enemies[0]);
+    Assert(hbCombat.Player.Draw.Count >= 2 && ReferenceEquals(hbCombat.Player.Draw[0], hbDummyTop),
+        "Headbutt runtime must place selected Discard card at Draw[0] (top of draw pile).");
+
+    var havocCard = icById["Havoc"];
+    var havocZh = printer.RenderChinese(havocCard);
+    Assert(havocZh.Contains("查看抽牌堆顶部的1张牌。", StringComparison.Ordinal)
+        && havocZh.Contains("打出该牌。", StringComparison.Ordinal)
+        && havocZh.Contains("消耗该牌。", StringComparison.Ordinal),
+        $"Havoc multi-use %top must not inline into Play/Exhaust: {havocZh}");
+
+    var infCard = icById["InfernalBlade"];
+    var infZh = printer.RenderChinese(infCard);
+    Assert(infZh.Contains("生成1张随机攻击牌。", StringComparison.Ordinal)
+        && infZh.Contains("本回合该牌的耗能变为0。", StringComparison.Ordinal)
+        && infZh.Contains("将该牌加入手牌。", StringComparison.Ordinal),
+        $"InfernalBlade multi-use %gen must emit Generate first then use pronoun: {infZh}");
+
+    var trueGritCard = icById["TrueGrit"];
+    var trueGritUpg = upgrader.GenerateCandidates(trueGritCard).First().UpgradedCard;
+    var trueGritUpgZh = printer.RenderChinese(trueGritUpg);
+    Assert(trueGritUpgZh.Contains("获得9点格挡。", StringComparison.Ordinal)
+        && trueGritUpgZh.Contains("消耗手牌中的1张牌。", StringComparison.Ordinal),
+        $"TrueGrit+ must upgrade Block 7->9 AND Random->Chosen exhaust: {trueGritUpgZh}");
+
+    foreach (var keepExhaustId in new[] { "Tremble", "Impervious", "Feed", "Offering", "Dominate" })
+    {
+        var baseC = icById[keepExhaustId];
+        var upgC = upgrader.GenerateCandidates(baseC).First().UpgradedCard;
+        Assert(upgC.Shell.Keywords.Contains(CardKeyword.Exhaust),
+            $"{keepExhaustId}+ must preserve Exhaust when primary numeric/effect upgrades exist.");
+    }
+    var fightMeZh = printer.RenderChinese(icById["FightMe"]);
+    Assert(fightMeZh.Contains("给予1点力量。", StringComparison.Ordinal) && !fightMeZh.Contains("获得力量", StringComparison.Ordinal),
+        $"FightMe must render '给予1点力量。': {fightMeZh}");
+    var expectFightZh = printer.RenderChinese(icById["ExpectAFight"]);
+    Assert(expectFightZh.Contains("手牌中所有攻击牌的耗能-1", StringComparison.Ordinal),
+        $"ExpectAFight must reduce Attack costs in Hand: {expectFightZh}");
+
+    var silentById = VanillaCatalogRegistry.Silent.ToDictionary(c => c.Shell.Id.Split('/')[^1], StringComparer.Ordinal);
+    var pb = silentById["PhantomBlades"];
+    Assert(!pb.Shell.Keywords.Contains(CardKeyword.Retain) && printer.RenderChinese(pb).Contains("8点伤害", StringComparison.Ordinal),
+        $"PhantomBlades must be non-Retain with +8 first shiv bonus: {printer.RenderChinese(pb)}");
+    Assert(printer.RenderChinese(silentById["Speedster"]).Contains("造成3点伤害", StringComparison.Ordinal),
+        $"Speedster must deal 3 damage.");
+    var colorlessById = VanillaCatalogRegistry.Colorless.ToDictionary(c => c.Shell.Id.Split('/')[^1], StringComparer.Ordinal);
+    Assert(!colorlessById["Equilibrium"].Shell.Keywords.Contains(CardKeyword.Retain), "Equilibrium must not have Retain keyword.");
+    var salvo = colorlessById["Salvo"];
+    Assert(!salvo.Shell.Keywords.Contains(CardKeyword.Retain) && printer.RenderChinese(salvo).Contains("10点伤害", StringComparison.Ordinal),
+        $"Salvo must deal 10 damage without Retain keyword: {printer.RenderChinese(salvo)}");
+
+    // Verify all synthesized existing-card moves strictly follow the 5 vanilla directional transitions
+    static IEnumerable<SsaOp> EnumOps(SsaRegion r)
+    {
+        foreach (var op in r.Operations)
+        {
+            yield return op;
+            foreach (var (_, child) in op.ChildRegions())
+            {
+                foreach (var nested in EnumOps(child))
+                    yield return nested;
+            }
+        }
+    }
+    foreach (var (prof, mode) in profilesToCheck)
+    {
+        var freq = prof.Frequency! with { FreedomMode = mode, StrictAllowlists = mode != SynthesisFreedomMode.FreeChaos };
+        var ps = new SsaSynthesizer(registry, costModel, seed: 889900 + (int)mode, prof.CharacterId, freq);
+        var refs = VanillaCatalogRegistry.GetByCharacter(prof.CharacterId);
+        var rep = ps.GenerateCharacterPool(prof, refs.Count > 0 ? refs : null, balanced: true);
+        foreach (var e in rep.Entries)
+        {
+            foreach (var mv in EnumOps(e.BaseCard.Body).OfType<MoveCardsOp>())
+            {
+                if (mv.ExplicitSource is null or ZoneId.Play) continue; // Generated tokens or %self post-play relocation
+                var allowedMove = (mv.ExplicitSource.Value, mv.Destination, mv.DestinationPosition) switch
+                {
+                    (ZoneId.Hand, ZoneId.Draw, ZoneEdge.Top) => true,
+                    (ZoneId.Draw, ZoneId.Hand, _) => true,
+                    (ZoneId.Discard, ZoneId.Draw, ZoneEdge.Top) => true,
+                    (ZoneId.Discard, ZoneId.Hand, _) => true,
+                    (ZoneId.Hand, ZoneId.Discard, _) => true,
+                    _ => false
+                };
+                Assert(allowedMove, $"Synthesized card {e.BaseCard.Shell.Id} performed non-vanilla existing-card move {mv.ExplicitSource}->{mv.Destination}@{mv.DestinationPosition}.");
+            }
+        }
+    }
+
+    // Verify 566-card Vanilla vs SSA audit fixes (text, upgrades, keywords & runtime behavior)
+    var defectById = VanillaCatalogRegistry.Defect.ToDictionary(c => c.Shell.Id.Split('/')[^1], StringComparer.Ordinal);
+    var necroById = VanillaCatalogRegistry.Necrobinder.ToDictionary(c => c.Shell.Id.Split('/')[^1], StringComparer.Ordinal);
+    var regentById = VanillaCatalogRegistry.Regent.ToDictionary(c => c.Shell.Id.Split('/')[^1], StringComparer.Ordinal);
+    var foolById = VanillaCatalogRegistry.Fool.ToDictionary(c => c.Shell.Id.Split('/')[^1], StringComparer.Ordinal);
+
+    Assert(upgrader.GenerateCandidates(icById["Havoc"]).First().UpgradedCard.Shell.Cost == 0,
+        "Havoc+ must reduce cost 1 -> 0 rather than playing 2 cards.");
+    Assert(printer.RenderChinese(upgrader.GenerateCandidates(icById["EvilEye"]).First().UpgradedCard).Contains("11点格挡。\n如果本回合消耗牌数大于0，则再获得11点格挡。", StringComparison.Ordinal),
+        "EvilEye+ must upgrade both base and bonus block 8 -> 11.");
+    Assert(silentById["MementoMori"].Shell.Cost == 3 && silentById["MementoMori"].Shell.Keywords.Contains(CardKeyword.Sly)
+        && printer.RenderChinese(silentById["MementoMori"]).Contains("生命值最低的敌人造成19点伤害", StringComparison.Ordinal),
+        "MementoMori must be 3c Sly dealing 19 damage to lowest-HP enemy.");
+    Assert(necroById["SoulStorm"].Body.Operations.OfType<AddIntOp>().Any(a => a.Left is IntExpr.Const { Value: 9 }),
+        "SoulStorm base damage must be 9.");
+    Assert(necroById["Neurosurge"].Passives.Operations.Concat(necroById["Neurosurge"].Body.Operations).ToString() is not null
+        && printer.RenderChinese(necroById["Neurosurge"]).Contains("给予自身3层末日", StringComparison.Ordinal),
+        "Neurosurge must apply 3 Doom to self.");
+    Assert(printer.RenderChinese(necroById["BansheesCry"]).Contains("耗能减少2", StringComparison.Ordinal),
+        "BansheesCry must reduce cost by 2 per Ethereal card played.");
+    Assert(printer.RenderChinese(necroById["DeathsDoor"]).Contains("额外获得2次格挡", StringComparison.Ordinal),
+        "DeathsDoor must gain Block 2 additional times.");
+    Assert(printer.RenderChinese(necroById["CallOfTheVoid"]).Contains("虚无", StringComparison.Ordinal),
+        "CallOfTheVoid must grant Ethereal to generated cards.");
+    Assert(printer.RenderChinese(necroById["Rattle"]).Contains("本回合每使用过1次奥斯提攻击牌，额外攻击1次", StringComparison.Ordinal),
+        "Rattle must repeat for each Osty attack played this turn.");
+    Assert(printer.RenderChinese(necroById["Squeeze"]).Contains("你每有1张别的奥斯提攻击牌，额外造成5点伤害", StringComparison.Ordinal),
+        "Squeeze must gain +5 damage per other Osty Attack.");
+    Assert(printer.RenderChinese(necroById["ReaperForm"]).Contains("造成伤害时，给予该敌人等量末日", StringComparison.Ordinal),
+        "ReaperForm must trigger on all Attack damage, not only unblocked damage.");
+    Assert(foolById["KiWhip"].Shell.CustomKeywords.Contains("ki"),
+        "KiWhip must carry custom keyword 'ki'.");
+    Assert(printer.RenderChinese(upgrader.GenerateCandidates(foolById["WahBlast"]).First().UpgradedCard).Contains("19点伤害", StringComparison.Ordinal)
+        && !printer.RenderChinese(upgrader.GenerateCandidates(foolById["WahBlast"]).First().UpgradedCard).Contains("14点伤害", StringComparison.Ordinal),
+        "WahBlast+ must upgrade both hits to 19 damage.");
+    Assert(printer.RenderChinese(upgrader.GenerateCandidates(foolById["ChoFirm"]).First().UpgradedCard).Contains("8点格挡", StringComparison.Ordinal)
+        && !printer.RenderChinese(upgrader.GenerateCandidates(foolById["ChoFirm"]).First().UpgradedCard).Contains("5点格挡", StringComparison.Ordinal),
+        "ChoFirm+ must upgrade both blocks to 8.");
+
+    // Runtime verification of updated powers & targeted cards in MockCombatState
+    {
+        var auditInterp = new SsaInterpreter(registry);
+        var auditCombat = new MockCombatState();
+        auditCombat.Player.Resources["energy"] = 10;
+        auditCombat.Player.Resources["star"] = 5;
+        var highHp = new MockActor("High", 50, 50);
+        var lowHp = new MockActor("Low", 20, 20);
+        auditCombat.Enemies.Add(highHp);
+        auditCombat.Enemies.Add(lowHp);
+
+        // MementoMori hits lowest HP enemy (lowHp: 20 -> 1)
+        var mmInst = new MockCardInstance(silentById["MementoMori"], ZoneId.Hand);
+        auditCombat.Player.Hand.Add(mmInst);
+        auditInterp.PlayCard(auditCombat, mmInst);
+        Assert(lowHp.Hp == 1 && highHp.Hp == 50, $"MementoMori must hit lowest HP enemy (low=1, high=50), got low={lowHp.Hp}, high={highHp.Hp}.");
+
+        // Oblivion applies 3 Doom to selected target only on subsequent plays
+        var oblInst = new MockCardInstance(necroById["Oblivion"], ZoneId.Hand);
+        var dummySkill = new MockCardInstance(icById["DefendIronclad"], ZoneId.Hand);
+        auditCombat.Player.Hand.Add(oblInst);
+        auditCombat.Player.Hand.Add(dummySkill);
+        auditInterp.PlayCard(auditCombat, oblInst, highHp);
+        Assert(highHp.Powers.GetValueOrDefault("doom") == 0, "Oblivion itself must not apply Doom on play.");
+        auditInterp.PlayCard(auditCombat, dummySkill);
+        Assert(highHp.Powers.GetValueOrDefault("doom") == 3 && lowHp.Powers.GetValueOrDefault("doom") == 0,
+            $"Oblivion must apply 3 Doom only to target enemy on next play (high={highHp.Powers.GetValueOrDefault("doom")}, low={lowHp.Powers.GetValueOrDefault("doom")}).");
+
+        // BlackHole triggers on both Star spend and Star gain; ChildOfTheStars scales by Stars spent
+        var bhInst = new MockCardInstance(regentById["BlackHole"], ZoneId.Hand);
+        var csInst = new MockCardInstance(regentById["ChildOfTheStars"], ZoneId.Hand);
+        var cometInst = new MockCardInstance(regentById["Comet"], ZoneId.Hand); // 0c 5s
+        var venerateInst = new MockCardInstance(regentById["Venerate"], ZoneId.Hand); // 1c gain 2s
+        auditCombat.Player.Hand.AddRange([bhInst, csInst, cometInst, venerateInst]);
+        auditInterp.PlayCard(auditCombat, bhInst);
+        auditInterp.PlayCard(auditCombat, csInst);
+        var highBeforeStar = highHp.Hp;
+        auditInterp.PlayCard(auditCombat, venerateInst); // gains 2 stars -> BlackHole deals 3 to all enemies
+        Assert(highHp.Hp == highBeforeStar - 3, $"BlackHole must trigger on star_gained (expected {highBeforeStar - 3}, got {highHp.Hp}).");
+        auditCombat.Player.Actor.Block = 0;
+        auditInterp.PlayCard(auditCombat, cometInst, highHp); // spends 5 stars -> ChildOfTheStars gains 10 block, BlackHole deals 3
+        Assert(auditCombat.Player.Actor.Block == 10, $"ChildOfTheStars must grant 2*5=10 Block, got {auditCombat.Player.Actor.Block}.");
+
+        // Feral returns ONLY 1st 0-cost Attack per turn, NOT 0-cost Skill and NOT 2nd 0-cost Attack; Orbit grants +1 Energy per 4 Energy spent
+        var c2 = new MockCombatState();
+        c2.Player.Resources["energy"] = 10;
+        c2.Enemies.Add(new MockActor("E1", 100, 100));
+        var feralInst = new MockCardInstance(defectById["Feral"], ZoneId.Hand);
+        var orbitInst = new MockCardInstance(regentById["Orbit"], ZoneId.Hand);
+        var zeroSkl = new MockCardInstance(colorlessById["Finesse"], ZoneId.Hand);
+        var zeroAtk1 = new MockCardInstance(icById["Anger"], ZoneId.Hand);
+        var zeroAtk2 = new MockCardInstance(defectById["BeamCell"], ZoneId.Hand);
+        c2.Player.Hand.AddRange([feralInst, orbitInst, zeroSkl, zeroAtk1, zeroAtk2]);
+        auditInterp.PlayCard(c2, feralInst); // 2 energy
+        auditInterp.PlayCard(c2, orbitInst); // 2 energy (armed after)
+        auditInterp.PlayCard(c2, zeroSkl);   // 0-cost skill -> discard
+        auditInterp.PlayCard(c2, zeroAtk1);  // 1st 0-cost attack -> hand
+        auditInterp.PlayCard(c2, zeroAtk2);  // 2nd 0-cost attack -> discard
+        Assert(zeroSkl.CurrentZone == ZoneId.Discard && zeroAtk1.CurrentZone == ZoneId.Hand && zeroAtk2.CurrentZone == ZoneId.Discard,
+            $"Feral zones unexpected: skl={zeroSkl.CurrentZone}, atk1={zeroAtk1.CurrentZone}, atk2={zeroAtk2.CurrentZone}.");
+        var eBeforeOrbit = c2.Player.GetResource("energy");
+        var heavyAtk = new MockCardInstance(icById["Bludgeon"], ZoneId.Hand); // 3 cost
+        var oneCostAtk = new MockCardInstance(icById["StrikeIronclad"], ZoneId.Hand); // 1 cost
+        c2.Player.Hand.AddRange([heavyAtk, oneCostAtk]);
+        auditInterp.PlayCard(c2, heavyAtk, c2.Enemies[0]); // spent=3 (<4)
+        Assert(c2.Player.GetResource("energy") == eBeforeOrbit - 3, "Orbit must not trigger at 3 Energy spent.");
+        auditInterp.PlayCard(c2, oneCostAtk, c2.Enemies[0]); // spent=4 -> +1 Energy!
+        Assert(c2.Player.GetResource("energy") == eBeforeOrbit - 3 - 1 + 1, "Orbit must grant +1 Energy when cumulative Energy spent reaches 4.");
+
+        // Fine-grained decomposition runtime + upgrade + FreeChaos synthesis tests
+        var quasarUpg = upgrader.GenerateCandidates(regentById["Quasar"]).FirstOrDefault(u => u.RewriteKind == "UpgradeSampledCards");
+        Assert(quasarUpg is not null && printer.RenderChinese(quasarUpg.UpgradedCard).Contains("升级该牌", StringComparison.Ordinal),
+            "Quasar must upgrade chosen card via UpgradeSampledCards.");
+        Assert(printer.RenderChinese(colorlessById["Discovery"]).Contains("耗能变为0", StringComparison.Ordinal)
+            && printer.RenderChinese(colorlessById["Splash"]).Contains("其他角色的攻击牌", StringComparison.Ordinal)
+            && printer.RenderChinese(colorlessById["SeekerStrike"]).Contains("从抽牌堆中随机3张牌中选择1张", StringComparison.Ordinal),
+            "Decomposed SelectFromBagOp cards must render readable Chinese descriptions.");
+
+        var c3 = new MockCombatState();
+        c3.Player.Resources["energy"] = 10;
+        c3.Enemies.Add(new MockActor("E1", 50, 50));
+        var handTrick = new MockCardInstance(silentById["HandTrick"], ZoneId.Hand);
+        var strikeSkill = new MockCardInstance(colorlessById["Finesse"], ZoneId.Hand);
+        var snap = new MockCardInstance(necroById["Snap"], ZoneId.Hand);
+        var retainTarget = new MockCardInstance(icById["StrikeIronclad"], ZoneId.Hand);
+        var discCard = new MockCardInstance(colorlessById["Discovery"], ZoneId.Hand);
+        c3.Player.Hand.AddRange([handTrick, strikeSkill, snap, retainTarget, discCard]);
+        c3.SelectionPolicy = (pool, cnt) => pool.Contains(strikeSkill) ? [strikeSkill] : pool.Take(cnt).ToList();
+        auditInterp.PlayCard(c3, handTrick);
+        Assert(strikeSkill.CurrentCardDefinition.Shell.Keywords.Contains(CardKeyword.Sly), "HandTrick must grant AddSly to selected Skill.");
+        c3.SelectionPolicy = (pool, cnt) => pool.Contains(retainTarget) ? [retainTarget] : pool.Take(cnt).ToList();
+        auditInterp.PlayCard(c3, snap, c3.Enemies[0]);
+        Assert(retainTarget.CurrentCardDefinition.Shell.Keywords.Contains(CardKeyword.Retain), "Snap must grant permanent Retain to selected card.");
+        var handBeforeDisc = c3.Player.Hand.Count;
+        auditInterp.PlayCard(c3, discCard);
+        Assert(c3.Player.Hand.Count == handBeforeDisc, "Discovery must move 1 discovered card into Hand while exhausting itself.");
+
+        var fcFreq = CharacterPoolProfile.Ironclad.Frequency! with { FreedomMode = SynthesisFreedomMode.FreeChaos, StrictAllowlists = false };
+        var freeChaosSynth = new SsaSynthesizer(registry, costModel, seed: 20261127, frequency: fcFreq);
+        var fcPlan = Enumerable.Repeat((CardRarity.Uncommon, CardType.Skill, 1), 16)
+            .Concat(Enumerable.Repeat((CardRarity.Common, CardType.Attack, 1), 12))
+            .Concat(Enumerable.Repeat((CardRarity.Uncommon, CardType.Power, 1), 12))
+            .ToList();
+        var fcReport = freeChaosSynth.GeneratePool(fcPlan, balanced: false, frequencyConfig: fcFreq);
+        Assert(fcReport.Entries.Count == 40 && fcReport.Entries.All(e => SsaValidator.Validate(e.BaseCard).IsValid),
+            "FreeChaos pool with fine-grained combinatorial primitives must synthesize 40/40 valid cards.");
     }
 }
 

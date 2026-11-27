@@ -466,8 +466,8 @@ public sealed class SsaExtensionRegistry
         reg.RegisterCounter(new("cards_discarded_this_turn", "本回合已丢弃牌数", "cards Discarded this turn", ExpectedValue: 0.7, AllowedCharacters: ["silent"]));
         reg.RegisterCounter(new("melodies_played_this_turn", "本回合已演奏旋律种数", "melodies played this turn", ExpectedValue: 1.4, AllowedCharacters: ["fool"]));
         reg.RegisterCounter(new("melody_wah_played_this_turn", "本回合已打出“哇”牌数", "Wah cards played this turn", ExpectedValue: 0.6, AllowedCharacters: ["fool"]));
-        reg.RegisterCounter(new("melody_cho_played_this_turn", "本回合已打出“乔”牌数", "Cho cards played this turn", ExpectedValue: 0.6, AllowedCharacters: ["fool"]));
-        reg.RegisterCounter(new("melody_ki_played_this_turn", "本回合已打出“奇”牌数", "Ki cards played this turn", ExpectedValue: 0.6, AllowedCharacters: ["fool"]));
+        reg.RegisterCounter(new("melody_cho_played_this_turn", "本回合已打出“啾”牌数", "Cho cards played this turn", ExpectedValue: 0.6, AllowedCharacters: ["fool"]));
+        reg.RegisterCounter(new("melody_ki_played_this_turn", "本回合已打出“叽”牌数", "Ki cards played this turn", ExpectedValue: 0.6, AllowedCharacters: ["fool"]));
 
         // Built-in Derived Cards: CombatTokens, Minions, and Statuses (uniformly open to third-party mods via TokenDescriptor)
         reg.RegisterToken(new("giant_rock", "巨石", "Giant Rock", "Giant Rocks", BaseValue: 700, UpgradedValue: 950,
@@ -484,9 +484,9 @@ public sealed class SsaExtensionRegistry
             CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.CombatToken, AllowedCharacters: ["regent"]));
         reg.RegisterToken(new("sovereign_blade", "君王之剑", "Sovereign Blade", "Sovereign Blades", BaseValue: 900, UpgradedValue: 1150,
             IsAttack: true, CanTargetEnemy: true, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.CombatToken, AllowedCharacters: ["regent"]));
-        reg.RegisterToken(new("joy", "愉悦", "Joy", "Joys", BaseValue: 820, UpgradedValue: 1050,
+        reg.RegisterToken(new("joy", "喜悦", "Joy", "Joys", BaseValue: 820, UpgradedValue: 1050,
             CanBeEnchanted: false, AllowInRandomTokenSlot: true, Category: DerivedCardCategory.CombatToken, AllowedCharacters: ["fool"]));
-        reg.RegisterToken(new("the_shot", "那一箭", "The Shot", "The Shots", BaseValue: 860, UpgradedValue: 1100,
+        reg.RegisterToken(new("the_shot", "全力射击", "The Shot", "The Shots", BaseValue: 860, UpgradedValue: 1100,
             IsAttack: true, CanTargetEnemy: true, AllowInRandomTokenSlot: true, Category: DerivedCardCategory.CombatToken, AllowedCharacters: ["fool"]));
 
         // Regent Minion cards (CardTag.Minion)
@@ -494,7 +494,7 @@ public sealed class SsaExtensionRegistry
             IsAttack: true, CanTargetEnemy: true, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Minion, AllowedCharacters: ["regent"]));
         reg.RegisterToken(new("minion_dive_bomb", "仆从俯冲轰炸", "Minion Dive Bomb", "Minion Dive Bombs", BaseValue: 760, UpgradedValue: 880,
             IsAttack: true, CanTargetEnemy: true, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Minion, AllowedCharacters: ["regent"]));
-        reg.RegisterToken(new("minion_sacrifice", "仆从献祭", "Minion Sacrifice", "Minion Sacrifices", BaseValue: 550, UpgradedValue: 720,
+        reg.RegisterToken(new("minion_sacrifice", "仆从捐躯", "Minion Sacrifice", "Minion Sacrifices", BaseValue: 550, UpgradedValue: 720,
             CanBeEnchanted: false, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.Minion, AllowedCharacters: ["regent"]));
 
         // Status cards (StatusCardPool, Defect Status archetype, Regent Debris, Fool Sadness)
@@ -562,11 +562,11 @@ public sealed class SsaExtensionRegistry
         reg.RegisterPower(new("block_next_turn", "下回合格挡", "Block Next Turn", ValuePerStack: 170, ChineseUnit: "点", AllowedCharacters: ["silent", "regent", "colorless"], Algebra: PowerAlgebraKind.AdditiveGroup,
             SelfGainChineseTemplate: "下回合获得{0}点格挡。", SelfGainEnglishTemplate: "Next turn, gain {0} Block."));
         reg.RegisterPower(new("star_next_turn", "下回合蓝星", "Stars next turn", ValuePerStack: 280, ChineseUnit: "点", AllowedCharacters: ["regent"], Algebra: PowerAlgebraKind.AdditiveGroup));
-        reg.RegisterPower(new("stretch", "伸展", "Stretch", ValuePerStack: 190, ChineseUnit: "点", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("stretch", "拉伸", "Stretch", ValuePerStack: 190, ChineseUnit: "点", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("aim", "瞄准", "Aim", ValuePerStack: 210, ChineseUnit: "点", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("poison", "中毒", "Poison", ValuePerStack: 200, IsDebuff: true, AllowedCharacters: ["silent"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("doom", "末日", "Doom", ValuePerStack: 145, IsDebuff: true, ChineseUnit: "层", AllowedCharacters: ["necrobinder"], Algebra: PowerAlgebraKind.AdditiveGroup));
-        reg.RegisterPower(new("impaled", "穿刺", "Impaled", ValuePerStack: 180, IsDebuff: true, ChineseUnit: "层", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.InstancedStateful));
+        reg.RegisterPower(new("impaled", "扎穿", "Impaled", ValuePerStack: 180, IsDebuff: true, ChineseUnit: "层", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.InstancedStateful));
         reg.RegisterPower(new("vulnerable", "易伤", "Vulnerable", ValuePerStack: 550, IsDebuff: true, DiminishingDuration: true, Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("weak", "虚弱", "Weak", ValuePerStack: 470, IsDebuff: true, DiminishingDuration: true, Algebra: PowerAlgebraKind.AdditiveGroup));
 
@@ -602,17 +602,17 @@ public sealed class SsaExtensionRegistry
             CardMatcher: c => MatchesTagOrId(c, "minion")));
         reg.RegisterPredicate(new("wah", "“哇”", "Wah", 0.22, AllowedCharacters: ["fool"],
             CardMatcher: c => MatchesTagOrId(c, "wah")));
-        reg.RegisterPredicate(new("cho", "“乔”", "Cho", 0.22, AllowedCharacters: ["fool"],
+        reg.RegisterPredicate(new("cho", "“啾”", "Cho", 0.22, AllowedCharacters: ["fool"],
             CardMatcher: c => MatchesTagOrId(c, "cho")));
-        reg.RegisterPredicate(new("ki", "“奇”", "Ki", 0.22, AllowedCharacters: ["fool"],
+        reg.RegisterPredicate(new("ki", "“叽”", "Ki", 0.22, AllowedCharacters: ["fool"],
             CardMatcher: c => MatchesTagOrId(c, "ki")));
-        reg.RegisterPredicate(new("shoot", "射击", "Shoot", 0.25, AllowedCharacters: ["fool"],
+        reg.RegisterPredicate(new("shoot", "发射", "Shoot", 0.25, AllowedCharacters: ["fool"],
             CardMatcher: c => MatchesTagOrId(c, "shoot") || string.Equals(c.Shell.Id, "tok_the_shot", StringComparison.Ordinal)));
 
         // Built-in Fool melody tags as character-scoped CustomKeywords
         reg.RegisterCustomKeyword(new("wah", "哇", "Wah", AllowedCharacters: ["fool"]));
-        reg.RegisterCustomKeyword(new("cho", "乔", "Cho", AllowedCharacters: ["fool"]));
-        reg.RegisterCustomKeyword(new("ki", "奇", "Ki", AllowedCharacters: ["fool"]));
+        reg.RegisterCustomKeyword(new("cho", "啾", "Cho", AllowedCharacters: ["fool"]));
+        reg.RegisterCustomKeyword(new("ki", "叽", "Ki", AllowedCharacters: ["fool"]));
 
         // Built-in Events (explicitly declaring payload SSA variables and cadence)
         reg.RegisterEvent(new("turn_start", "在你的回合开始时", "At the start of your turn",

@@ -168,6 +168,9 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 case AddIntOp ai:
                     frame.Values[ai.Result.Name] = EvalInt(ai.Left, frame) + EvalInt(ai.Right, frame);
                     break;
+                case SubIntOp si:
+                    frame.Values[si.Result.Name] = EvalInt(si.Left, frame) - EvalInt(si.Right, frame);
+                    break;
                 case CompareIntOp ci:
                 {
                     var l = EvalInt(ci.Left, frame);
@@ -396,6 +399,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         state.SkillsPlayedThisTurn = 0;
         state.EnergySpentThisTurn = 0;
         state.StarsGainedThisTurn = 0;
+        state.OstyAttacksThisTurn = 0;
         state.CardsDiscardedThisTurn = 0;
         state.CardsDrawnThisTurn = 0;
         state.DoomAppliedThisTurn = false;
@@ -410,6 +414,11 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         state.DamageMultiplierRules.RemoveAll(r => r.Lifetime == EventLifetime.UntilEnemyTurnEnd);
         if (!state.ActiveRules.Contains("retain_block_between_turns"))
             state.Player.Actor.Block = 0;
+        foreach (var listener in state.Listeners)
+        {
+            if (listener.InstanceState.ContainsKey("uses_left"))
+                listener.InstanceState["uses_left"] = 1;
+        }
         state.EventLog.Add($"TurnStart(T{state.TurnNumber})");
         DispatchEvent(state, "turn_start", eventCard: null, eventActor: null, sourcePlayId: -1);
     }
@@ -536,6 +545,11 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                             "osty_hp" or "osty_max_hp" => state.Player.GetResource("osty_summon"),
                             "doom_applied_this_turn" => state.DoomAppliedThisTurn ? 1 : 0,
                             "enemies_count" => state.Enemies.Count(e => e.IsAlive),
+                            "has_any_arrow" => state.Player.GetResource("arrow") > 0 ? 1 : 0,
+                            "has_wah_or_ki" => (state.MelodyWahPlayedThisTurn > 0 || state.MelodyKiPlayedThisTurn > 0) ? 1 : 0,
+                            "has_cho_or_ki" => (state.MelodyChoPlayedThisTurn > 0 || state.MelodyKiPlayedThisTurn > 0) ? 1 : 0,
+                            "has_wah_or_cho" => (state.MelodyWahPlayedThisTurn > 0 || state.MelodyChoPlayedThisTurn > 0) ? 1 : 0,
+                            "event_amount" => frame.Values.TryGetValue("%ev_amount", out var eva) ? Convert.ToInt32(eva) : 0,
                             "target_unique_debuffs" => ResolveActors(q.Target, state, frame).FirstOrDefault() is { } tgtAct
                                 ? tgtAct.Powers.Count(kv => kv.Key is "weak" or "vulnerable" or "poison" or "doom" && kv.Value > 0)
                                 : 0,
@@ -562,6 +576,9 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 case AddIntOp ai:
                     frame.Values[ai.Result.Name] = EvalInt(ai.Left, frame) + EvalInt(ai.Right, frame);
                     break;
+                case SubIntOp si:
+                    frame.Values[si.Result.Name] = EvalInt(si.Left, frame) - EvalInt(si.Right, frame);
+                    break;
 
                 case RequireResourceOp rr:
                 {
@@ -582,10 +599,10 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     if (sa.ResourceId == "energy" && avail > 0)
                     {
                         state.EnergySpentThisTurn += avail;
-                        DispatchEvent(state, "energy_spent", null, state.Player.Actor, frame.PlayId);
+                        DispatchEvent(state, "energy_spent", null, state.Player.Actor, frame.PlayId, avail);
                     }
                     if (sa.ResourceId == "star" && avail > 0)
-                        DispatchEvent(state, "star_spent", null, state.Player.Actor, frame.PlayId);
+                        DispatchEvent(state, "star_spent", null, state.Player.Actor, frame.PlayId, avail);
                     frame.Values[sa.Result.Name] = ApplyXModifiers(state, sa.ResourceId, avail, hostCard);
                     break;
                 }
@@ -754,6 +771,18 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     break;
                 }
 
+                case SelectFromBagOp sfb:
+                {
+                    var pool = AsCardList(frame.Values[sfb.SourceBag.Name]);
+                    var cnt = Math.Min(pool.Count, Math.Max(0, EvalInt(sfb.Count, frame)));
+                    frame.Values[sfb.Result.Name] = cnt == 0 || pool.Count == 0
+                        ? new List<MockCardInstance>()
+                        : (state.SelectionPolicy is not null
+                            ? state.SelectionPolicy(pool, cnt).ToList()
+                            : pool.Take(cnt).ToList());
+                    break;
+                }
+
                 case InstantiateTokenOp tk:
                 {
                     var cnt = EvalInt(tk.Count, frame);
@@ -896,7 +925,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 case MoveCardsOp mv:
                 {
                     var cards = AsCardList(frame.Values[mv.Cards.Name]);
-                    foreach (var c in cards) state.MoveCard(c, mv.Destination);
+                    foreach (var c in cards) state.MoveCard(c, mv.Destination, mv.DestinationPosition);
                     break;
                 }
 
@@ -980,7 +1009,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     if (gr.ResourceId == "star" && gained > 0)
                     {
                         state.StarsGainedThisTurn += gained;
-                        DispatchEvent(state, "star_gained", null, state.Player.Actor, frame.PlayId);
+                        DispatchEvent(state, "star_gained", null, state.Player.Actor, frame.PlayId, gained);
                     }
                     break;
                 }
@@ -994,10 +1023,10 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     if (sr.ResourceId == "energy" && paid > 0)
                     {
                         state.EnergySpentThisTurn += paid;
-                        DispatchEvent(state, "energy_spent", null, state.Player.Actor, frame.PlayId);
+                        DispatchEvent(state, "energy_spent", null, state.Player.Actor, frame.PlayId, paid);
                     }
                     if (sr.ResourceId == "star" && paid > 0)
-                        DispatchEvent(state, "star_spent", null, state.Player.Actor, frame.PlayId);
+                        DispatchEvent(state, "star_spent", null, state.Player.Actor, frame.PlayId, paid);
                     if (sr.ResourceId == "hp" && paid > 0)
                     {
                         state.HpLossEventsThisTurn++;
@@ -1109,7 +1138,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 }
 
                 case CustomOp { Namespace: "sts2", Opcode: "vanilla_op" or "vanilla_dmg_op" } vop:
-                    ExecuteVanillaAtomicOp(state, hostCard, frame, vop);
+                    ExecuteVanillaAtomicOp(state, hostCard, frame, vop, activeListener);
                     break;
 
                 case CustomOp { Namespace: "sts2", Opcode: "shoot_arrow" } sa:
@@ -1244,7 +1273,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         }
     }
 
-    public void DispatchEvent(MockCombatState state, string eventId, MockCardInstance? eventCard, MockActor? eventActor, int sourcePlayId)
+    public void DispatchEvent(MockCombatState state, string eventId, MockCardInstance? eventCard, MockActor? eventActor, int sourcePlayId, int eventAmount = 0)
     {
         if (_triggerDepth >= MaximumTriggerDepth)
             throw new InvalidOperationException("Maximum SSA trigger recursion depth exceeded.");
@@ -1264,6 +1293,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 var frame = new SsaRuntimeFrame(new Dictionary<string, object?>(listener.CapturedValues, StringComparer.Ordinal),
                     PlayMode.Normal, -1);
                 frame.Values["%all_enemies"] = state.Enemies.Where(e => e.IsAlive).ToList();
+                frame.Values["%ev_amount"] = eventAmount;
                 if (eventCard is not null && listener.Body.Parameters.FirstOrDefault(p => p.Type == SsaType.CardRef) is { } cp)
                     frame.Values[cp.Name] = eventCard;
                 if (eventActor is not null && listener.Body.Parameters.FirstOrDefault(p => p.Type == SsaType.Actor) is { } ap)
@@ -1276,6 +1306,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         {
             _triggerDepth--;
         }
+        if (eventId is "star_gained" or "star_spent")
+            DispatchEvent(state, "star_gained_or_spent", eventCard, eventActor, sourcePlayId, eventAmount);
     }
 
     private static void ArmListener(
@@ -1415,6 +1447,27 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     };
                 }
                 break;
+            case CardModKind.AddRetain:
+                if (!targetDef.Shell.Keywords.Contains(CardKeyword.Retain))
+                {
+                    updated = targetDef with
+                    {
+                        Shell = targetDef.Shell with
+                        {
+                            Keywords = [.. targetDef.Shell.Keywords.Where(k => k != CardKeyword.Ethereal), CardKeyword.Retain]
+                        }
+                    };
+                }
+                break;
+            case CardModKind.AddSly:
+                if (!targetDef.Shell.Keywords.Contains(CardKeyword.Sly))
+                {
+                    updated = targetDef with
+                    {
+                        Shell = targetDef.Shell with { Keywords = [.. targetDef.Shell.Keywords, CardKeyword.Sly] }
+                    };
+                }
+                break;
         }
 
         if (lifetime == CardModLifetime.ThisTurn)
@@ -1473,9 +1526,9 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     DispatchEvent(state, "creature_dies", null, enemy, frame.PlayId);
                 }
                 if (props == DamageProps.Powered && dmg > 0)
-                    DispatchEvent(state, "attack_damages_enemy", sourceCardInst, enemy, frame.PlayId);
+                    DispatchEvent(state, "attack_damages_enemy", sourceCardInst, enemy, frame.PlayId, dmg);
                 if (props == DamageProps.Powered && actual > 0)
-                    DispatchEvent(state, "attack_unblocked_damage", sourceCardInst, enemy, frame.PlayId);
+                    DispatchEvent(state, "attack_unblocked_damage", sourceCardInst, enemy, frame.PlayId, actual);
             }
         }
         if (dealtResult is not null)
@@ -1532,6 +1585,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         TargetExpr.SelectedEnemy se => frame.Values[se.EnemyVar.Name] is MockActor a ? [a] : [],
         TargetExpr.AllEnemies => state.Enemies.Where(e => e.IsAlive).ToList(),
         TargetExpr.RandomEnemy => state.Enemies.FirstOrDefault(e => e.IsAlive) is { } r ? [r] : [],
+        TargetExpr.LowestHpEnemy => state.Enemies.Where(e => e.IsAlive).OrderBy(e => e.Hp).FirstOrDefault() is { } low ? [low] : [],
         TargetExpr.BoundActor ba => frame.Values[ba.ActorVar.Name] is MockActor b ? [b] : [],
         _ => []
     };
@@ -1608,7 +1662,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         return Math.Max(0, (int)Math.Floor(d));
     }
 
-    private void ExecuteVanillaAtomicOp(MockCombatState state, MockCardInstance hostCard, SsaRuntimeFrame frame, CustomOp op)
+    private void ExecuteVanillaAtomicOp(MockCombatState state, MockCardInstance hostCard, SsaRuntimeFrame frame, CustomOp op, ArmedEventListener? activeListener = null)
     {
         var id = op.SymbolArgs.GetValueOrDefault("id", "");
         var amt = op.IntArgs.TryGetValue("amount", out var aExpr) ? EvalInt(aExpr, frame) : 1;
@@ -1710,6 +1764,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             case "osty_damage_bonus_max_hp":
                 if (state.Player.GetResource("osty_summon") > 0 && tgt is not null)
                 {
+                    state.OstyAttacksThisTurn++;
                     var bonus = id is "osty_damage_bonus_hp" or "osty_damage_bonus_max_hp"
                         ? state.Player.GetResource("osty_summon") : 0;
                     var dmg = Math.Max(0, amt + bonus + state.RuleAmounts.GetValueOrDefault("necro_calcify"));
@@ -1719,6 +1774,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             case "osty_all_damage":
                 if (state.Player.GetResource("osty_summon") > 0)
                 {
+                    state.OstyAttacksThisTurn++;
                     var dmg = Math.Max(0, amt + state.RuleAmounts.GetValueOrDefault("necro_calcify"));
                     foreach (var e in aliveEnemies)
                         e.Hp = Math.Max(0, e.Hp - Math.Max(0, dmg - e.Block));
@@ -1759,6 +1815,17 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     var topDraw = state.Player.Draw[0];
                     MoveOutForPlay(state, topDraw);
                     PlayCard(state, topDraw, aliveEnemies.FirstOrDefault(), PlayMode.AutoPlay);
+                }
+                break;
+            case "oblivion_doom_per_play":
+                if (tgt is not null && amt > 0)
+                {
+                    var oblTgtKey = "%__obl_tgt";
+                    var oblTgt = new TargetExpr.BoundActor(new SsaValue(oblTgtKey, SsaType.Actor));
+                    var oblBody = SsaRegion.FromOps(new ModifyPowerOp(oblTgt, "doom", new IntExpr.Const(amt)));
+                    ArmListener(state, new OnEventOp("card_played", EventLifetime.ThisTurn, oblBody),
+                        new Dictionary<string, object?>(StringComparer.Ordinal) { [oblTgtKey] = tgt },
+                        hostCard, frame.PlayId, frame);
                 }
                 break;
         }

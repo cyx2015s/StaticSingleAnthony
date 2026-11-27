@@ -292,6 +292,8 @@ public abstract class SsaCardModel : CardModel
                             tips.AddRange(encTips);
                         break;
                     case ModifyCardOp { Kind: CardModKind.AddEthereal }: tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Ethereal)); break;
+                    case ModifyCardOp { Kind: CardModKind.AddRetain }: tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Retain)); break;
+                    case ModifyCardOp { Kind: CardModKind.AddSly }: tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Sly)); break;
                     case CustomOp cu when SsaSts2Executor.TryGetCustomOpHoverTips(cu, out var cuTips):
                         tips.AddRange(cuTips);
                         break;
@@ -333,6 +335,32 @@ public abstract class SsaCardModel : CardModel
     protected override async Task OnPlay(PlayerChoiceContext choiceContext, CardPlay cardPlay)
     {
         await SsaSts2Executor.ExecuteCardPlayAsync(this, CurrentSsaCard, choiceContext, cardPlay);
+    }
+
+    public override CardLocation ModifyCardPlayResultLocation(
+        CardModel card,
+        bool isAutoPlay,
+        ResourceInfo resources,
+        CardLocation location)
+    {
+        if (card == this && !ExhaustOnNextPlay && CurrentSsaCard.Shell.Type != StaticSingleAnthony.IR.CardType.Power)
+        {
+            var selfMove = CurrentSsaCard.Body.Operations
+                .OfType<MoveCardsOp>()
+                .LastOrDefault(mv => mv.Cards.Name == "%self" && mv.ExplicitSource == ZoneId.Play);
+            if (selfMove is not null)
+            {
+                var pile = SsaSts2Executor.ToStsPileType(selfMove.Destination);
+                var pos = selfMove.DestinationPosition switch
+                {
+                    ZoneEdge.Top => CardPilePosition.Top,
+                    ZoneEdge.Bottom => CardPilePosition.Bottom,
+                    _ => CardPilePosition.Random
+                };
+                return new CardLocation(Owner, pile, pos);
+            }
+        }
+        return base.ModifyCardPlayResultLocation(card, isAutoPlay, resources, location);
     }
 
     protected override void OnUpgrade()

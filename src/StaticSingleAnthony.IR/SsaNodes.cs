@@ -24,11 +24,13 @@ public sealed record SsaRegion(
 [JsonDerivedType(typeof(CheckCardOp), "check_card")]
 [JsonDerivedType(typeof(SelectCardsOp), "select_cards")]
 [JsonDerivedType(typeof(SamplePoolOp), "sample_pool")]
+[JsonDerivedType(typeof(SelectFromBagOp), "select_from_bag")]
 [JsonDerivedType(typeof(InstantiateTokenOp), "instantiate_token")]
 [JsonDerivedType(typeof(CloneCardOp), "clone_card")]
 [JsonDerivedType(typeof(QueryPowerOp), "query_power")]
 [JsonDerivedType(typeof(QueryCounterOp), "query_counter")]
 [JsonDerivedType(typeof(AddIntOp), "add_int")]
+[JsonDerivedType(typeof(SubIntOp), "sub_int")]
 [JsonDerivedType(typeof(RequireResourceOp), "require_resource")]
 [JsonDerivedType(typeof(SampleZoneOp), "sample_zone")]
 [JsonDerivedType(typeof(PeekZoneOp), "peek_zone")]
@@ -183,6 +185,15 @@ public sealed record SamplePoolOp(
     public override IEnumerable<SsaValue> ReferencedValues() => Ref(Count);
 }
 
+public sealed record SelectFromBagOp(
+    SsaValue SourceBag,
+    IntExpr Count,
+    SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override IEnumerable<SsaValue> ReferencedValues() => [SourceBag, .. Ref(Count)];
+}
+
 public sealed record InstantiateTokenOp(
     string TokenId,
     string? EnchantId,
@@ -220,6 +231,13 @@ public sealed record QueryCounterOp(string CounterId, SsaValue Result) : SsaOp
 }
 
 public sealed record AddIntOp(IntExpr Left, IntExpr Right, SsaValue Result) : SsaOp
+{
+    public override SsaValue? Output => Result;
+    public override bool IsPure => true;
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Left).Concat(Ref(Right));
+}
+
+public sealed record SubIntOp(IntExpr Left, IntExpr Right, SsaValue Result) : SsaOp
 {
     public override SsaValue? Output => Result;
     public override bool IsPure => true;
@@ -309,7 +327,8 @@ public sealed record ExhaustCardsOp(SsaValue Cards, SsaValue? ExhaustedResult = 
 public sealed record MoveCardsOp(
     SsaValue Cards,
     ZoneId Destination,
-    ZoneId? ExplicitSource = null) : SsaOp
+    ZoneId? ExplicitSource = null,
+    ZoneEdge? DestinationPosition = null) : SsaOp
 {
     public override IEnumerable<SsaValue> ReferencedValues() { yield return Cards; }
 }

@@ -62,7 +62,7 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
     {
         if (raw.Count <= 1) return raw;
 
-        static bool IsMetaUpgrade(UpgradeCandidate c) => c.RewriteKind is "ReduceCost" or "AddKeyword";
+        static bool IsMetaUpgrade(UpgradeCandidate c) => c.RewriteKind is "ReduceCost" or "AddKeyword" or "RemoveKeyword";
 
         var effectUpgrades = raw
             .Where(c => !IsMetaUpgrade(c))
@@ -200,6 +200,41 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     break;
                 }
 
+                case SampleZoneOp sz:
+                {
+                    if (sz.Count is IntExpr.Const { Upgradable: true, Value: >= 1 } szc)
+                    {
+                        EmitOpRewrite("BoostSampleCount", $"Sample {szc.Value} -> {szc.Value + 1}",
+                            sz with { Count = szc with { Value = szc.Value + 1 } });
+                    }
+                    var fixedCount = sz.Count is IntExpr.Const szfc ? szfc with { Upgradable = false } : sz.Count;
+                    var chosen = new SelectCardsOp(sz.Zone, SelectionMode.Exact, fixedCount, sz.PredicateId, sz.Result);
+                    EmitOpRewrite("ChooseInsteadOfRandom", $"Random -> Choose ({sz.PredicateId})", chosen);
+
+                    // Paired upgrade (True Grit idiom): smaller primary stat boost (+2) + random -> chosen
+                    for (var j = 0; j < region.Operations.Count; j++)
+                    {
+                        if (j == i) continue;
+                        if (region.Operations[j] is GainBlockOp pairedBlk && pairedBlk.Amount is IntExpr.Const { Upgradable: true, Value: >= 5 } pba)
+                        {
+                            var pairedOps = region.Operations.ToArray();
+                            pairedOps[i] = chosen;
+                            pairedOps[j] = pairedBlk with { Amount = pba with { Value = pba.Value + 2 } };
+                            TryAdd("BoostBlockAndChoose", $"Block {pba.Value} -> {pba.Value + 2}, Random -> Choose",
+                                rebuildCard(region with { Operations = pairedOps }), baseScore, candidates);
+                        }
+                        else if (region.Operations[j] is DealDamageOp pairedDmg && pairedDmg.Amount is IntExpr.Const { Upgradable: true, Value: >= 5 } pda)
+                        {
+                            var pairedOps = region.Operations.ToArray();
+                            pairedOps[i] = chosen;
+                            pairedOps[j] = pairedDmg with { Amount = pda with { Value = pda.Value + 2 } };
+                            TryAdd("BoostDamageAndChoose", $"Damage {pda.Value} -> {pda.Value + 2}, Random -> Choose",
+                                rebuildCard(region with { Operations = pairedOps }), baseScore, candidates);
+                        }
+                    }
+                    break;
+                }
+
                 case DrawCardsOp drw when drw.Count is IntExpr.Const { Upgradable: true } dc:
                     EmitOpRewrite("BoostDraw", $"Draw {dc.Value} -> {dc.Value + 1}",
                         drw with { Count = dc with { Value = dc.Value + 1 } });
@@ -270,14 +305,29 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     break;
 
                 case SamplePoolOp sp:
-                    if (!region.Operations.Any(o => o is UpgradeCardsOp upg && upg.Cards.Name == sp.Result.Name))
+                {
+                    if (sp.Count is IntExpr.Const { Upgradable: true, Value: >= 1 } spc)
+                    {
+                        EmitOpRewrite("BoostSamplePoolCount", $"Generate {spc.Value} -> {spc.Value + 1}",
+                            sp with { Count = spc with { Value = spc.Value + 1 } });
+                    }
+                    var selectFollowup = i + 1 < region.Operations.Count
+                        && region.Operations[i + 1] is SelectFromBagOp sfb
+                        && sfb.SourceBag.Name == sp.Result.Name
+                        ? sfb
+                        : null;
+                    var upgradeTarget = selectFollowup?.Result ?? sp.Result;
+                    var insertAt = selectFollowup is null ? i + 1 : i + 2;
+                    if (!region.Operations.Any(o => o is UpgradeCardsOp upg
+                        && (upg.Cards.Name == sp.Result.Name || upg.Cards.Name == upgradeTarget.Name)))
                     {
                         var nextOps = region.Operations.ToList();
-                        nextOps.Insert(i + 1, new UpgradeCardsOp(sp.Result));
+                        nextOps.Insert(insertAt, new UpgradeCardsOp(upgradeTarget));
                         TryAdd("UpgradeSampledCards", "Upgrade generated cards before moving",
                             rebuildCard(region with { Operations = nextOps }), baseScore, candidates);
                     }
                     break;
+                }
 
                 case TransformCardsOp trc:
                     if (!region.Operations.Any(o => o is UpgradeCardsOp upg && upg.Cards.Name == trc.TransformedResult?.Name))
@@ -359,11 +409,6 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                         TryAdd("BoostPeekXAdd", "Peek X -> X+1",
                             rebuildCard(region with { Operations = nextOps }), baseScore, candidates);
                     }
-                    break;
-
-                case SampleZoneOp sz when sz.Count is IntExpr.Const { Upgradable: true, Value: >= 1 } szc:
-                    EmitOpRewrite("BoostSampleCount", $"Sample {szc.Value} -> {szc.Value + 1}",
-                        sz with { Count = szc with { Value = szc.Value + 1 } });
                     break;
 
                 case ModifyCardOp mc when mc.Amount is IntExpr.Const { Upgradable: true, Value: > 0 } mca

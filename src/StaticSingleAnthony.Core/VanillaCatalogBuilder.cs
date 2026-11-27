@@ -105,11 +105,14 @@ internal static class VanillaCatalogBuilder
         int amount = 0,
         TargetExpr? target = null,
         bool upgradable = true,
-        bool isDamage = false)
+        bool isDamage = false,
+        IntExpr? amountExpr = null)
     {
-        var ints = amount != 0
-            ? new Dictionary<string, IntExpr>(StringComparer.Ordinal) { ["amount"] = new IntExpr.Const(amount, upgradable) }
-            : new Dictionary<string, IntExpr>(StringComparer.Ordinal);
+        var ints = amountExpr is not null
+            ? new Dictionary<string, IntExpr>(StringComparer.Ordinal) { ["amount"] = amountExpr }
+            : (amount != 0
+                ? new Dictionary<string, IntExpr>(StringComparer.Ordinal) { ["amount"] = new IntExpr.Const(amount, upgradable) }
+                : new Dictionary<string, IntExpr>(StringComparer.Ordinal));
         var syms = new Dictionary<string, string>(StringComparer.Ordinal) { ["id"] = id };
         var tgts = target is null
             ? null

@@ -1067,7 +1067,7 @@ public sealed class SsaSynthesizer(
                 // Headbutt: Discard -> Top of Draw pile
                 var sel = new SsaValue(Fresh("hb_sel"), SsaType.CardBag);
                 ops.Add(new SelectCardsOp(ZoneId.Discard, SelectionMode.Exact, new IntExpr.Const(1), "any", sel));
-                ops.Add(new MoveCardsOp(sel, ZoneId.Draw, ExplicitSource: ZoneId.Discard));
+                ops.Add(new MoveCardsOp(sel, ZoneId.Draw, ExplicitSource: ZoneId.Discard, DestinationPosition: ZoneEdge.Top));
             }
             else if (rider == 3 && (tracker.FreedomMode == SynthesisFreedomMode.FreeChaos || string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase)))
             {
@@ -1076,9 +1076,16 @@ public sealed class SsaSynthesizer(
                 ops.Add(new PeekZoneOp(ZoneId.Draw, ZoneEdge.Top, new IntExpr.Const(1, Upgradable: false), top));
                 ops.Add(new AutoPlayOp(top));
             }
+            else if (rider == 4 && tracker.FreedomMode == SynthesisFreedomMode.FreeChaos && _rng.Next(4) == 0)
+            {
+                // Post-play self relocation (DrawTop / Draw / Hand / Discard)
+                var selfRef = env.First(v => v.Name == "%self");
+                ops.Add(CuratedAssemblyCatalog.BuildVanillaPostPlaySelfMove(_rng, selfRef));
+                forbidExhaust = true;
+            }
             else if (tracker.FreedomMode == SynthesisFreedomMode.FreeChaos || string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase))
             {
-                // Next matching Attack/Skill free or Draw 1 + Exhaust 1
+                // Exhaust 1 in Hand
                 var exSel = new SsaValue(Fresh("ex_a"), SsaType.CardBag);
                 ops.Add(new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, new IntExpr.Const(1), "any", exSel));
                 ops.Add(new ExhaustCardsOp(exSel));
@@ -1236,14 +1243,10 @@ public sealed class SsaSynthesizer(
                 ops.Add(new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, new IntExpr.Const(1), "any", exSel));
                 ops.Add(new ExhaustCardsOp(exSel));
             }
-            else if (variant == 2 && (!isVanilla || characterId is "defect" or "necrobinder"))
+            else if (variant == 2 && (!isVanilla || characterId is "defect" or "necrobinder" or "ironclad" or "regent" or "colorless"))
             {
-                // Retrieve from Discard -> Hand, optionally SetCost 0 this turn
-                var retSel = new SsaValue(Fresh("ret_sel"), SsaType.CardBag);
-                ops.Add(new SelectCardsOp(ZoneId.Discard, SelectionMode.Exact, new IntExpr.Const(1), "any", retSel));
-                ops.Add(new MoveCardsOp(retSel, ZoneId.Hand, ExplicitSource: ZoneId.Discard));
-                if (_rng.Next(2) == 0)
-                    ops.Add(new ModifyCardOp(retSel, CardModKind.SetCost, new IntExpr.Const(0, Upgradable: false), CardModLifetime.ThisTurn));
+                // Curated 5-direction vanilla existing-card zone transitions weighted by vanilla counts
+                CuratedAssemblyCatalog.AppendVanillaExistingCardMove(_rng, Fresh, registry, characterId, tracker, ops);
             }
             else if (variant == 3 && registry.Rules.ContainsKey("keep_block_next_turn") && tracker.RuleSlotWeight("keep_block_next_turn", 0.0) > 0)
             {
@@ -1264,6 +1267,15 @@ public sealed class SsaSynthesizer(
                 var top = new SsaValue(Fresh("top_s"), SsaType.CardBag);
                 ops.Add(new PeekZoneOp(ZoneId.Draw, ZoneEdge.Top, new IntExpr.Const(1, Upgradable: false), top));
                 ops.Add(new AutoPlayOp(top));
+            }
+            else if (variant == 6 && (!isVanilla || characterId is "silent" or "necrobinder") && _rng.Next(2) == 0)
+            {
+                var kwSel = new SsaValue(Fresh("kwsel"), SsaType.CardBag);
+                var kind = string.Equals(characterId, "silent", StringComparison.OrdinalIgnoreCase) || (!isVanilla && _rng.Next(2) == 0)
+                    ? CardModKind.AddSly
+                    : CardModKind.AddRetain;
+                ops.Add(new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, new IntExpr.Const(1, Upgradable: false), kind == CardModKind.AddSly ? "skill" : "any", kwSel));
+                ops.Add(new ModifyCardOp(kwSel, kind, new IntExpr.Const(1, Upgradable: false), CardModLifetime.ThisTurn));
             }
             else if (VanillaExtensionDefinitions.GetSynthesizableAtomicIds(characterId, tracker.FreedomMode, CardType.Skill, rarity) is { Count: > 0 } sklVanillaOps)
             {
@@ -1579,7 +1591,7 @@ public sealed class SsaSynthesizer(
                 case 0:
                     var tgt = forceDamage && enemyTarget is TargetExpr.SelectedEnemy
                         ? enemyTarget
-                        : (_rng.Next(2) == 0 ? enemyTarget : allEnemies);
+                        : (_rng.Next(6) == 0 ? new TargetExpr.LowestHpEnemy() : (_rng.Next(2) == 0 ? enemyTarget : allEnemies));
                     ops.Add(new DealDamageOp(tgt, new IntExpr.Const(_rng.Next(5, 11)), new IntExpr.Const(1), DamageProps.Powered));
                     break;
                 case 1:
@@ -1594,13 +1606,13 @@ public sealed class SsaSynthesizer(
                     var bag = new SsaValue(Fresh("tok"), SsaType.CardBag);
                     ops.Add(new InstantiateTokenOp(tk.Id, ench, Upgraded: _rng.Next(4) == 0,
                         new IntExpr.Const(_rng.Next(1, 3)), bag));
-                    ops.Add(new MoveCardsOp(bag, ZoneId.Hand));
+                    ops.Add(new MoveCardsOp(bag, CuratedAssemblyCatalog.PickGeneratedCardDestination(_rng, isDownside: false)));
                     break;
                 case 2 when isColorless:
                 {
                     var pBag = new SsaValue(Fresh("cpool"), SsaType.CardBag);
                     ops.Add(new SamplePoolOp("colorless_pool", new IntExpr.Const(1), "any", pBag));
-                    ops.Add(new MoveCardsOp(pBag, ZoneId.Hand));
+                    ops.Add(new MoveCardsOp(pBag, CuratedAssemblyCatalog.PickGeneratedCardDestination(_rng, isDownside: false)));
                     break;
                 }
                 case 3 when buffPowers.Length > 0:
@@ -1646,11 +1658,24 @@ public sealed class SsaSynthesizer(
                 case 7 when allowSamplePool:
                 {
                     var pBag = new SsaValue(Fresh("cpool"), SsaType.CardBag);
-                    var poolId = (isFreeChaos || string.Equals(characterId, "defect", StringComparison.OrdinalIgnoreCase)) && registry.Pools.ContainsKey("any_power_pool") && _rng.Next(2) == 0
-                        ? "any_power_pool"
-                        : "colorless_pool";
-                    ops.Add(new SamplePoolOp(poolId, new IntExpr.Const(1), "any", pBag));
-                    ops.Add(new MoveCardsOp(pBag, ZoneId.Hand));
+                    var poolId = _rng.Next(3) switch
+                    {
+                        0 when (isFreeChaos || string.Equals(characterId, "defect", StringComparison.OrdinalIgnoreCase)) && registry.Pools.ContainsKey("any_power_pool") => "any_power_pool",
+                        1 when registry.Pools.ContainsKey("other_character_pool") => "other_character_pool",
+                        _ => "colorless_pool"
+                    };
+                    if (_rng.Next(2) == 0)
+                    {
+                        var selBag = new SsaValue(Fresh("csel"), SsaType.CardBag);
+                        ops.Add(new SamplePoolOp(poolId, new IntExpr.Const(3, Upgradable: false), "any", pBag));
+                        ops.Add(new SelectFromBagOp(pBag, new IntExpr.Const(1, Upgradable: false), selBag));
+                        ops.Add(new MoveCardsOp(selBag, ZoneId.Hand));
+                    }
+                    else
+                    {
+                        ops.Add(new SamplePoolOp(poolId, new IntExpr.Const(1), "any", pBag));
+                        ops.Add(new MoveCardsOp(pBag, ZoneId.Hand));
+                    }
                     break;
                 }
                 case 8 when cardParam is not null:

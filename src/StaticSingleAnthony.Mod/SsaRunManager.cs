@@ -139,6 +139,7 @@ public static class SsaRunManager
                 typeof(FoolCardPool),
                 "fool", "card_frame_yellow", new Color("D62000"), new Color("5a4411"),
                 typeof(StrikeFool), typeof(DefendFool), typeof(FoolishShot),
+                ReferenceCards: VanillaCatalogRegistry.Fool,
                 CustomCardSlotTypes: SsaCardRegistry.FoolTypes,
                 CustomSsaCardPoolType: typeof(SsaFoolCardPool),
                 LibraryFilterResolver: lib => GetLibraryFilter(lib, "_foolFilter")));

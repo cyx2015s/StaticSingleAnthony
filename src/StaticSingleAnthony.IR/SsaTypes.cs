@@ -120,7 +120,9 @@ public enum CardModKind
     SetCost,
     DamageDelta,
     BlockDelta,
-    AddEthereal
+    AddEthereal,
+    AddRetain,
+    AddSly
 }
 
 public enum CardModLifetime
@@ -214,11 +216,13 @@ public abstract record IntExpr
 [JsonDerivedType(typeof(AllEnemies), "all_enemies")]
 [JsonDerivedType(typeof(BoundActor), "bound_actor")]
 [JsonDerivedType(typeof(BoundCard), "bound_card")]
+[JsonDerivedType(typeof(LowestHpEnemy), "lowest_hp_enemy")]
 public abstract record TargetExpr
 {
     public sealed record PlayerSelf : TargetExpr;
     public sealed record SelectedEnemy(SsaValue EnemyVar) : TargetExpr;
     public sealed record RandomEnemy : TargetExpr;
+    public sealed record LowestHpEnemy : TargetExpr;
     public sealed record AllEnemies(SsaValue GroupVar) : TargetExpr;
     public sealed record BoundActor(SsaValue ActorVar) : TargetExpr;
     public sealed record BoundCard(SsaValue CardVar) : TargetExpr;

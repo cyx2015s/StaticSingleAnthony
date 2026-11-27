@@ -97,8 +97,10 @@ public sealed class SsaFrequencyTracker
 
         var obsCount = _observedCellPatterns.Where(kv => kv.Key.Type == type && kv.Key.Pattern == pattern).Sum(kv => kv.Value);
         var obsRate = (obsCount + 0.25) / (obsTotal + 1.0);
-        var ratio = Math.Clamp(targetRate / Math.Max(0.02, obsRate), 0.02, 3.0);
-        return Math.Max(0.05, baseWeight * ratio * ratio);
+        if (obsTotal >= 6 && obsCount >= 3 && obsRate >= targetRate * 2.0)
+            return 0.01;
+        var ratio = Math.Clamp(targetRate / Math.Max(0.02, obsRate), 0.01, 3.0);
+        return Math.Max(0.01, baseWeight * ratio * ratio * (obsRate > targetRate * 1.3 ? ratio : 1.0));
     }
 
     public double ActionWeight(string family) => Math.Max(0.0, _config.GetActionWeight(family));

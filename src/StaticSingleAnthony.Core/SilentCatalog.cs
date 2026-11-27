@@ -203,7 +203,7 @@ public static class SilentCatalog
             Skl("HandTrick", "手上技法", "Hand Trick", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(7), DamageProps.Powered),
                 new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, C(1, false), "skill", sel),
-                VanillaOp("grant_sly_this_turn"))),
+                new ModifyCardOp(sel, CardModKind.AddSly, C(1, false), CardModLifetime.ThisTurn))),
 
             Skl("Haze", "迷雾", "Haze", 2, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new ModifyPowerOp(AllEnemies, "poison", C(4)),
@@ -239,11 +239,8 @@ public static class SilentCatalog
             Pwr("MasterPlanner", "谋划专家", "Master Planner", 2, CardRarity.Rare, () => SsaRegion.FromOps(
                 new ApplyRuleOp("silent_played_skills_gain_sly"))),
 
-            Atk("MementoMori", "铭记死亡", "Memento Mori", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
-                new QueryCounterOp("cards_discarded_this_turn", cnt),
-                new RatioScaleOp(cnt, 4, 1, scaled),
-                new AddIntOp(C(9), V(scaled), sum),
-                new DealDamageOp(tgt, V(sum), C(1, false), DamageProps.Powered))),
+            Atk("MementoMori", "铭记死亡", "Memento Mori", 3, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
+                new DealDamageOp(new TargetExpr.LowestHpEnemy(), C(19), C(1, false), DamageProps.Powered)), [CardKeyword.Sly]),
 
             Skl("Mirage", "蜃景", "Mirage", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new QueryStatOp(Player, "all_poison_sum", amt),
@@ -272,7 +269,7 @@ public static class SilentCatalog
 
             Pwr("PhantomBlades", "幻影之刃", "Phantom Blades", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
                 new ApplyRuleOp("silent_shivs_retain"),
-                new ApplyRuleOp("silent_first_shiv_bonus", C(9))), [CardKeyword.Retain]),
+                new ApplyRuleOp("silent_first_shiv_bonus", C(8)))),
 
             Skl("PiercingWail", "尖啸", "Piercing Wail", 1, CardRarity.Common, TargetMode.Other, _ => SsaRegion.FromOps(
                 new ModifyPowerOp(AllEnemies, "strength_loss_this_turn", C(6))), [CardKeyword.Exhaust]),
@@ -331,7 +328,7 @@ public static class SilentCatalog
 
             Pwr("Speedster", "速行者", "Speedster", 2, CardRarity.Uncommon, () => SsaRegion.FromOps(
                 new OnEventOp("card_drawn_during_turn", EventLifetime.Combat, SsaRegion.WithParams([evCard],
-                    new DealDamageOp(AllEnemies, C(2), C(1, false), DamageProps.Unpowered)), Algebra: PowerAlgebraKind.AdditiveGroup))),
+                    new DealDamageOp(AllEnemies, C(3), C(1, false), DamageProps.Unpowered)), Algebra: PowerAlgebraKind.AdditiveGroup))),
 
             Skl("StormOfSteel", "钢铁风暴", "Storm of Steel", 1, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
                 new FilterZoneOp(ZoneId.Hand, "any", bag),

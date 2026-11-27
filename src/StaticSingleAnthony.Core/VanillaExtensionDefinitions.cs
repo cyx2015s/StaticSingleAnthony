@@ -96,17 +96,14 @@ internal static class VanillaExtensionDefinitions
         ["retain_cards_this_turn"] = new("抽{0}张牌。这些牌在本回合获得保留。", "Draw {0} cards. Retain them this turn.", 200, 500, AllowInSynthesis: true, AllowedCharacters: ["silent"]),
         ["put_selected_on_draw_top"] = new("将所选牌放到抽牌堆顶。", "Put the selected card on top of your draw pile.", 220),
         ["put_this_on_draw_top"] = new("将此牌放到抽牌堆顶。", "Put this card on top of your draw pile.", 180),
-        ["put_event_card_on_draw_top"] = new("将该牌置于抽牌堆顶端。", "Put that card on top of your Draw Pile.", 450),
         ["play_this_card"] = new("打出此牌。", "Play this card.", 700),
         ["play_first_card_of_exhaust"] = new("将此牌与所选牌打出。", "Play the selected cards.", 550),
         ["return_this_to_hand"] = new("将此牌放回手牌。", "Return this card to your Hand.", 450),
-        ["return_event_card_to_hand"] = new("将该牌放回手牌。", "Return that card to your Hand.", 600),
         ["replay_event_card"] = new("将该牌额外打出{0}次。", "Play that card {0} additional time(s).", 0, 1100),
 
         // Silent
         ["repeat_area_on_kill"] = new("每有一名敌人被击杀，就重复此效果。", "Repeat this effect for each enemy killed.", 350),
         ["remove_block_and_artifact"] = new("去除该敌人的所有格挡和人工制品。", "Remove all Block and Artifact from the enemy.", 380, AllowInSynthesis: true, AllowedCharacters: ["silent"]),
-        ["grant_sly_this_turn"] = new("在本回合给所选手牌添加奇巧。", "Give the selected Skill Sly this turn.", 320, AllowInSynthesis: true, AllowedCharacters: ["silent"]),
         ["play_exhausted_shivs_at_target"] = new("将消耗牌堆中的所有小刀对该敌人打出。", "Play all Shivs in your Exhaust Pile against that enemy.", 1200, 0, IsDamage: true, AllowInSynthesis: true, AllowedCharacters: ["silent"]),
         ["copy_selected_next_turn"] = new("选择一张手牌，下个回合将其{0}张复制品加入手牌。", "Choose a card in your hand. Next turn, add {0} copies of it to your hand.", 1400, AllowInSynthesis: true, AllowedCharacters: ["silent"], MinRarity: CardRarity.Rare),
         ["trigger_poison_now"] = new("立即触发所有敌人的中毒。", "Trigger Poison on ALL enemies immediately.", 1100, AllowInSynthesis: true, AllowedCharacters: ["silent"], MinRarity: CardRarity.Uncommon),
@@ -148,7 +145,7 @@ internal static class VanillaExtensionDefinitions
         ["block_triple_osty_max_hp"] = new("获得等同于奥斯提最大生命值{0}倍的格挡。", "Gain Block equal to {0} times Osty's Max HP.", 1200, AllowInSynthesis: true, AllowedCharacters: ["necrobinder"], MinRarity: CardRarity.Rare),
         ["doom_scaled_damage"] = new("造成等同于目标末日层数的伤害。", "Deal damage equal to the target's Doom.", 1350, 0, IsDamage: true, AllowInSynthesis: true, AllowedCharacters: ["necrobinder"], PreferredType: CardType.Attack, MinRarity: CardRarity.Uncommon),
         ["give_replay_add_cost"] = new("选择一张手牌，使其获得重放，耗能+1。", "Choose a card in your Hand, give it Replay, and increase its cost by 1.", 1250, AllowInSynthesis: true, AllowedCharacters: ["necrobinder"], MinRarity: CardRarity.Rare),
-        ["apply_event_dmg_as_doom"] = new("给予该敌人等量末日。", "Apply that much Doom to that enemy.", 750),
+        ["oblivion_doom_per_play"] = new("打出此牌后，在本回合内每打出一张牌，给予该敌人{0}层末日。", "After you play this card, whenever you play a card this turn, apply {0} Doom to that enemy.", 0, 320),
         ["sic_em_osty_summon"] = new("本回合中，奥斯提每次命中这名敌人时召唤{0}。", "Whenever Osty hits this enemy this turn, Summon {0}.", 0, 260),
         ["play_all_exhausted_ethereal"] = new("打出消耗牌堆中的所有虚无牌。", "Play ALL Ethereal cards in your Exhaust Pile.", 1650, AllowInSynthesis: true, AllowedCharacters: ["necrobinder"], MinRarity: CardRarity.Rare),
         ["increase_all_costs_turn"] = new("所有牌在本回合耗能+{0}。", "Cards cost {0} more this turn.", 0, -900),
@@ -159,21 +156,38 @@ internal static class VanillaExtensionDefinitions
         ["double_sovereign_blade_target"] = new("本回合君王之剑对该敌人造成双倍伤害。", "King's Sword deals double damage to this enemy this turn.", 850, AllowInSynthesis: true, AllowedCharacters: ["regent"]),
         ["reflect_blocked_damage_turn"] = new("本回合将被格挡的攻击伤害反弹给攻击者。", "This turn, reflect blocked Attack damage to the attacker.", 650, AllowInSynthesis: true, AllowedCharacters: ["regent"]),
         ["end_turn"] = new("结束你的回合。", "End your turn.", -500),
-        ["choose_colorless_to_hand"] = new("从{0}张随机无色牌中选择1张加入手牌。", "Choose 1 of {0} random Colorless cards to add into your Hand.", 0, 250, AllowInSynthesis: true, AllowedCharacters: ["regent", "colorless"]),
 
         // Colorless
         ["procure_random_potion"] = new("获得一瓶随机药水。", "Procure a random potion.", 950, AllowInSynthesis: true, AllowedCharacters: ["colorless"], MinRarity: CardRarity.Rare),
         ["no_block_from_cards"] = new("你在接下来的{0}回合内无法再从卡牌中获得格挡。", "You cannot gain Block from cards for the next {0} turns.", -950),
         ["next_turn_block_equal_current"] = new("下个回合，获得等量于你当前格挡值的格挡。", "Next turn, gain Block equal to your current Block.", 850),
         ["retain_hand_this_turn"] = new("在本回合保留你的手牌。", "Retain your Hand this turn.", 350, AllowInSynthesis: true, AllowedCharacters: ["regent", "colorless"]),
-        ["grant_retain_selected"] = new("给所选手牌添加保留。", "Give the selected card Retain.", 280, AllowInSynthesis: true, AllowedCharacters: ["necrobinder"]),
         ["transform_selected_hand_card"] = new("变化手牌中的1张牌。", "Transform 1 card in your Hand.", 300, AllowInSynthesis: true, AllowedCharacters: ["colorless"]),
         ["damage_other_enemies_equal"] = new("对所有其他敌人造成等量伤害。", "Deal that much damage to ALL other enemies.", 520),
         ["gain_block_equal_damage"] = new("获得等量于所造成伤害的格挡。", "Gain Block equal to damage dealt.", 650),
         ["play_top_draw_card"] = new("打出抽牌堆顶部的牌。", "Play the top card of your Draw Pile.", 850, AllowInSynthesis: true, AllowedCharacters: ["colorless"]),
-        ["choose_attack_from_other_char"] = new("从3张其他角色的攻击牌中选择1张加入手牌并本回合0费。", "Choose 1 of 3 random Attacks from another character; it costs 0 this turn.", 950, AllowInSynthesis: true, AllowedCharacters: ["colorless"], MinRarity: CardRarity.Rare),
         ["give_random_draw_replay"] = new("抽牌堆中一张没有重放的随机牌获得{0}层重放。", "A random card without Replay in your Draw Pile gains {0} Replay.", 0, 620, AllowInSynthesis: true, AllowedCharacters: ["colorless"], MinRarity: CardRarity.Rare),
-        ["add_random_zero_cost_hand"] = new("将{0}张随机0费牌加入手牌。", "Add {0} random 0-cost cards into your Hand.", 0, 380, AllowInSynthesis: true, AllowedCharacters: ["colorless"], MinRarity: CardRarity.Rare)
+        ["add_random_zero_cost_hand"] = new("将{0}张随机0费牌加入手牌。", "Add {0} random 0-cost cards into your Hand.", 0, 380, AllowInSynthesis: true, AllowedCharacters: ["colorless"], MinRarity: CardRarity.Rare),
+
+        // Fool
+        ["fool_blossom_stretch"] = new("获得等同于所造成伤害量的拉伸。", "Gain Stretch equal to the damage dealt.", 680),
+        ["fool_reclaim_spent_stretch"] = new("重新获得消耗的拉伸。", "Regain spent Stretch.", 450),
+        ["fool_melody_cost_reduction_2"] = new("本回合每演奏一种旋律，此牌的耗能减少2。", "Costs 2 less Energy for each Melody you have.", 900),
+        ["fool_enemy_shoot_dmg_up"] = new("目标本回合从射击中受到的伤害增加{0}%。", "This enemy takes {0}% additional damage from Shots this turn.", 0, 12),
+        ["fool_if_dislodged_energy"] = new("如果让一支箭矢松脱，则获得{0}点能量。", "If this Dislodges an Arrow, gain {0} Energy.", 0, 380),
+        ["fool_transform_sadness_to_self"] = new("将手牌中随机1张悲伤转化为此牌的复制品。", "Transform a random Sadness in your Hand into a copy of this card.", 420),
+        ["fool_aim_multiplier"] = new("瞄准对此牌有{0}倍效果。", "Aim has {0}x effect on this card.", 450),
+        ["fool_arrows_double_damage"] = new("箭矢造成双倍伤害。", "Arrows deal double damage.", 2100),
+        ["fool_scry_choose_discard"] = new("查看抽牌堆顶部的{0}张牌，选择1张放入手牌，丢弃其余牌。", "Look at the top {0} cards of your Draw Pile, put 1 into your Hand, and discard the rest.", 0, 260),
+        ["fool_replay_wah_cho"] = new("本回合打出的下{0}张“哇”或“啾”牌额外打出1次。", "The next {0} Wah or Cho card(s) you play this turn are played twice.", 0, 750),
+        ["fool_all_melodies_block"] = new("集齐所有旋律时，获得{0}点格挡。", "Whenever you have all Melodies, gain {0} Block.", 0, 220),
+        ["fool_self_to_sadness_hand"] = new("此牌变化为悲伤并放回手牌。", "Transform this card into Sadness and return it to your Hand.", -220),
+        ["fool_next_shot_bonus_mult"] = new("本回合你的下一次射击造成{0}倍伤害。", "Your next Shot this turn deals {0}x damage.", 0, 580),
+        ["fool_rain_shot_aoe"] = new("发射1支箭矢造成{0}点伤害，并对所有其他敌人造成等量伤害。", "Shoot 1 Arrow dealing {0} damage, and deal that damage to ALL other enemies.", 0, 130, IsDamage: true),
+        ["fool_impaled_bonus_pct"] = new("扎穿状态的敌人从你的攻击中受到的伤害增加{0}%。", "Impaled enemies take {0}% more damage from your Attacks.", 0, 22),
+        ["fool_show_off_scaling"] = new("如果本回合有非爪牙敌人死亡，此牌瞄准永久+{0}。", "If a non-Minion enemy dies this turn, permanently increase this card's Aim by {0}.", 0, 180),
+        ["fool_autoplay_lowest_hand"] = new("自动打出手牌中耗能最低的{0}张牌。", "Play the {0} lowest-cost card(s) in your Hand.", 0, 750),
+        ["fool_double_if_impaled"] = new("对处于扎穿状态的敌人造成双倍伤害。", "Deal double damage if the enemy is Impaled.", 620)
     };
 
     internal static IReadOnlyList<string> GetSynthesizableAtomicIds(
@@ -199,7 +213,8 @@ internal static class VanillaExtensionDefinitions
         or "play_exhausted_shivs_at_target" or "trigger_lightning_passives_at_target"
         or "osty_damage" or "osty_damage_bonus_hp" or "osty_damage_bonus_max_hp"
         or "double_vuln_weak" or "double_same_card_damage" or "copy_target_debuffs"
-        or "doom_scaled_damage" or "double_sovereign_blade_target";
+        or "doom_scaled_damage" or "oblivion_doom_per_play" or "double_sovereign_blade_target"
+        or "fool_enemy_shoot_dmg_up" or "fool_rain_shot_aoe";
 
     internal static bool AtomicTakesAmount(string id)
     {
@@ -225,7 +240,6 @@ internal static class VanillaExtensionDefinitions
                 "target_lose_strength" or "enemies_lose_strength" => rng.Next(2, 4),
                 "heal_osty" => rng.Next(4, 8),
                 "block_triple_osty_max_hp" => rng.Next(2, 4),
-                "choose_colorless_to_hand" => 3,
                 "add_random_zero_cost_hand" => rng.Next(2, 4),
                 "copy_selected_next_turn" => rng.Next(1, 3),
                 "evoke_rightmost_orb" or "trigger_rightmost_orb_passive" or "evoke_all_orbs" or "channel_random_orb" => rng.Next(1, 3),
@@ -272,6 +286,11 @@ internal static class VanillaExtensionDefinitions
         reg.RegisterStat(new("doom_applied_this_turn", "本回合曾给予末日", "applied Doom this turn", 1.0, ["necrobinder"]));
         reg.RegisterStat(new("top_of_draw", "位于抽牌堆顶", "on top of Draw Pile", 1.0, ["regent"], AllowInSynthesis: false));
         reg.RegisterStat(new("target_unique_debuffs", "目标负面效果种类数", "unique debuffs on target", 2.0, ["colorless", "silent", "necrobinder"]));
+        reg.RegisterStat(new("has_any_arrow", "拥有箭矢", "you have an Arrow", 1.0, ["fool"], AllowInSynthesis: false));
+        reg.RegisterStat(new("has_wah_or_ki", "拥有“哇”或“叽”旋律", "you have Wah or Ki Melody", 1.0, ["fool"], AllowInSynthesis: false));
+        reg.RegisterStat(new("has_cho_or_ki", "拥有“啾”或“叽”旋律", "you have Cho or Ki Melody", 1.0, ["fool"], AllowInSynthesis: false));
+        reg.RegisterStat(new("has_wah_or_cho", "拥有“哇”或“啾”旋律", "you have Wah or Cho Melody", 1.0, ["fool"], AllowInSynthesis: false));
+        reg.RegisterStat(new("event_amount", "本次事件数量", "event amount", 1.0, AllowInSynthesis: false));
 
         // Additional counters promoted into synthesis
         reg.RegisterCounter(new("cards_drawn_this_combat", "本场战斗抽牌数", "cards drawn this combat", 10.0, ["silent"]));
@@ -283,19 +302,28 @@ internal static class VanillaExtensionDefinitions
         reg.RegisterCounter(new("prior_attack_hits_target", "本回合此前对该目标造成攻击伤害次数", "prior Attack hits on enemy this turn", 1.5, ["regent"], AllowInSynthesis: false));
         reg.RegisterCounter(new("osty_attacks_this_turn", "本回合打出的奥斯提攻击牌数", "Osty Attacks played this turn", 1.5, ["necrobinder"], AllowInSynthesis: false));
         reg.RegisterCounter(new("osty_attack_cards_owned", "牌组中奥斯提攻击牌数", "Osty Attack cards you have", 4.0, ["necrobinder"], AllowInSynthesis: false));
+        reg.RegisterCounter(new("other_osty_attack_cards_owned", "别的奥斯提攻击牌数", "other Osty Attack cards you have", 3.0, ["necrobinder"], AllowInSynthesis: false));
         reg.RegisterCounter(new("enemies_count", "当前敌人数", "enemy currently in combat", 2.0, ["defect"]));
+        reg.RegisterCounter(new("sadness_generated_combat", "本场战斗生成悲伤数", "Sadnesses created this combat", 2.5, ["fool"], AllowInSynthesis: false));
+        reg.RegisterCounter(new("deck_cho_or_ki_count", "牌组中有“啾”或“叽”的牌数", "Cho or Ki cards in deck", 4.0, ["fool"], AllowInSynthesis: false));
 
         // Derived tokens & pools
         reg.RegisterToken(new("ink_shiv", "墨影小刀", "Ink Shiv", "Ink Shivs", BaseValue: 750, UpgradedValue: 980,
             IsAttack: true, CanTargetEnemy: true, AllowInRandomTokenSlot: false, Category: DerivedCardCategory.CombatToken, AllowedCharacters: ["silent"]));
         reg.RegisterPool(new("any_power_pool", "能力", "Power"));
+        reg.RegisterPool(new("other_character_pool", "其他角色的", "another character's"));
+        reg.RegisterPool(new("tarot_pool", "塔罗", "Tarot", ["fool"]));
 
-        // Temporary Dexterity power (promoted into synthesis)
+        // Temporary Dexterity & Thorns powers
         reg.RegisterPower(new("dexterity_this_turn", "本回合敏捷", "Dexterity this turn", ValuePerStack: 210, ChineseUnit: "点", AllowedCharacters: ["silent"]));
+        reg.RegisterPower(new("thorns_this_turn", "本回合荆棘", "Thorns this turn", ValuePerStack: 220, ChineseUnit: "点", AllowedCharacters: ["fool"]));
 
         // Promoted predicates
         reg.RegisterPredicate(new("soul", "灵魂", "Soul", 0.25, ["necrobinder"]));
+        reg.RegisterPredicate(new("sadness", "悲伤", "Sadness", 0.20, ["fool"], CardMatcher: c => string.Equals(c.Shell.Id, "tok_sadness", StringComparison.Ordinal), AllowInSynthesis: false));
+        reg.RegisterPredicate(new("wah_or_ki", "“哇”或“叽”", "Wah or Ki", 0.35, ["fool"], CardMatcher: c => c.Shell.CustomKeywords.Contains("wah") || c.Shell.CustomKeywords.Contains("ki"), AllowInSynthesis: false));
         reg.RegisterPredicate(new("zero_cost", "0费", "0-cost", 0.30, ["defect"], CardMatcher: c => c.Shell.Cost == 0 && !c.Shell.HasEnergyCostX));
+        reg.RegisterPredicate(new("zero_cost_attack", "0费攻击", "0-cost Attack", 0.18, ["defect"], CardMatcher: c => c.Shell.Type == CardType.Attack && c.Shell.Cost == 0 && !c.Shell.HasEnergyCostX));
         reg.RegisterPredicate(new("non_zero_cost", "耗能不为0的", "non-0-cost", 0.70, ["defect"], CardMatcher: c => c.Shell.Cost != 0 || c.Shell.HasEnergyCostX, AllowInSynthesis: false));
         reg.RegisterPredicate(new("rare", "稀有", "Rare", 0.15, CardMatcher: c => c.Shell.Rarity == CardRarity.Rare));
         reg.RegisterPredicate(new("colorless", "无色", "Colorless", 0.20, ["regent"], AllowInSynthesis: false));
@@ -331,8 +359,26 @@ internal static class VanillaExtensionDefinitions
             [], ExpectedTriggersPerCombat: 1.5, ExpectedTriggersThisTurn: 0.5, AllowInRandomEventSlot: true, AllowedCharacters: ["necrobinder"]));
         reg.RegisterEvent(new("energy_spent", "你每花费能量时", "Whenever you spend Energy",
             [], ExpectedTriggersPerCombat: 6.0, ExpectedTriggersThisTurn: 2.0, AllowInRandomEventSlot: true, AllowedCharacters: ["regent"]));
+        reg.RegisterEvent(new("star_gained_or_spent", "每当你花费或获得蓝星时", "Whenever you spend or gain Stars",
+            [], ExpectedTriggersPerCombat: 5.0, ExpectedTriggersThisTurn: 1.7, AllowInRandomEventSlot: false, AllowedCharacters: ["regent"]));
         reg.RegisterEvent(new("draw_pile_shuffled", "每当你的抽牌堆洗牌时", "Whenever you shuffle your Draw Pile",
             [], ExpectedTriggersPerCombat: 1.5, ExpectedTriggersThisTurn: 0.5, AllowInRandomEventSlot: true, AllowedCharacters: ["colorless", "silent"]));
+        reg.RegisterEvent(new("melody_gained", "每当你演奏旋律时", "Whenever you gain a Melody",
+            [], ExpectedTriggersPerCombat: 4.5, ExpectedTriggersThisTurn: 1.5, AllowInRandomEventSlot: true, AllowedCharacters: ["fool"]));
+        reg.RegisterEvent(new("melody_wah_gained", "每当你获得“哇”旋律时", "Whenever you gain Wah Melody",
+            [], ExpectedTriggersPerCombat: 2.0, ExpectedTriggersThisTurn: 0.7, AllowInRandomEventSlot: false, AllowedCharacters: ["fool"]));
+        reg.RegisterEvent(new("melody_cho_gained", "每当你获得“啾”旋律时", "Whenever you gain Cho Melody",
+            [], ExpectedTriggersPerCombat: 2.0, ExpectedTriggersThisTurn: 0.7, AllowInRandomEventSlot: false, AllowedCharacters: ["fool"]));
+        reg.RegisterEvent(new("melody_ki_gained", "每当你获得“叽”旋律时", "Whenever you gain Ki Melody",
+            [], ExpectedTriggersPerCombat: 2.0, ExpectedTriggersThisTurn: 0.7, AllowInRandomEventSlot: false, AllowedCharacters: ["fool"]));
+        reg.RegisterEvent(new("sadness_generated", "每当你生成一张悲伤时", "Whenever you create a Sadness",
+            [], ExpectedTriggersPerCombat: 3.0, ExpectedTriggersThisTurn: 1.0, AllowInRandomEventSlot: true, AllowedCharacters: ["fool"]));
+        reg.RegisterEvent(new("enemy_impaled", "每当你扎穿一名敌人时", "Whenever you Impale an enemy",
+            [], ExpectedTriggersPerCombat: 3.0, ExpectedTriggersThisTurn: 1.0, AllowInRandomEventSlot: true, AllowedCharacters: ["fool"]));
+        reg.RegisterEvent(new("arrow_shot", "每当你发射一支箭矢时", "Whenever you Shoot an Arrow",
+            [], ExpectedTriggersPerCombat: 4.0, ExpectedTriggersThisTurn: 1.3, AllowInRandomEventSlot: false, AllowedCharacters: ["fool"]));
+        reg.RegisterEvent(new("first_arrow_dislodged", "每回合第一次让箭矢松脱时", "The first time you Dislodge an Arrow each turn",
+            [], ExpectedTriggersPerCombat: 2.0, ExpectedTriggersThisTurn: 0.7, AllowInRandomEventSlot: false, AllowedCharacters: ["fool"]));
 
         // Promoted rules (executable via STS2 native Powers or SsaEventPower)
         reg.RegisterRule(new("silent_poison_extra_triggers", "中毒会额外触发{0}次。", "Poison triggers {0} additional time(s).", BaseValue: 1300, ValuePerStack: 400, ["silent"]));

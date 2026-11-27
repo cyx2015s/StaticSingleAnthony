@@ -81,6 +81,7 @@ public static class SsaCanonicalizer
             TargetExpr.PlayerSelf => "player",
             TargetExpr.SelectedEnemy se => Val(se.EnemyVar),
             TargetExpr.RandomEnemy => "random_enemy",
+            TargetExpr.LowestHpEnemy => "lowest_hp_enemy",
             TargetExpr.AllEnemies ae => Val(ae.GroupVar),
             TargetExpr.BoundActor ba => Val(ba.ActorVar),
             TargetExpr.BoundCard bc => Val(bc.CardVar),
@@ -102,6 +103,7 @@ public static class SsaCanonicalizer
             case QueryPowerOp qp: sb.Append(Tgt(qp.Target)).Append(',').Append(qp.PowerId); break;
             case QueryCounterOp qc: sb.Append(qc.CounterId); break;
             case AddIntOp ai: sb.Append(Int(ai.Left)).Append('+').Append(Int(ai.Right)); break;
+            case SubIntOp si: sb.Append(Int(si.Left)).Append('-').Append(Int(si.Right)); break;
             case RequireResourceOp rr: sb.Append(rr.ResourceId).Append(',').Append(Int(rr.Amount)); break;
             case RequireGateOp rg: sb.Append(Val(rg.Condition)); break;
             case SpendAllResourceOp sa: sb.Append(sa.ResourceId); break;
@@ -114,6 +116,7 @@ public static class SsaCanonicalizer
             case SampleZoneOp sz: sb.Append(sz.Zone).Append(',').Append(Int(sz.Count)).Append(',').Append(sz.PredicateId); break;
             case PeekZoneOp pz: sb.Append(pz.Zone).Append(',').Append(pz.Edge).Append(',').Append(Int(pz.Count)); break;
             case SamplePoolOp sp: sb.Append(sp.PoolId).Append(',').Append(Int(sp.Count)).Append(',').Append(sp.PredicateId); break;
+            case SelectFromBagOp sfb: sb.Append(Val(sfb.SourceBag)).Append(',').Append(Int(sfb.Count)); break;
             case InstantiateTokenOp tk: sb.Append(tk.TokenId).Append(',').Append(tk.EnchantId ?? "-").Append(',').Append(tk.Upgraded).Append(',').Append(Int(tk.Count)); break;
             case CloneCardOp cl: sb.Append(Val(cl.SourceCardOrBag)).Append(',').Append(Int(cl.Copies)); break;
             case CountBagOp cb: sb.Append(Val(cb.Bag)); break;
@@ -123,7 +126,7 @@ public static class SsaCanonicalizer
             case DrawUntilOp du: sb.Append(du.PredicateId).Append(',').Append(du.MaxSafetyLimit); break;
             case DiscardCardsOp di: sb.Append(Val(di.Cards)); break;
             case ExhaustCardsOp ex: sb.Append(Val(ex.Cards)); break;
-            case MoveCardsOp mv: sb.Append(Val(mv.Cards)).Append("->").Append(mv.Destination); break;
+            case MoveCardsOp mv: sb.Append(Val(mv.Cards)).Append("->").Append(mv.Destination); if (mv.DestinationPosition is { } pos) sb.Append('@').Append(pos); break;
             case UpgradeCardsOp up: sb.Append(Val(up.Cards)); break;
             case TransformCardsOp tc: sb.Append(Val(tc.Cards)).Append("->").Append(tc.TokenId); break;
             case ModifyCardOp mc: sb.Append(Val(mc.CardOrBag)).Append(',').Append(mc.Kind).Append(',').Append(Int(mc.Amount)).Append(',').Append(mc.Lifetime); break;

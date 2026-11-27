@@ -166,9 +166,15 @@ public static class DefectCatalog
                     StateSlots: [new("uses_left", SsaType.Int, C(1, false))]) /* per turn reset by turn_start */), [CardKeyword.Ethereal]),
 
             Pwr("Feral", "野性", "Feral", 2, CardRarity.Uncommon, () => SsaRegion.FromOps(
-                new OnEventOp("card_played", EventLifetime.Combat, SsaRegion.WithParams([evCard],
-                    new CheckCardOp(evCard, "zero_cost", chk),
-                    new IfOp(chk, SsaRegion.FromOps(VanillaOp("return_event_card_to_hand"))))))),
+                GuardCardEvent("card_played", EventLifetime.Combat, "zero_cost_attack", [
+                    new ReadStateOp("uses_left", cur),
+                    new CompareIntOp(V(cur), CompareOp.GreaterThan, C(0, false), cond),
+                    new IfOp(cond, SsaRegion.FromOps(
+                        new AddIntOp(V(cur), C(-1, false), next),
+                        new WriteStateOp("uses_left", V(next)),
+                        new MoveCardsOp(evCard, ZoneId.Hand, ZoneId.Play)))
+                ], algebra: PowerAlgebraKind.AdditiveGroup,
+                   stateSlots: [new PowerStateSlot("uses_left", SsaType.Int, C(1, false), ExposedAsAmount: true)]))),
 
             Skl("FightThrough", "强撑", "Fight Through", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(13), DamageProps.Powered),

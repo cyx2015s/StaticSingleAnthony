@@ -235,6 +235,7 @@ public sealed class MockCombatState
     public int SkillsPlayedThisTurn { get; internal set; }
     public int EnergySpentThisTurn { get; internal set; }
     public int StarsGainedThisTurn { get; internal set; }
+    public int OstyAttacksThisTurn { get; internal set; }
     public int CardsDiscardedThisTurn { get; internal set; }
     public int HpLossEventsThisTurn { get; internal set; }
     public int HpLossEventsCombat { get; internal set; }
@@ -288,6 +289,11 @@ public sealed class MockCombatState
             c.CurrentCardDefinition.Shell.StarCost > 0 || c.CurrentCardDefinition.Shell.HasStarCostX),
         "lightning_channeled_combat" => LightningChanneledCombat,
         "enemies_count" => Enemies.Count(e => e.IsAlive),
+        "sadness_generated_combat" => CardsGeneratedCombat,
+        "deck_cho_or_ki_count" => AllDeckZones().Count(c => HasKeywordTag(c, "cho") || HasKeywordTag(c, "ki")),
+        "osty_attacks_this_turn" => OstyAttacksThisTurn,
+        "osty_attack_cards_owned" => AllDeckZones().Count(c => IsOstyAttackCard(c.CurrentCardDefinition)),
+        "other_osty_attack_cards_owned" => Math.Max(0, AllDeckZones().Count(c => IsOstyAttackCard(c.CurrentCardDefinition)) - 1),
         _ => 0
         };
     }
@@ -304,6 +310,15 @@ public sealed class MockCombatState
     private static bool HasGainBlockOp(SsaRegion region) =>
         region.Operations.Any(op => op is GainBlockOp || op.ChildRegions().Any(r => HasGainBlockOp(r.Region)));
 
+    private static bool IsOstyAttackCard(SsaCard card) =>
+        card.Shell.Type == CardType.Attack && HasOstyAttackOp(card.Body);
+
+    private static bool HasOstyAttackOp(SsaRegion region) =>
+        region.Operations.Any(op =>
+            (op is CustomOp { Namespace: "sts2", Opcode: "vanilla_op" or "vanilla_dmg_op" } vop
+                && vop.SymbolArgs.GetValueOrDefault("id") is "osty_damage" or "osty_damage_bonus_hp" or "osty_damage_bonus_max_hp" or "osty_all_damage")
+            || op.ChildRegions().Any(r => HasOstyAttackOp(r.Region)));
+
     public MockCombatState()
     {
         PredicateEvaluators["any"] = _ => true;
@@ -318,6 +333,8 @@ public sealed class MockCombatState
         PredicateEvaluators["wah"] = c => HasKeywordTag(c, "wah");
         PredicateEvaluators["cho"] = c => HasKeywordTag(c, "cho");
         PredicateEvaluators["ki"] = c => HasKeywordTag(c, "ki");
+        PredicateEvaluators["wah_or_ki"] = c => HasKeywordTag(c, "wah") || HasKeywordTag(c, "ki");
+        PredicateEvaluators["sadness"] = c => string.Equals(c.CurrentCardDefinition.Shell.Id, "tok_sadness", StringComparison.Ordinal);
         PredicateEvaluators["shoot"] = c => HasKeywordTag(c, "shoot") || string.Equals(c.CurrentCardDefinition.Shell.Id, "tok_the_shot", StringComparison.Ordinal);
         PredicateEvaluators["status"] = c =>
             c.CurrentCardDefinition.Shell.Id is "tok_wound" or "tok_burn" or "tok_dazed" or "tok_void" or "tok_slimed" or "tok_debris" or "tok_sadness"
@@ -333,6 +350,10 @@ public sealed class MockCombatState
             || HasKeywordTag(c, "soul");
         PredicateEvaluators["zero_cost"] = c =>
             c.CurrentCardDefinition.Shell.Cost == 0 && !c.CurrentCardDefinition.Shell.HasEnergyCostX;
+        PredicateEvaluators["zero_cost_attack"] = c =>
+            c.CurrentCardDefinition.Shell.Type == CardType.Attack
+            && c.CurrentCardDefinition.Shell.Cost == 0
+            && !c.CurrentCardDefinition.Shell.HasEnergyCostX;
         PredicateEvaluators["non_zero_cost"] = c =>
             c.CurrentCardDefinition.Shell.Cost != 0 || c.CurrentCardDefinition.Shell.HasEnergyCostX;
         PredicateEvaluators["rare"] = c => c.CurrentCardDefinition.Shell.Rarity == CardRarity.Rare;
@@ -343,13 +364,19 @@ public sealed class MockCombatState
         EventDetectors["card_played"] = _ => true;
     }
 
-    public void MoveCard(MockCardInstance card, ZoneId destination)
+    public void MoveCard(MockCardInstance card, ZoneId destination, ZoneEdge? destinationPosition = null)
     {
         if (card.CurrentZone != ZoneId.Play)
             Player.GetZone(card.CurrentZone).Remove(card);
         card.CurrentZone = destination;
         if (destination != ZoneId.Play)
-            Player.GetZone(destination).Add(card);
+        {
+            var zone = Player.GetZone(destination);
+            if (destinationPosition == ZoneEdge.Top)
+                zone.Insert(0, card);
+            else
+                zone.Add(card);
+        }
     }
 
     public void AdvanceTurnCounter() => TurnNumber++;

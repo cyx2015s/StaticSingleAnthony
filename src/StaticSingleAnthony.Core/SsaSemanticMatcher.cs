@@ -108,6 +108,7 @@ public static class SsaSemanticMatcher
         TargetExpr.PlayerSelf => "self",
         TargetExpr.AllEnemies => "all",
         TargetExpr.RandomEnemy => "rnd",
+        TargetExpr.LowestHpEnemy => "low_hp",
         TargetExpr.SelectedEnemy => "single",
         TargetExpr.BoundActor => "bound",
         _ => "other"
@@ -197,6 +198,7 @@ public static class SsaSemanticMatcher
         FilterZoneOp fz => ($"filter:{fz.Zone}:{fz.PredicateId}", "zone", 200),
         SelectCardsOp sc => ($"select:{sc.Zone}:{sc.PredicateId}", "zone", 220),
         SamplePoolOp sp => ($"pool:{sp.PoolId}:{sp.PredicateId}", "pool", 700),
+        SelectFromBagOp => ("choose_bag", "pool", 360),
         CustomOp cu => (
             $"cu:{cu.Namespace}:{cu.Opcode}:{cu.SymbolArgs.GetValueOrDefault("id", "-")}",
             $"custom:{cu.Opcode}",

@@ -38,6 +38,8 @@ internal static class SsaNativeDescriptionController
         if (card is SsaCardModel || LocManager.Instance is null)
             return;
 
+        SsaVanillaAuditExporter.DumpIfRequested();
+
         if (!VanillaCatalogRegistry.TryGetByModelEntry(card.Id.Entry, out var entry))
             return;
 

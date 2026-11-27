@@ -451,6 +451,12 @@ public sealed class SsaEventPower : PowerModel
         if (side != Owner.Side) return;
         TurnTriggerCount = 0;
         _statusDrawnFirstUsedThisTurn = false;
+        if (ListenerOp?.StateSlots is { Count: > 0 } slots && InstanceState.ContainsKey("uses_left"))
+        {
+            var slot = slots.First(s => s.Name == "uses_left");
+            InstanceState["uses_left"] = slot.InitialInt is null ? 1 : SsaSts2Executor.EvalStaticInt(slot.InitialInt, CapturedValues);
+            SyncExposedAmount();
+        }
         await TryFireAsync("turn_start", choiceContext);
     }
 
@@ -603,9 +609,9 @@ public sealed class SsaEventPower : PowerModel
     {
         if (dealer != Owner || target == Owner || !props.IsPoweredAttack()) return;
         if (result.UnblockedDamage > 0)
-            await TryFireAsync("attack_unblocked_damage", choiceContext, eventCard: cardSource, eventActor: target);
+            await TryFireAsync("attack_unblocked_damage", choiceContext, eventCard: cardSource, eventActor: target, eventAmount: result.UnblockedDamage);
         if (result.TotalDamage > 0)
-            await TryFireAsync("attack_damages_enemy", choiceContext, eventCard: cardSource, eventActor: target);
+            await TryFireAsync("attack_damages_enemy", choiceContext, eventCard: cardSource, eventActor: target, eventAmount: result.TotalDamage);
     }
 
     public override async Task AfterOrbEvoked(PlayerChoiceContext choiceContext, OrbModel orb, IEnumerable<Creature> targets)
@@ -627,7 +633,7 @@ public sealed class SsaEventPower : PowerModel
     public override async Task AfterEnergySpent(CardModel card, int amount)
     {
         if (card.Owner == Owner.Player && amount > 0)
-            await TryFireAsync("energy_spent", new ThrowingPlayerChoiceContext(), eventCard: card);
+            await TryFireAsync("energy_spent", new ThrowingPlayerChoiceContext(), eventCard: card, eventAmount: amount);
     }
 
     public override async Task AfterShuffle(PlayerChoiceContext choiceContext, Player player)
@@ -667,13 +673,19 @@ public sealed class SsaEventPower : PowerModel
     public override async Task AfterStarsGained(int amount, Player gainer)
     {
         if (amount > 0 && gainer == Owner.Player)
-            await TryFireAsync("star_gained", new ThrowingPlayerChoiceContext(), eventActor: Owner);
+        {
+            await TryFireAsync("star_gained", new ThrowingPlayerChoiceContext(), eventActor: Owner, eventAmount: amount);
+            await TryFireAsync("star_gained_or_spent", new ThrowingPlayerChoiceContext(), eventActor: Owner, eventAmount: amount);
+        }
     }
 
     public override async Task AfterStarsSpent(int amount, Player spender)
     {
         if (amount > 0 && spender == Owner.Player)
-            await TryFireAsync("star_spent", new ThrowingPlayerChoiceContext(), eventActor: Owner);
+        {
+            await TryFireAsync("star_spent", new ThrowingPlayerChoiceContext(), eventActor: Owner, eventAmount: amount);
+            await TryFireAsync("star_gained_or_spent", new ThrowingPlayerChoiceContext(), eventActor: Owner, eventAmount: amount);
+        }
     }
 
     internal async Task TryFireAsync(
@@ -681,7 +693,8 @@ public sealed class SsaEventPower : PowerModel
         PlayerChoiceContext choiceContext,
         CardModel? eventCard = null,
         Creature? eventActor = null,
-        int playId = -1)
+        int playId = -1,
+        int eventAmount = 0)
     {
         if (ListenerOp is not { } ev || SourceCard is null || SourceCardModel is null) return;
         if (!string.Equals(ev.EventId, eventId, StringComparison.Ordinal)) return;
@@ -692,7 +705,7 @@ public sealed class SsaEventPower : PowerModel
 
         Flash();
         await SsaSts2Executor.ExecuteTriggeredBodyAsync(
-            SourceCardModel, SourceCard, ev.Body, CapturedValues, choiceContext, eventCard, eventActor, this);
+            SourceCardModel, SourceCard, ev.Body, CapturedValues, choiceContext, eventCard, eventActor, this, eventAmount);
         SyncExposedAmount();
     }
 }

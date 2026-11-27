@@ -280,18 +280,28 @@ public static class IroncladCatalog
                         new GainResourceOp("energy", C(2)))))),
 
             // 30. EvilEye
-            MakeSkill("EvilEye", "邪眼", "Evil Eye", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
-                new GainBlockOp(Player, C(8), DamageProps.Powered),
-                new QueryCounterOp("cards_exhausted_this_turn", cnt),
-                new CompareIntOp(V(cnt), CompareOp.GreaterThan, C(0), cond),
-                new IfOp(cond, SsaRegion.FromOps(new GainBlockOp(Player, C(8), DamageProps.Powered))))),
+            MakeSkill("EvilEye", "邪眼", "Evil Eye", 1, CardRarity.Uncommon, TargetMode.Other, _ =>
+            {
+                var t1 = Val("%t1", SsaType.Int);
+                var f0 = Val("%f0", SsaType.Int);
+                var bonus = Val("%bonus_blk", SsaType.Int);
+                var totalCnt = Val("%blk_cnt", SsaType.Int);
+                return SsaRegion.FromOps(
+                    new QueryCounterOp("cards_exhausted_this_turn", cnt),
+                    new CompareIntOp(V(cnt), CompareOp.GreaterThan, C(0, false), cond),
+                    new IfOp(cond,
+                        Then: SsaRegion.FromOps(new AddIntOp(C(1, false), C(0, false), t1), new YieldOp(t1)),
+                        Else: SsaRegion.FromOps(new AddIntOp(C(0, false), C(0, false), f0), new YieldOp(f0)),
+                        Result: bonus),
+                    new AddIntOp(C(1, false), V(bonus), totalCnt),
+                    new RepeatOp(V(totalCnt), SsaRegion.FromOps(new GainBlockOp(Player, C(8), DamageProps.Powered))));
+            }),
 
             // 31. ExpectAFight
             MakeSkill("ExpectAFight", "跃跃欲试", "Expect a Fight", 3, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
-                new QueryPowerOp(Player, "strength", str),
-                new RatioScaleOp(str, 5, 1, scaled),
-                new AddIntOp(C(15), V(scaled), sum),
-                new GainBlockOp(Player, V(sum), DamageProps.Powered))),
+                new GainBlockOp(Player, C(15), DamageProps.Powered),
+                new FilterZoneOp(ZoneId.Hand, "attack", bag),
+                new ModifyCardOp(bag, CardModKind.CostDelta, C(-1, false), CardModLifetime.Combat))),
 
             // 32. Feed
             MakeStrike("Feed", "狂宴", "Feed", 1, CardRarity.Rare, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
@@ -318,7 +328,7 @@ public static class IroncladCatalog
             MakeStrike("FightMe", "与我一战！", "Fight Me", 2, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(5), C(2), DamageProps.Powered),
                 new ModifyPowerOp(Player, "strength", C(3)),
-                new ModifyPowerOp(tgt, "strength_gain", C(1)))),
+                new ModifyPowerOp(tgt, "strength", C(1)))),
 
             // 36. FlameBarrier
             MakeSkill("FlameBarrier", "火焰屏障", "Flame Barrier", 2, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
@@ -334,7 +344,7 @@ public static class IroncladCatalog
 
             // 38. Havoc
             MakeSkill("Havoc", "破灭", "Havoc", 1, CardRarity.Common, TargetMode.Other, _ => SsaRegion.FromOps(
-                new PeekZoneOp(ZoneId.Draw, ZoneEdge.Top, C(1), top),
+                new PeekZoneOp(ZoneId.Draw, ZoneEdge.Top, C(1, false), top),
                 new AutoPlayOp(top),
                 new ExhaustCardsOp(top))),
 
@@ -342,7 +352,7 @@ public static class IroncladCatalog
             MakeStrike("Headbutt", "头槌", "Headbutt", 1, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(9), C(1), DamageProps.Powered),
                 new SelectCardsOp(ZoneId.Discard, SelectionMode.Exact, C(1), "any", sel),
-                new MoveCardsOp(sel, ZoneId.Draw, ZoneId.Discard))),
+                new MoveCardsOp(sel, ZoneId.Draw, ZoneId.Discard, ZoneEdge.Top))),
 
             // 40. Hellraiser
             MakePower("Hellraiser", "地狱狂徒", "Hellraiser", 2, CardRarity.Rare, () => SsaRegion.FromOps(
@@ -439,7 +449,7 @@ public static class IroncladCatalog
                     new IfOp(doneCond,
                         Then: SsaRegion.FromOps(new RemoveSelfPowerOp()),
                         Else: SsaRegion.FromOps(new WriteStateOp("rem", V(nextRem)))),
-                    new ReplayCardOp(evCard, C(1))
+                    new ReplayCardOp(evCard, C(1, false))
                 ], algebra: PowerAlgebraKind.AdditiveGroup,
                    stateSlots: [new PowerStateSlot("rem", SsaType.Int, C(1), ExposedAsAmount: true)]))),
 

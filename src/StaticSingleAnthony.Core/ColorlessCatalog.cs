@@ -81,9 +81,10 @@ public static class ColorlessCatalog
                 new ModifyPowerOp(tgt, "strength_loss_this_turn", C(9))), [CardKeyword.Exhaust]),
 
             Skl("Discovery", "发现", "Discovery", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
-                new SamplePoolOp("current_character_pool", C(1), "any", toks),
-                new ModifyCardOp(toks, CardModKind.SetCost, C(0, false), CardModLifetime.ThisTurn),
-                new MoveCardsOp(toks, ZoneId.Hand)), [CardKeyword.Exhaust]),
+                new SamplePoolOp("current_character_pool", C(3, false), "any", toks),
+                new SelectFromBagOp(toks, C(1, false), sel),
+                new ModifyCardOp(sel, CardModKind.SetCost, C(0, false), CardModLifetime.ThisTurn),
+                new MoveCardsOp(sel, ZoneId.Hand)), [CardKeyword.Exhaust]),
 
             Atk("DramaticEntrance", "闪亮登场", "Dramatic Entrance", 0, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new DealDamageOp(AllEnemies, C(11), C(1, false), DamageProps.Powered)), [CardKeyword.Exhaust, CardKeyword.Innate]),
@@ -94,7 +95,7 @@ public static class ColorlessCatalog
 
             Skl("Equilibrium", "均衡", "Equilibrium", 2, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(13), DamageProps.Powered),
-                VanillaOp("retain_hand_this_turn")), [CardKeyword.Retain]),
+                VanillaOp("retain_hand_this_turn"))),
 
             Pwr("EternalArmor", "永恒铠甲", "Eternal Armor", 3, CardRarity.Rare, () => SsaRegion.FromOps(
                 new ModifyPowerOp(Player, "plating", C(9)))),
@@ -149,9 +150,21 @@ public static class ColorlessCatalog
                 new CountBagOp(bag, cnt),
                 new DealDamageOp(tgt, V(cnt), C(1, false), DamageProps.Powered)), [CardKeyword.Innate]),
 
-            Pwr("Nostalgia", "怀旧", "Nostalgia", 1, CardRarity.Rare, () => SsaRegion.FromOps(
-                GuardCardEvent("card_played", EventLifetime.Combat, "attack_or_skill",
-                    [VanillaOp("put_event_card_on_draw_top")], algebra: PowerAlgebraKind.AdditiveGroup))),
+            Pwr("Nostalgia", "怀旧", "Nostalgia", 1, CardRarity.Rare, () =>
+            {
+                var cur = Val("%cur", SsaType.Int);
+                var next = Val("%next", SsaType.Int);
+                return SsaRegion.FromOps(
+                    GuardCardEvent("card_played", EventLifetime.Combat, "attack_or_skill", [
+                        new ReadStateOp("uses_left", cur),
+                        new CompareIntOp(V(cur), CompareOp.GreaterThan, C(0, false), cond),
+                        new IfOp(cond, SsaRegion.FromOps(
+                            new AddIntOp(V(cur), C(-1, false), next),
+                            new WriteStateOp("uses_left", V(next)),
+                            new MoveCardsOp(evCard, ZoneId.Draw, ZoneId.Play, ZoneEdge.Top)))
+                    ], algebra: PowerAlgebraKind.AdditiveGroup,
+                       stateSlots: [new PowerStateSlot("uses_left", SsaType.Int, C(1, false), ExposedAsAmount: true)]));
+            }),
 
             Atk("Omnislice", "万向斩", "Omnislice", 0, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(8), C(1, false), DamageProps.Powered, DealtResult: cnt),
@@ -213,8 +226,8 @@ public static class ColorlessCatalog
                     StateSlots: [new("dmg", SsaType.Int, C(5), ExposedAsAmount: true)]))),
 
             Atk("Salvo", "箭雨", "Salvo", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
-                new DealDamageOp(tgt, C(12), C(1, false), DamageProps.Powered),
-                VanillaOp("retain_hand_this_turn")), [CardKeyword.Retain]),
+                new DealDamageOp(tgt, C(10), C(1, false), DamageProps.Powered),
+                VanillaOp("retain_hand_this_turn"))),
 
             Skl("Scrawl", "潦草急就", "Scrawl", 1, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
                 new QueryStatOp(Player, "hand_space", cnt),
@@ -230,15 +243,19 @@ public static class ColorlessCatalog
 
             Atk("SeekerStrike", "探寻打击", "Seeker Strike", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(9), C(1, false), DamageProps.Powered),
-                new SampleZoneOp(ZoneId.Draw, C(3, false), "any", rnd),
-                new MoveCardsOp(rnd, ZoneId.Hand, ZoneId.Draw))),
+                new SampleZoneOp(ZoneId.Draw, C(3, false), "any", bag),
+                new SelectFromBagOp(bag, C(1, false), sel),
+                new MoveCardsOp(sel, ZoneId.Hand, ZoneId.Draw))),
 
             Skl("Shockwave", "震荡波", "Shockwave", 2, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new ModifyPowerOp(AllEnemies, "weak", C(3)),
                 new ModifyPowerOp(AllEnemies, "vulnerable", C(3))), [CardKeyword.Exhaust]),
 
             Skl("Splash", "飞溅", "Splash", 1, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
-                VanillaOp("choose_attack_from_other_char"))),
+                new SamplePoolOp("other_character_pool", C(3, false), "attack", toks),
+                new SelectFromBagOp(toks, C(1, false), sel),
+                new ModifyCardOp(sel, CardModKind.SetCost, C(0, false), CardModLifetime.ThisTurn),
+                new MoveCardsOp(sel, ZoneId.Hand))),
 
             Pwr("Stratagem", "计策", "Stratagem", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
                 new OnEventOp("draw_pile_shuffled", EventLifetime.Combat, SsaRegion.FromOps(
@@ -263,7 +280,7 @@ public static class ColorlessCatalog
             Skl("ThinkingAhead", "深谋远虑", "Thinking Ahead", 0, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new DrawCardsOp(C(2)),
                 new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, C(1, false), "any", sel),
-                VanillaOp("put_selected_on_draw_top")), [CardKeyword.Exhaust]),
+                new MoveCardsOp(sel, ZoneId.Draw, ZoneId.Hand, ZoneEdge.Top)), [CardKeyword.Exhaust]),
 
             Atk("ThrummingHatchet", "无休手斧", "Thrumming Hatchet", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(11), C(1, false), DamageProps.Powered),

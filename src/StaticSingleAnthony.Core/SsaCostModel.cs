@@ -57,6 +57,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
         public Dictionary<string, double> StateExpectation { get; } = new(StringComparer.Ordinal);
         public HashSet<string> FatalVars { get; } = new(StringComparer.Ordinal);
         public HashSet<string> HandSpaceVars { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> RandomZoneBags { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, (ZoneId Zone, string PredicateId)> FilterSources { get; } = new(StringComparer.Ordinal);
 
         public SymbolicEnv Clone()
@@ -69,6 +70,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             foreach (var kv in StateExpectation) copy.StateExpectation[kv.Key] = kv.Value;
             foreach (var fv in FatalVars) copy.FatalVars.Add(fv);
             foreach (var hv in HandSpaceVars) copy.HandSpaceVars.Add(hv);
+            foreach (var rb in RandomZoneBags) copy.RandomZoneBags.Add(rb);
             foreach (var fs in FilterSources) copy.FilterSources[fs.Key] = fs.Value;
             return copy;
         }
@@ -336,6 +338,11 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     env.HandSpaceVars.Add(q.Result.Name);
                     return 0.0;
                 }
+                if (q.StatId == "event_amount" && env.IntExpectation.TryGetValue("__event_amount", out var evAmtVal))
+                {
+                    env.IntExpectation[q.Result.Name] = evAmtVal;
+                    return 0.0;
+                }
                 env.IntExpectation[q.Result.Name] = registry.Stats.TryGetValue(q.StatId, out var statDesc)
                     ? statDesc.ExpectedValue
                     : 8.0;
@@ -361,6 +368,10 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
 
             case AddIntOp ai:
                 env.IntExpectation[ai.Result.Name] = EvalInt(ai.Left, env) + EvalInt(ai.Right, env);
+                return 0.0;
+
+            case SubIntOp si:
+                env.IntExpectation[si.Result.Name] = EvalInt(si.Left, env) - EvalInt(si.Right, env);
                 return 0.0;
 
             case RequireResourceOp rr:
@@ -457,6 +468,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 var cnt = Math.Min(Math.Max(0.5, zoneMax * frac), EvalInt(sz.Count, env));
                 env.BagCardinality[sz.Result.Name] = cnt;
                 env.CardUnitValue[sz.Result.Name] = sz.PredicateId == "status" ? -350.0 : 500.0;
+                env.RandomZoneBags.Add(sz.Result.Name);
                 return 0.0;
             }
 
@@ -472,6 +484,12 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 env.BagCardinality[sp.Result.Name] = EvalInt(sp.Count, env);
                 env.CardUnitValue[sp.Result.Name] = sp.PoolId == "colorless_pool" ? 855.0 : 500.0;
                 return 0.0;
+
+            case SelectFromBagOp sfb:
+                env.BagCardinality[sfb.Result.Name] = EvalInt(sfb.Count, env);
+                env.CardUnitValue[sfb.Result.Name] = env.CardUnitValue.GetValueOrDefault(sfb.SourceBag.Name, 520.0);
+                // Choosing 1 from N offered candidates is meaningfully stronger than 1 blind sample
+                return Math.Min(180.0, Math.Max(0.0, (env.BagCardinality.GetValueOrDefault(sfb.SourceBag.Name, 1.0) - EvalInt(sfb.Count, env)) * 60.0));
 
             case CheckCardOp chk:
                 env.BoolProbability[chk.Result.Name] = registry.Predicates.TryGetValue(chk.PredicateId, out var chkPred)
@@ -556,14 +574,17 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             {
                 var count = BagCount(di.Cards, env);
                 if (di.DiscardedResult is not null) env.BagCardinality[di.DiscardedResult.Name] = count;
-                return -count * 260.0;
+                var penalty = env.RandomZoneBags.Contains(di.Cards.Name) ? 400.0 : 260.0;
+                return -count * penalty;
             }
 
             case ExhaustCardsOp ex:
             {
                 var count = BagCount(ex.Cards, env);
                 if (ex.ExhaustedResult is not null) env.BagCardinality[ex.ExhaustedResult.Name] = count;
-                // Exhausting arbitrary whole hand/pile is a real cost; selective small exhaust is mild utility/neutral
+                // Exhausting arbitrary whole hand/pile or random card is a real cost; chosen single exhaust is mild utility/neutral
+                if (env.RandomZoneBags.Contains(ex.Cards.Name))
+                    return -count * 220.0;
                 return count >= 3.0 ? -count * 180.0 : -count * 60.0;
             }
 
@@ -578,7 +599,8 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     ZoneId.Discard => 0.55,
                     _ => 0.4
                 };
-                return count * unit * zoneMult;
+                var agencyBonus = env.RandomZoneBags.Contains(mv.Cards.Name) ? 0.0 : count * 40.0;
+                return count * unit * zoneMult + agencyBonus;
             }
 
             case UpgradeCardsOp up:
@@ -608,6 +630,8 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     CardModKind.CostDelta => cnt * (-amt) * 520.0 * lifetimeMult,
                     CardModKind.SetCost => cnt * Math.Max(0.0, 2.0 - amt) * 450.0 * lifetimeMult,
                     CardModKind.AddEthereal => -cnt * 120.0,
+                    CardModKind.AddRetain => cnt * 240.0 * (mc.Lifetime == CardModLifetime.Combat ? 1.25 : 0.9),
+                    CardModKind.AddSly => cnt * 280.0 * (mc.Lifetime == CardModLifetime.Combat ? 1.35 : 1.0),
                     _ => 0.0
                 };
             }
@@ -793,15 +817,21 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     // other combat events already carry 1.20x in EstimateEventCadence and multiply once more by 1.35x.
                     cadence = (ev.EventId is "turn_start" or "turn_end" ? 1.60 * 1.20 : cadence) * 1.35;
                 }
+                var bodyEnv = env.Clone();
+                bodyEnv.IntExpectation["__event_amount"] = ev.EventId switch
+                {
+                    "attack_damages_enemy" or "attack_unblocked_damage" => 8.0,
+                    "energy_spent" or "star_gained_or_spent" => 1.5,
+                    _ => 1.0
+                };
                 if (ev.StateSlots is not { Count: > 0 } slots)
-                    return cadence * EvaluateRegion(ev.Body, env);
+                    return cadence * EvaluateRegionWithEnv(ev.Body, bodyEnv);
 
-                var stateEnv = env.Clone();
                 foreach (var slot in slots)
                 {
-                    var initVal = slot.InitialInt is null ? 0.0 : EvalInt(slot.InitialInt, stateEnv);
-                    var deltaPerTrigger = EstimateStateDeltaPerTrigger(ev.Body, slot.Name, stateEnv);
-                    stateEnv.StateExpectation[slot.Name] = deltaPerTrigger > 0
+                    var initVal = slot.InitialInt is null ? 0.0 : EvalInt(slot.InitialInt, bodyEnv);
+                    var deltaPerTrigger = EstimateStateDeltaPerTrigger(ev.Body, slot.Name, bodyEnv);
+                    bodyEnv.StateExpectation[slot.Name] = deltaPerTrigger > 0
                         ? initVal + deltaPerTrigger * Math.Max(0.0, cadence - 1.0) * 0.5
                         : initVal;
                 }
@@ -810,13 +840,13 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 if (ContainsOp<RemoveSelfPowerOp>(ev.Body))
                 {
                     var turns = slots.FirstOrDefault()?.InitialInt is { } initTurns
-                        ? Math.Max(1.0, EvalInt(initTurns, stateEnv))
+                        ? Math.Max(1.0, EvalInt(initTurns, bodyEnv))
                         : 1.0;
                     var finishFactor = cadence >= turns ? 1.0 : Math.Max(0.25, cadence / turns);
-                    return finishFactor * EvaluateOneShotPayload(ev.Body, stateEnv);
+                    return finishFactor * EvaluateOneShotPayload(ev.Body, bodyEnv);
                 }
 
-                return cadence * EvaluateRegionWithEnv(ev.Body, stateEnv);
+                return cadence * EvaluateRegionWithEnv(ev.Body, bodyEnv);
             }
 
             case ReadStateOp rs:

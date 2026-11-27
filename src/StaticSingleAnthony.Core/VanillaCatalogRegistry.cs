@@ -16,6 +16,7 @@ public static class VanillaCatalogRegistry
     public static IReadOnlyList<SsaCard> Defect { get; } = DefectCatalog.BuildAll();
     public static IReadOnlyList<SsaCard> Necrobinder { get; } = NecrobinderCatalog.BuildAll();
     public static IReadOnlyList<SsaCard> Regent { get; } = RegentCatalog.BuildAll();
+    public static IReadOnlyList<SsaCard> Fool { get; } = FoolCatalog.BuildAll();
     public static IReadOnlyList<SsaCard> Colorless { get; } = ColorlessCatalog.BuildAll();
 
     private static readonly IReadOnlyList<VanillaCardEntry> AllEntriesValue = BuildAllEntries();
@@ -26,6 +27,7 @@ public static class VanillaCatalogRegistry
         ["defect"] = Defect,
         ["necrobinder"] = Necrobinder,
         ["regent"] = Regent,
+        ["fool"] = Fool,
         ["colorless"] = Colorless
     };
 
@@ -92,6 +94,7 @@ public static class VanillaCatalogRegistry
         AddPool("defect", Defect);
         AddPool("necrobinder", Necrobinder);
         AddPool("regent", Regent);
+        AddPool("fool", Fool);
         AddPool("colorless", Colorless);
         return list;
     }
