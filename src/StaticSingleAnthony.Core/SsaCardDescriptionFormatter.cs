@@ -46,10 +46,10 @@ public static partial class SsaCardDescriptionFormatter
         "Energy", "Stars", "Star"
     ];
 
-    [GeneratedRegex(@"获得(?<open>\[green\])?(?<num>\d+)(?<close>\[/green\])?点能量", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"获得(?<open>\[green\])?(?<num>\d+)(?<close>\[/green\])?点(?:\[gold\])?能量(?:\[/gold\])?", RegexOptions.CultureInvariant)]
     private static partial Regex ChineseEnergyRegex();
 
-    [GeneratedRegex(@"Gain (?<open>\[green\])?(?<num>\d+)(?<close>\[/green\])? Energy", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"Gain (?<open>\[green\])?(?<num>\d+)(?<close>\[/green\])? (?:\[gold\])?Energy(?:\[/gold\])?", RegexOptions.CultureInvariant)]
     private static partial Regex EnglishEnergyRegex();
 
     [GeneratedRegex(@"(\[gold\].*?\[/gold\]|\[[^\]]+\]|\{[^}]+\})", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
@@ -75,14 +75,14 @@ public static partial class SsaCardDescriptionFormatter
         bool formatEnergyIcons = true)
     {
         var text = chinese
-            ? printer.RenderChinese(card, includeBuiltInKeywords)
-            : printer.RenderEnglish(card, includeBuiltInKeywords);
+            ? printer.RenderChinese(card, includeBuiltInKeywords, highlightKeywords: true)
+            : printer.RenderEnglish(card, includeBuiltInKeywords, highlightKeywords: true);
 
         if (highlightChanges && baseCardForUpgradeDiff is not null)
         {
             var baseText = chinese
-                ? printer.RenderChinese(baseCardForUpgradeDiff, includeBuiltInKeywords)
-                : printer.RenderEnglish(baseCardForUpgradeDiff, includeBuiltInKeywords);
+                ? printer.RenderChinese(baseCardForUpgradeDiff, includeBuiltInKeywords, highlightKeywords: true)
+                : printer.RenderEnglish(baseCardForUpgradeDiff, includeBuiltInKeywords, highlightKeywords: true);
             if (!string.Equals(text, baseText, StringComparison.Ordinal))
                 text = ApplyUpgradeDiffHighlight(baseText, text, chinese);
         }
@@ -183,9 +183,14 @@ public static partial class SsaCardDescriptionFormatter
             }
             foreach (var ck in registry.CustomKeywords.Values)
             {
-                AddTerm(zhSet, ck.ChineseName);
-                AddTerm(enSet, ck.EnglishName);
+                if (ck.ShowInCardTitleInsteadOfBody)
+                    continue;
+                AddTerm(zhSet, ck.ChineseName, minChineseRunes: 2);
+                AddTerm(enSet, ck.EnglishName, minChineseRunes: 1);
             }
+
+            // Never run unconstrained 1-char Chinese substring regex (prevents title/custom single chars like "基" corrupting "基础伤害").
+            zhSet.RemoveWhere(t => t.EnumerateRunes().Count() < 2);
 
             _cachedTerms = new HighlightTerms(
                 BuildHighlightRegex(zhSet, asciiWordBoundaries: false),
@@ -195,11 +200,14 @@ public static partial class SsaCardDescriptionFormatter
         }
     }
 
-    private static void AddTerm(HashSet<string> set, string? value)
+    private static void AddTerm(HashSet<string> set, string? value, int minChineseRunes = 2)
     {
         if (string.IsNullOrWhiteSpace(value))
             return;
-        set.Add(value.Trim());
+        var trimmed = value.Trim();
+        if (minChineseRunes > 1 && trimmed.Any(c => c > 127) && trimmed.EnumerateRunes().Count() < minChineseRunes)
+            return;
+        set.Add(trimmed);
     }
 
     private static Regex? BuildHighlightRegex(HashSet<string> terms, bool asciiWordBoundaries)
@@ -335,7 +343,9 @@ public static partial class SsaCardDescriptionFormatter
     }
 
     private static string WrapAddedLine(string line) =>
-        string.IsNullOrWhiteSpace(line) ? line : $"[green]{line}[/green]";
+        string.IsNullOrWhiteSpace(line)
+            ? line
+            : $"[green]{line.Replace("[gold]", "", StringComparison.Ordinal).Replace("[/gold]", "", StringComparison.Ordinal)}[/green]";
 
     private static string HighlightLineDiff(string baseLine, string newLine, bool chinese)
     {

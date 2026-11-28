@@ -61,6 +61,9 @@ internal static class SsaPoolPatches
         c is not SsaCardModel
         && (c.Rarity == CardRarity.Basic || StarterDeckCardIds.Value.Contains(c.Id));
 
+    private static bool ShouldShowSsaInLibrary =>
+        SsaModSettings.EnableRandomCards || SsaRunManager.IsAnyRunActive;
+
     private static bool ShouldRoutePoolsToSsa =>
         !_isInitializingModelDb
         && SsaRunManager.IsAnyRunActive
@@ -189,7 +192,7 @@ internal static class SsaPoolPatches
             if (_isInitializingModelDb || SsaHistoryViewContext.Depth > 0 || SsaRunManager.IsHistoryViewActive)
                 return;
 
-            if (SsaLibraryContext.Depth > 0 || SsaRunManager.IsAnyRunActive)
+            if ((SsaLibraryContext.Depth > 0 && ShouldShowSsaInLibrary) || SsaRunManager.IsAnyRunActive)
             {
                 __result = __result
                     .Where(p => p is SsaManagedCardPoolModel || !SsaRunManager.TryGetHostByOriginalPoolType(p.GetType(), out _))
@@ -213,7 +216,7 @@ internal static class SsaPoolPatches
             if (_isInitializingModelDb || SsaHistoryViewContext.Depth > 0 || SsaRunManager.IsHistoryViewActive)
                 return;
 
-            if (SsaLibraryContext.Depth > 0)
+            if (SsaLibraryContext.Depth > 0 && ShouldShowSsaInLibrary)
             {
                 __result = __result
                     .Where(c => c is SsaCardModel
@@ -253,6 +256,11 @@ internal static class SsaPoolPatches
     private static void ActivateForRunState(RunState state)
     {
         SsaRunManager.EnsureBuiltInsRegistered();
+        if (!SsaModSettings.EnableRandomCards)
+        {
+            SsaRunManager.DeactivateAll();
+            return;
+        }
         var activeIds = state.Players
             .Select(p => SsaRunManager.FindCharacterIdByType(p.Character.GetType()))
             .Where(id => id is not null)
@@ -373,11 +381,15 @@ internal static class SsaPoolPatches
                 Log.Warn($"[StaticSingleAnthony] SSA snapshot decode fallback ({source}): {result.Error}");
             }
 
-            if (activeIds.Length > 0)
+            if (activeIds.Length > 0 && SsaModSettings.EnableRandomCards)
             {
                 var seed = DeterministicSeedFromString(save.SerializableRng.Seed);
                 SsaRunManager.ActivateForRun(seed, activeIds);
                 Log.Info($"[StaticSingleAnthony] Activated fallback SSA pool from seed {seed} ({source}, pre-snapshot save).");
+            }
+            else
+            {
+                SsaRunManager.DeactivateAll();
             }
         }
     }
@@ -626,8 +638,9 @@ internal static class SsaPoolPatches
                     continue;
                 var ssaType = host.SsaPoolType;
                 var origType = host.Registration.OriginalCardPoolType;
-                filters[filterCtrl] = c => c.Pool.GetType() == ssaType
-                    || (c.Pool.GetType() == origType && IsStarterOrBasicCard(c));
+                filters[filterCtrl] = c => ShouldShowSsaInLibrary
+                    ? (c.Pool.GetType() == ssaType || (c.Pool.GetType() == origType && IsStarterOrBasicCard(c)))
+                    : c.Pool.GetType() == origType;
                 matchedKeys.Add(filterCtrl);
             }
 
@@ -636,16 +649,18 @@ internal static class SsaPoolPatches
             {
                 if (matchedKeys.Contains(kv.Key))
                     continue;
+                var origPredicate = kv.Value;
                 foreach (var host in SsaRunManager.AllHosts)
                 {
                     var origPool = ModelDb.GetById<CardPoolModel>(ModelDb.GetId(host.Registration.OriginalCardPoolType));
                     var sampleOrig = origPool.AllCards.FirstOrDefault();
-                    if (sampleOrig is not null && kv.Value(sampleOrig))
+                    if (sampleOrig is not null && origPredicate(sampleOrig))
                     {
                         var ssaType = host.SsaPoolType;
                         var origType = host.Registration.OriginalCardPoolType;
-                        filters[kv.Key] = c => c.Pool.GetType() == ssaType
-                            || (c.Pool.GetType() == origType && IsStarterOrBasicCard(c));
+                        filters[kv.Key] = c => ShouldShowSsaInLibrary
+                            ? (c.Pool.GetType() == ssaType || (c.Pool.GetType() == origType && IsStarterOrBasicCard(c)))
+                            : origPredicate(c);
                         break;
                     }
                 }
@@ -667,7 +682,7 @@ internal static class SsaPoolPatches
         public static void Prefix()
         {
             SsaLibraryContext.Depth++;
-            if (!SsaRunManager.IsAnyRunActive)
+            if (ShouldShowSsaInLibrary && !SsaRunManager.IsAnyRunActive)
             {
                 SsaRunManager.InitializeDefaults();
                 SsaRunManager.InstallAllDescriptions();
@@ -705,13 +720,15 @@ internal static class SsaPoolPatches
         public static void Prefix()
         {
             SsaLibraryContext.Depth++;
-            if (!SsaRunManager.IsAnyRunActive)
+            if (ShouldShowSsaInLibrary && !SsaRunManager.IsAnyRunActive)
                 SsaRunManager.InitializeDefaults();
         }
 
         [HarmonyPostfix]
         public static void Postfix(NCardLibraryGrid __instance)
         {
+            if (!ShouldShowSsaInLibrary)
+                return;
             if (AllCardsField?.GetValue(__instance) is List<CardModel> cards)
             {
                 cards.RemoveAll(c => c is not SsaCardModel
@@ -740,6 +757,8 @@ internal static class SsaPoolPatches
         [HarmonyPostfix]
         public static void Postfix(NCardLibraryGrid __instance)
         {
+            if (!ShouldShowSsaInLibrary)
+                return;
             var visibleIds = ModelDb.AllCards
                 .Where(c => c is SsaCardModel || IsStarterOrBasicCard(c))
                 .Select(c => c.Id)

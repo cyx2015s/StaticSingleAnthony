@@ -17,14 +17,16 @@ namespace StaticSingleAnthony.Mod;
 
 internal static class SsaSettingsUiState
 {
-    internal enum OptionKind { None, FreeChaos, RandomPortraits, RewriteVanilla }
+    internal enum OptionKind { None, EnableRandomCards, FreeChaos, RandomPortraits, RewriteVanilla }
 
     internal const string GroupLineName = "SsaSettingsGroup";
     internal const string GroupButtonName = "SsaSettingsGroupButton";
+    internal const string EnableRandomCardsLineName = "SsaOptionEnableRandomCards";
     internal const string FreeChaosLineName = "SsaOptionFreeChaos";
     internal const string RandomPortraitsLineName = "SsaOptionRandomPortraits";
     internal const string RewriteVanillaLineName = "SsaOptionRewriteVanilla";
 
+    internal static NFastModeTickbox? EnableRandomCardsBox { get; set; }
     internal static NFastModeTickbox? FreeChaosBox { get; set; }
     internal static NFastModeTickbox? RandomPortraitsBox { get; set; }
     internal static NFastModeTickbox? RewriteVanillaBox { get; set; }
@@ -32,6 +34,7 @@ internal static class SsaSettingsUiState
     internal static OptionKind ResolveKind(NFastModeTickbox instance)
     {
         var parent = instance.GetParent()?.Name.ToString();
+        if (instance == EnableRandomCardsBox || parent == EnableRandomCardsLineName) return OptionKind.EnableRandomCards;
         if (instance == FreeChaosBox || parent == FreeChaosLineName) return OptionKind.FreeChaos;
         if (instance == RandomPortraitsBox || parent == RandomPortraitsLineName) return OptionKind.RandomPortraits;
         if (instance == RewriteVanillaBox || parent == RewriteVanillaLineName) return OptionKind.RewriteVanilla;
@@ -40,6 +43,7 @@ internal static class SsaSettingsUiState
 
     internal static bool GetValue(OptionKind kind) => kind switch
     {
+        OptionKind.EnableRandomCards => SsaModSettings.EnableRandomCards,
         OptionKind.FreeChaos => SsaModSettings.FreeChaos,
         OptionKind.RandomPortraits => SsaModSettings.RandomPortraits,
         OptionKind.RewriteVanilla => SsaModSettings.RewriteVanillaCardDescriptions,
@@ -50,6 +54,7 @@ internal static class SsaSettingsUiState
     {
         switch (kind)
         {
+            case OptionKind.EnableRandomCards: SsaModSettings.EnableRandomCards = value; break;
             case OptionKind.FreeChaos: SsaModSettings.FreeChaos = value; break;
             case OptionKind.RandomPortraits: SsaModSettings.RandomPortraits = value; break;
             case OptionKind.RewriteVanilla: SsaModSettings.RewriteVanillaCardDescriptions = value; break;
@@ -58,6 +63,7 @@ internal static class SsaSettingsUiState
 
     internal static string ToastKey(OptionKind kind, bool value) => kind switch
     {
+        OptionKind.EnableRandomCards => value ? "SSA_ENABLE_RANDOM_ON" : "SSA_ENABLE_RANDOM_OFF",
         OptionKind.FreeChaos => value ? "SSA_FREE_CHAOS_ON" : "SSA_FREE_CHAOS_OFF",
         OptionKind.RandomPortraits => value ? "SSA_RANDOM_PORTRAITS_ON" : "SSA_RANDOM_PORTRAITS_OFF",
         OptionKind.RewriteVanilla => value ? "SSA_REWRITE_VANILLA_ON" : "SSA_REWRITE_VANILLA_OFF",
@@ -74,6 +80,12 @@ internal static class SsaSettingsUiState
             ["SSA_SETTINGS_GROUP"] = zh ? "StaticSingleAnthony (东尼SSA)" : "StaticSingleAnthony (SSA)",
             ["SSA_SETTINGS_OPEN"] = zh ? "打开设置" : "Open Settings",
             ["SSA_SETTINGS_PAGE_TITLE"] = zh ? "StaticSingleAnthony 设置" : "StaticSingleAnthony Settings",
+            ["SSA_ENABLE_RANDOM"] = zh ? "启用随机卡牌" : "Enable Random Cards",
+            ["SSA_ENABLE_RANDOM_DESC"] = zh
+                ? "关闭后开新局与百科大全均恢复原版卡牌，无需卸载 Mod 即可正常游玩原版（下一局生效）。"
+                : "When off, new runs and Compendium use pure vanilla cards without uninstalling the mod (next run).",
+            ["SSA_ENABLE_RANDOM_ON"] = zh ? "已启用随机卡牌（百科与下一局生效）。" : "Random cards enabled (Compendium & next run).",
+            ["SSA_ENABLE_RANDOM_OFF"] = zh ? "已关闭随机卡牌，将使用原版卡牌。" : "Random cards disabled; vanilla cards active.",
             ["SSA_FREE_CHAOS"] = zh ? "自由混沌模式 (FreeChaos)" : "Free Chaos Mode",
             ["SSA_FREE_CHAOS_DESC"] = zh
                 ? "开启后解除角色严格白名单与固定原型配方约束，允许更自由跨机制重组（下一局生效）。"
@@ -167,13 +179,15 @@ internal sealed class SsaSettingsSubmenu : NSubmenu
 
         if (_optionTemplate?.TryGetTarget(out var template) == true && GodotObject.IsInstanceValid(template))
         {
+            SsaSettingsUiState.EnableRandomCardsBox = SsaNativeSettingsPatch.AddToggleRow(
+                options, template, SsaSettingsUiState.EnableRandomCardsLineName, "SSA_ENABLE_RANDOM");
             SsaSettingsUiState.FreeChaosBox = SsaNativeSettingsPatch.AddToggleRow(
                 options, template, SsaSettingsUiState.FreeChaosLineName, "SSA_FREE_CHAOS");
             SsaSettingsUiState.RandomPortraitsBox = SsaNativeSettingsPatch.AddToggleRow(
                 options, template, SsaSettingsUiState.RandomPortraitsLineName, "SSA_RANDOM_PORTRAITS");
             SsaSettingsUiState.RewriteVanillaBox = SsaNativeSettingsPatch.AddToggleRow(
                 options, template, SsaSettingsUiState.RewriteVanillaLineName, "SSA_REWRITE_VANILLA");
-            _initialFocus = SsaSettingsUiState.FreeChaosBox;
+            _initialFocus = SsaSettingsUiState.EnableRandomCardsBox;
             SyncBoxes();
         }
 
@@ -193,6 +207,8 @@ internal sealed class SsaSettingsSubmenu : NSubmenu
 
     private static void SyncBoxes()
     {
+        if (GodotObject.IsInstanceValid(SsaSettingsUiState.EnableRandomCardsBox))
+            SsaSettingsUiState.EnableRandomCardsBox!.IsTicked = SsaModSettings.EnableRandomCards;
         if (GodotObject.IsInstanceValid(SsaSettingsUiState.FreeChaosBox))
             SsaSettingsUiState.FreeChaosBox!.IsTicked = SsaModSettings.FreeChaos;
         if (GodotObject.IsInstanceValid(SsaSettingsUiState.RandomPortraitsBox))
@@ -250,9 +266,10 @@ internal static class SsaNativeSettingsPatch
                 }
                 else
                 {
-                    SsaSettingsUiState.FreeChaosBox = AddToggleRow(content, toggleTemplate, SsaSettingsUiState.FreeChaosLineName, "SSA_FREE_CHAOS", insertIdx);
-                    SsaSettingsUiState.RandomPortraitsBox = AddToggleRow(content, toggleTemplate, SsaSettingsUiState.RandomPortraitsLineName, "SSA_RANDOM_PORTRAITS", insertIdx + 1);
-                    SsaSettingsUiState.RewriteVanillaBox = AddToggleRow(content, toggleTemplate, SsaSettingsUiState.RewriteVanillaLineName, "SSA_REWRITE_VANILLA", insertIdx + 2);
+                    SsaSettingsUiState.EnableRandomCardsBox = AddToggleRow(content, toggleTemplate, SsaSettingsUiState.EnableRandomCardsLineName, "SSA_ENABLE_RANDOM", insertIdx);
+                    SsaSettingsUiState.FreeChaosBox = AddToggleRow(content, toggleTemplate, SsaSettingsUiState.FreeChaosLineName, "SSA_FREE_CHAOS", insertIdx + 1);
+                    SsaSettingsUiState.RandomPortraitsBox = AddToggleRow(content, toggleTemplate, SsaSettingsUiState.RandomPortraitsLineName, "SSA_RANDOM_PORTRAITS", insertIdx + 2);
+                    SsaSettingsUiState.RewriteVanillaBox = AddToggleRow(content, toggleTemplate, SsaSettingsUiState.RewriteVanillaLineName, "SSA_REWRITE_VANILLA", insertIdx + 3);
                 }
                 panel.Call(NSettingsPanel.MethodName.RefreshSize);
                 panel.Call(NSettingsPanel.MethodName.UpdateNavigation);
@@ -388,6 +405,7 @@ internal static class SsaHoverTipPatch
     {
         var (titleKey, descKey) = __instance.Name.ToString() switch
         {
+            SsaSettingsUiState.EnableRandomCardsLineName => ("SSA_ENABLE_RANDOM", "SSA_ENABLE_RANDOM_DESC"),
             SsaSettingsUiState.FreeChaosLineName => ("SSA_FREE_CHAOS", "SSA_FREE_CHAOS_DESC"),
             SsaSettingsUiState.RandomPortraitsLineName => ("SSA_RANDOM_PORTRAITS", "SSA_RANDOM_PORTRAITS_DESC"),
             SsaSettingsUiState.RewriteVanillaLineName => ("SSA_REWRITE_VANILLA", "SSA_REWRITE_VANILLA_DESC"),

@@ -239,6 +239,7 @@ public static class SsaRunManager
         InstallAllDescriptions();
         InvalidateSnapshotCache();
         Log.Info($"[StaticSingleAnthony] Activated all {Hosts.Count} registered pools (primary: [{string.Join(", ", activeSet)}]) with {totalGenerated} generated SSA cards for seed {seed}.");
+        SsaVanillaAuditExporter.DumpGeneratedPoolsIfRequested();
     }
 
     public static void DeactivateAll()
@@ -432,7 +433,10 @@ public static class SsaRunManager
 
         InstallAllDescriptions();
         if (!isHistoryView && payload is not null)
+        {
             PrimeSnapshotCache(payload);
+            SsaVanillaAuditExporter.DumpGeneratedPoolsIfRequested();
+        }
         else
             InvalidateSnapshotCache();
 
@@ -749,6 +753,13 @@ public static class SsaRunManager
                 ? pred with { ChineseAdjective = $"“{label}”" }
                 : pred with { EnglishAdjective = label });
         }
+        var evId = $"melody_{melodyId}_gained";
+        if (Registry.Events.TryGetValue(evId, out var ev))
+        {
+            Registry.RegisterEvent(chinese
+                ? ev with { ChineseClause = $"每当你获得“{label}”旋律时" }
+                : ev with { EnglishClause = $"Whenever you gain {label} Melody" });
+        }
     }
 
     private static void ApplyPairMelodyPredicate(string predId, string a, string b, bool chinese)
@@ -758,6 +769,12 @@ public static class SsaRunManager
             Registry.RegisterPredicate(chinese
                 ? pred with { ChineseAdjective = $"“{a}”或“{b}”" }
                 : pred with { EnglishAdjective = $"{a} or {b}" });
+        }
+        if (predId == "cho_or_ki" && Registry.Counters.TryGetValue("deck_cho_or_ki_count", out var ctr))
+        {
+            Registry.RegisterCounter(chinese
+                ? ctr with { ChineseName = $"牌组中有“{a}”或“{b}”的牌数" }
+                : ctr with { EnglishName = $"{a} or {b} cards in deck" });
         }
     }
 

@@ -30,10 +30,23 @@ internal static class SsaRitsuLibSettingsBridge
                     "配置 Region-SSA 卡牌合成自由度、随机卡图以及原版卡牌 SSA 视觉重排选项。",
                     "Configure Region-SSA synthesis freedom mode, portrait selection, and visual-only vanilla description rewriting.")))
                 .AddSection("synthesis", sec => sec
-                    .WithTitle(Txt(() => L("合成与卡图", "Synthesis & Portraits")))
+                    .WithTitle(Txt(() => L("总开关与合成", "Master Switch & Synthesis")))
                     .WithDescription(Txt(() => L(
-                        "影响下一局新生成卡池的组合自由度与卡图选取方式。",
-                        "Controls synthesis freedom and portrait selection for newly started runs.")))
+                        "控制是否启用 SSA 随机牌库，以及下一局新生成卡池的组合自由度与卡图选取方式。",
+                        "Controls whether SSA random cards are active, plus synthesis freedom and portrait selection.")))
+                    .AddToggle(
+                        "enable_random_cards",
+                        Txt(() => L("启用随机卡牌", "Enable Random Cards")),
+                        ModSettingsBindings.Callback(
+                            ModId,
+                            "enable_random_cards",
+                            () => SsaModSettings.EnableRandomCards,
+                            v => SsaModSettings.EnableRandomCards = v,
+                            SsaModSettings.Save,
+                            SaveScope.Global),
+                        Txt(() => L(
+                            "关闭后开新局与百科大全均使用原版卡牌，无需卸载 Mod 即可正常游玩原版（局外生效，旧随机卡牌存档仍可继续）。",
+                            "When off, new runs and the Compendium use pure vanilla cards without uninstalling the mod (existing SSA saves still load).")))
                     .AddToggle(
                         "free_chaos",
                         Txt(() => L("自由混沌模式 (FreeChaos)", "Free Chaos Mode")),

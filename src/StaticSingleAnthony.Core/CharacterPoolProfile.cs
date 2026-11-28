@@ -448,7 +448,8 @@ public sealed record CharacterPoolProfile(
         },
         EventWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
-            ["turn_start"] = 1.8, ["turn_end"] = 1.4, ["card_played"] = 1.8, ["card_generated"] = 1.0
+            ["turn_start"] = 1.8, ["turn_end"] = 1.4, ["card_played"] = 1.8, ["card_generated"] = 1.0,
+            ["first_arrow_dislodged"] = 1.6, ["enemy_impaled"] = 1.4
         },
         PredicateWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {

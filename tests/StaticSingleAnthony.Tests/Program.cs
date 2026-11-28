@@ -3460,6 +3460,8 @@ Console.WriteLine("\n=== Data-Driven Synthesizer Capabilities & Fool Melody Nami
         $"Doom ('灾厄') should be priced below direct Damage (100/pt) so Doom cards roll larger stacks, got {extReg.Powers["doom"].ValuePerStack}.");
     Assert(extReg.Resources["osty_summon"].ValuePerPoint is > 120 and <= 180,
         $"osty_summon should sit slightly above Block (120/pt) as barricade-like Shield, got {extReg.Resources["osty_summon"].ValuePerPoint}.");
+    Assert(extReg.Powers["stretch"].ValuePerStack <= 125 && extReg.Powers["aim"].ValuePerStack < extReg.Powers["vigor"].ValuePerStack,
+        $"Stretch should match Block-equivalent value (<=125) and Aim should cost less than Vigor ({extReg.Powers["vigor"].ValuePerStack}), got stretch={extReg.Powers["stretch"].ValuePerStack}, aim={extReg.Powers["aim"].ValuePerStack}.");
     Assert(extReg.Resources["arrow_slot"].ValuePerPoint >= 1100,
         $"arrow_slot should be priced as permanent scaling (>=1100), got {extReg.Resources["arrow_slot"].ValuePerPoint}.");
     foreach (var checkSeed in new[] { 20261127, 424242, 998877 })
@@ -3508,6 +3510,41 @@ Console.WriteLine("\n=== Data-Driven Synthesizer Capabilities & Fool Melody Nami
     }
     Assert(crossCharCount >= 20,
         $"Cross-character word pool should pull non-Fool roots across Fool cards, got {crossCharCount}/{foolPool.Entries.Count}.");
+
+    // 4) Fool pool must synthesize arrow-dislodging cards ("松脱") AND non-dislodging arrow/impaled condition cards ("扎穿")
+    var dislodgeCards = foolPool.Entries.Count(e =>
+        printer.RenderChinese(e.BaseCard).Contains("松脱", StringComparison.Ordinal));
+    Assert(dislodgeCards >= 2,
+        $"Fool pool should synthesize multiple arrow-dislodging ('松脱') cards, got {dislodgeCards}.");
+    var impaledCondCards = foolPool.Entries.Count(e =>
+    {
+        var txt = printer.RenderChinese(e.BaseCard);
+        return txt.Contains("扎穿", StringComparison.Ordinal) && !txt.Contains("松脱", StringComparison.Ordinal);
+    });
+    Assert(impaledCondCards >= 1,
+        $"Fool pool should synthesize non-dislodging Impaled ('扎穿') payoff/condition cards, got {impaledCondCards}.");
+
+    // 5) Source-controlled BBCode highlighting: 1-char melody labels like HaJiMi "基" must highlight ONLY in melody predicates, NEVER inside "基础伤害"
+    var hjmReg = SsaExtensionRegistry.CreateWithBuiltIns();
+    hjmReg.RegisterCustomKeyword(hjmReg.CustomKeywords["ki"] with { ChineseName = "基" });
+    hjmReg.RegisterPredicate(hjmReg.Predicates["ki"] with { ChineseAdjective = "“基”" });
+    hjmReg.RegisterEvent(hjmReg.Events["melody_ki_gained"] with { ChineseClause = "每当你获得“基”旋律时" });
+    var hjmPrinter = new SsaPrettyPrinter(hjmReg);
+    var hjmStat = new SsaValue("%bs", SsaType.Int);
+    var hjmEvCard = new SsaValue("%evc", SsaType.CardRef);
+    var hjmChk = new SsaValue("%chk", SsaType.Bool);
+    var hjmCard = new SsaCard(
+        new CardShell("hjm_ki_test", "基测试", "Ki Test", 1, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new OnEventOp("card_played", EventLifetime.Combat, SsaRegion.WithParams([hjmEvCard],
+                new CheckCardOp(hjmEvCard, "ki", hjmChk),
+                new IfOp(hjmChk, SsaRegion.FromOps(new DrawCardsOp(new IntExpr.Const(1)))))),
+            new QueryStatOp(new TargetExpr.PlayerSelf(), "base_damage", hjmStat),
+            new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Var(hjmStat), DamageProps.Powered)));
+    var hjmZh = SsaCardDescriptionFormatter.FormatForSts2(hjmCard, hjmPrinter, hjmReg, chinese: true);
+    Assert(hjmZh.Contains("“[gold]基[/gold]”", StringComparison.Ordinal), $"HaJiMi melody predicate should highlight '基', got: {hjmZh}");
+    Assert(!hjmZh.Contains("[gold]基[/gold]础", StringComparison.Ordinal), $"Single-char melody keyword must NEVER corrupt '基础伤害', got: {hjmZh}");
 }
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");

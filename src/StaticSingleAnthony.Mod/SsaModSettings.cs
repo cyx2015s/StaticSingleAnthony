@@ -9,7 +9,8 @@ internal static class SsaModSettings
 {
     private sealed class SettingsData
     {
-        public int Schema { get; set; } = 1;
+        public int Schema { get; set; } = 2;
+        public bool EnableRandomCards { get; set; } = true;
         public bool FreeChaos { get; set; }
         public bool RewriteVanillaCardDescriptions { get; set; }
         public bool RandomPortraits { get; set; }
@@ -18,6 +19,7 @@ internal static class SsaModSettings
     private static readonly object Sync = new();
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private static bool _loaded;
+    private static bool _enableRandomCards = true;
     private static bool _freeChaos;
     private static bool _rewriteVanillaCardDescriptions;
     private static bool _randomPortraits;
@@ -35,6 +37,22 @@ internal static class SsaModSettings
                 return Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.ApplicationData),
                     "SlayTheSpire2", "StaticSingleAnthony", "settings.json");
             }
+        }
+    }
+
+    internal static bool EnableRandomCards
+    {
+        get { EnsureLoaded(); return _enableRandomCards; }
+        set
+        {
+            EnsureLoaded();
+            lock (Sync)
+            {
+                if (_enableRandomCards == value) return;
+                _enableRandomCards = value;
+                SaveLocked();
+            }
+            Log.Info($"[StaticSingleAnthony] EnableRandomCards {(value ? "enabled" : "disabled")} (applies out of run & on next run).");
         }
     }
 
@@ -105,6 +123,7 @@ internal static class SsaModSettings
                     var data = JsonSerializer.Deserialize<SettingsData>(json, JsonOptions);
                     if (data is not null)
                     {
+                        _enableRandomCards = data.Schema >= 2 ? data.EnableRandomCards : true;
                         _freeChaos = data.FreeChaos;
                         _rewriteVanillaCardDescriptions = data.RewriteVanillaCardDescriptions;
                         _randomPortraits = data.RandomPortraits;
@@ -136,7 +155,8 @@ internal static class SsaModSettings
                 Directory.CreateDirectory(dir);
             var data = new SettingsData
             {
-                Schema = 1,
+                Schema = 2,
+                EnableRandomCards = _enableRandomCards,
                 FreeChaos = _freeChaos,
                 RewriteVanillaCardDescriptions = _rewriteVanillaCardDescriptions,
                 RandomPortraits = _randomPortraits

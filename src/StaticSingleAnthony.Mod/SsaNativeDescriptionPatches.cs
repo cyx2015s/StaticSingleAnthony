@@ -29,6 +29,7 @@ internal static class SsaNativeDescriptionController
     private static readonly object Sync = new();
     [ThreadStatic] private static int _upgradePreviewDepth;
 
+    internal static bool SuppressRewriteForAudit { get; set; }
     internal static bool IsUpgradePreview => _upgradePreviewDepth > 0;
     internal static void EnterUpgradePreview() => _upgradePreviewDepth++;
     internal static void ExitUpgradePreview() => _upgradePreviewDepth = Math.Max(0, _upgradePreviewDepth - 1);
@@ -38,7 +39,8 @@ internal static class SsaNativeDescriptionController
         if (card is SsaCardModel || LocManager.Instance is null)
             return;
 
-        SsaVanillaAuditExporter.DumpIfRequested();
+        if (!SuppressRewriteForAudit)
+            SsaVanillaAuditExporter.DumpIfRequested();
 
         if (!VanillaCatalogRegistry.TryGetByModelEntry(card.Id.Entry, out var entry))
             return;
@@ -56,7 +58,7 @@ internal static class SsaNativeDescriptionController
             }
         }
 
-        if (!SsaModSettings.RewriteVanillaCardDescriptions)
+        if (SuppressRewriteForAudit || !SsaModSettings.RewriteVanillaCardDescriptions)
         {
             if (table.GetRawText(key) != rawOriginal)
                 table.MergeWith(new Dictionary<string, string>(StringComparer.Ordinal) { [key] = rawOriginal });

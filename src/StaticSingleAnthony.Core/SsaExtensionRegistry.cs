@@ -380,8 +380,8 @@ public sealed class DislodgeArrowsCustomOpHandler : ICustomOpHandler
     public string RenderChinese(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion)
     {
         if (op.Regions is not null && op.Regions.TryGetValue("follow_up", out var fu) && fu.Operations.Count > 0)
-            return $"拔出目标身上的所有箭矢；如果成功拔出，则{renderRegion(fu).TrimStart()}";
-        return "拔出目标身上的所有箭矢。";
+            return $"让目标身上的所有箭矢松脱；如果成功，则{renderRegion(fu).TrimStart()}";
+        return "让目标身上的所有箭矢松脱。";
     }
 
     public string RenderEnglish(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion)
@@ -572,8 +572,8 @@ public sealed class SsaExtensionRegistry
         reg.RegisterPower(new("block_next_turn", "下回合格挡", "Block Next Turn", ValuePerStack: 170, ChineseUnit: "点", AllowedCharacters: ["silent", "regent", "colorless"], Algebra: PowerAlgebraKind.AdditiveGroup,
             SelfGainChineseTemplate: "下回合获得{0}点格挡。", SelfGainEnglishTemplate: "Next turn, gain {0} Block.", AutoHighlightName: false));
         reg.RegisterPower(new("star_next_turn", "下回合蓝星", "Stars next turn", ValuePerStack: 280, ChineseUnit: "点", AllowedCharacters: ["regent"], Algebra: PowerAlgebraKind.AdditiveGroup, AutoHighlightName: false));
-        reg.RegisterPower(new("stretch", "拉伸", "Stretch", ValuePerStack: 190, ChineseUnit: "点", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
-        reg.RegisterPower(new("aim", "瞄准", "Aim", ValuePerStack: 210, ChineseUnit: "点", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("stretch", "拉伸", "Stretch", ValuePerStack: 120, ChineseUnit: "点", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("aim", "瞄准", "Aim", ValuePerStack: 140, ChineseUnit: "点", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("poison", "中毒", "Poison", ValuePerStack: 200, IsDebuff: true, AllowedCharacters: ["silent"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("doom", "灾厄", "Doom", ValuePerStack: 72, IsDebuff: true, ChineseUnit: "层", AllowedCharacters: ["necrobinder"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("impaled", "扎穿", "Impaled", ValuePerStack: 180, IsDebuff: true, ChineseUnit: "层", AllowedCharacters: ["fool"], Algebra: PowerAlgebraKind.InstancedStateful));

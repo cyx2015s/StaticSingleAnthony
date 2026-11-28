@@ -1409,7 +1409,7 @@ public sealed class SsaSynthesizer(
                 return true;
 
             default:
-                if (curseTokens.Length > 0 && (statusTokens.Length == 0 || _rng.Next(6) == 0))
+                if (curseTokens.Length > 0 && (statusTokens.Length == 0 || _rng.Next(36) == 0))
                 {
                     var curse = curseTokens[_rng.Next(curseTokens.Length)];
                     var curseBag = new SsaValue(Fresh("cs_dn"), SsaType.CardBag);
@@ -1631,7 +1631,8 @@ public sealed class SsaSynthesizer(
                 }
                 case 3 when buffPowers.Length > 0:
                     var bpw = PickWeighted(buffPowers, p => tracker.PowerSlotWeight(p));
-                    ops.Add(new ModifyPowerOp(player, bpw.Id, new IntExpr.Const(_rng.Next(1, 3))));
+                    var buffAmt = bpw.Id is "aim" or "stretch" or "vigor" ? _rng.Next(4, 9) : _rng.Next(1, 3);
+                    ops.Add(new ModifyPowerOp(player, bpw.Id, new IntExpr.Const(buffAmt)));
                     break;
                 case 30 when debuffPowers.Length > 0:
                     if (isFreeChaos && _rng.Next(7) == 0)

@@ -353,7 +353,7 @@ public static class CuratedAssemblyCatalog
                 if (c.IsChar("fool"))
                 {
                     // Brace: Gain Aim X times
-                    return new([new RepeatOp(xVar, SsaRegion.FromOps(new ModifyPowerOp(c.Player, "aim", new IntExpr.Const(c.Rng.Next(3, 5)))))], []);
+                    return new([new RepeatOp(xVar, SsaRegion.FromOps(new ModifyPowerOp(c.Player, "aim", new IntExpr.Const(c.Rng.Next(5, 9)))))], []);
                 }
                 if (c.IsChar("defect") && c.HasOrb())
                 {
@@ -545,6 +545,23 @@ public static class CuratedAssemblyCatalog
                         : null
                 };
                 return new([ShootArrowCustomOpHandler.Create(tgt, dmg, hits, arrows: 1, followUp: followUp)], []);
+            }));
+
+        list.Add(new("cur_atk_fool_dislodge", CardType.Attack, CardRarity.Common, 1, 2, 2.2, 2,
+            c => c.IsChar("fool"),
+            c =>
+            {
+                var fuRoll = c.Rng.Next(3);
+                SsaRegion? fu = fuRoll switch
+                {
+                    0 => SsaRegion.FromOps(new DrawCardsOp(new IntExpr.Const(c.Rng.Next(1, 3)))),
+                    1 => SsaRegion.FromOps(new ModifyPowerOp(c.Player, c.Rng.Next(2) == 0 ? "aim" : "stretch", new IntExpr.Const(c.Rng.Next(4, 8)))),
+                    _ => SsaRegion.FromOps(new GainResourceOp("energy", new IntExpr.Const(1)))
+                };
+                return new([
+                    new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(6, 11)), new IntExpr.Const(1), DamageProps.Powered),
+                    DislodgeArrowsCustomOpHandler.Create(c.EnemyTarget, fu)
+                ], []);
             }));
 
         list.Add(new("cur_atk_discard_draw", CardType.Attack, CardRarity.Common, 0, 2, 2.0, 4,
@@ -1301,17 +1318,42 @@ public static class CuratedAssemblyCatalog
                 ], []);
             }));
 
-        list.Add(new("cur_sk_fool_wrest", CardType.Skill, CardRarity.Uncommon, 0, 1, 2.2, 2,
+        list.Add(new("cur_sk_fool_wrest", CardType.Skill, CardRarity.Common, 0, 1, 2.8, 3,
             c => c.IsChar("fool"),
             c =>
             {
-                SsaRegion fu = c.Rng.Next(3) switch
+                SsaRegion fu = c.Rng.Next(4) switch
                 {
                     0 => SsaRegion.FromOps(new DrawCardsOp(new IntExpr.Const(c.Rng.Next(2, 4)))),
                     1 => SsaRegion.FromOps(new GainResourceOp("energy", new IntExpr.Const(2))),
+                    2 => SsaRegion.FromOps(new ModifyPowerOp(c.Player, c.Rng.Next(2) == 0 ? "aim" : "stretch", new IntExpr.Const(c.Rng.Next(5, 9)))),
                     _ => SsaRegion.FromOps(new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(6, 10)), DamageProps.Powered))
                 };
-                return new([DislodgeArrowsCustomOpHandler.Create(c.AllEnemies, fu)], []);
+                var tgt = c.Rng.Next(2) == 0 ? c.EnemyTarget : c.AllEnemies;
+                return new([DislodgeArrowsCustomOpHandler.Create(tgt, fu)], []);
+            }));
+
+        list.Add(new("cur_sk_fool_impaled_cond", CardType.Skill, CardRarity.Common, 0, 2, 2.5, 3,
+            c => c.IsChar("fool"),
+            c =>
+            {
+                var pv = new SsaValue(c.Fresh("imp"), SsaType.Int);
+                var cond = new SsaValue(c.Fresh("is_imp"), SsaType.Bool);
+                var baseOp = c.Rng.Next(2) == 0
+                    ? (SsaOp)new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(4, 8)), DamageProps.Powered)
+                    : new ModifyPowerOp(c.Player, c.Rng.Next(2) == 0 ? "aim" : "stretch", new IntExpr.Const(c.Rng.Next(4, 7)));
+                var bonusOp = c.Rng.Next(3) switch
+                {
+                    0 => (SsaOp)new DrawCardsOp(new IntExpr.Const(c.BaseCost >= 1 ? 2 : 1)),
+                    1 => new GainResourceOp("energy", new IntExpr.Const(1)),
+                    _ => new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(6, 11)), DamageProps.Powered)
+                };
+                return new([
+                    baseOp,
+                    new QueryPowerOp(c.EnemyTarget, "impaled", pv),
+                    new CompareIntOp(new IntExpr.Var(pv), CompareOp.GreaterThan, new IntExpr.Const(0, false), cond),
+                    new IfOp(cond, SsaRegion.FromOps(bonusOp))
+                ], []);
             }));
 
         list.Add(new("cur_sk_retrieve_discard", CardType.Skill, CardRarity.Uncommon, 0, 2, 1.8, 3,
@@ -2091,7 +2133,16 @@ public static class CuratedAssemblyCatalog
             {
                 0 => [new DrawCardsOp(new IntExpr.Const(1, false))],
                 1 => [new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(3, 6)), DamageProps.Unpowered)],
-                _ => [new ModifyPowerOp(c.Player, c.Rng.Next(2) == 0 ? "aim" : "stretch", new IntExpr.Const(c.Rng.Next(2, 5)))]
+                _ => [new ModifyPowerOp(c.Player, c.Rng.Next(2) == 0 ? "aim" : "stretch", new IntExpr.Const(c.Rng.Next(4, 7)))]
+            };
+        }
+        if (ev.Id is "first_arrow_dislodged" or "enemy_impaled")
+        {
+            return c.Rng.Next(3) switch
+            {
+                0 => [new GainResourceOp("energy", new IntExpr.Const(1, false))],
+                1 => [new DrawCardsOp(new IntExpr.Const(c.Rng.Next(1, 3)))],
+                _ => [new ModifyPowerOp(c.Player, c.Rng.Next(2) == 0 ? "aim" : "stretch", new IntExpr.Const(c.Rng.Next(4, 8)))]
             };
         }
         if (ev.Id == "all_melodies_collected")

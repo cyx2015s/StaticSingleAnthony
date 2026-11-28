@@ -147,7 +147,15 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
             GainBlockOp { Amount: IntExpr.Const { Upgradable: true } b } g =>
                 g with { Amount = b with { Value = ScaleConst(b.Value, 2, 45) } },
             ModifyPowerOp { Amount: IntExpr.Const { Upgradable: true } p, PowerId: not "strength_loss_this_turn" } m =>
-                m with { Amount = p with { Value = ScaleConst(p.Value, m.PowerId == "doom" ? 2 : 1, m.PowerId == "doom" ? 28 : 10) } },
+                m with
+                {
+                    Amount = p with
+                    {
+                        Value = ScaleConst(p.Value,
+                            m.PowerId is "doom" or "aim" or "stretch" or "vigor" ? 2 : 1,
+                            m.PowerId == "doom" ? 28 : m.PowerId is "aim" or "stretch" or "vigor" ? 24 : 10)
+                    }
+                },
             DrawCardsOp { Count: IntExpr.Const { Upgradable: true } c } dr =>
                 dr with { Count = c with { Value = ScaleConst(c.Value, 1, 4) } },
             GainResourceOp { Amount: IntExpr.Const { Upgradable: true } r } gr =>
