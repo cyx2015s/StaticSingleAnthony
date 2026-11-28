@@ -756,6 +756,31 @@ public abstract class SsaCardModel : CardModel
             await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "owner_hp_lost_during_turn", choiceContext, eventActor: target);
     }
 
+    public override async Task AfterCardGeneratedForCombat(CardModel card, Player? creator)
+    {
+        if (Owner is null || (creator ?? card.Owner) != Owner || CurrentSsaCard.Passives.Operations.Count == 0) return;
+        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "card_generated", new ThrowingPlayerChoiceContext(), eventCard: card);
+        if (card.Type == StsCardType.Status || card is Sadness)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "status_generated", new ThrowingPlayerChoiceContext(), eventCard: card);
+    }
+
+    public override async Task AfterDeath(PlayerChoiceContext choiceContext, Creature creature, CardModel? source, bool wasRemovalPrevented, float deathAnimLength)
+    {
+        if (wasRemovalPrevented || Owner is null || creature == Owner.Creature || CurrentSsaCard.Passives.Operations.Count == 0) return;
+        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "creature_dies", choiceContext, eventActor: creature);
+    }
+
+    public override bool TryModifyEnergyCostInCombat(CardModel card, decimal originalCost, out decimal modifiedCost)
+    {
+        if (card == this && CurrentSsaCard.Passives.Operations.OfType<ConditionalCostModOp>().Any()
+            && SsaSts2Executor.TryEvaluateConditionalCostMod(this, CurrentSsaCard, originalCost, out modifiedCost))
+        {
+            return true;
+        }
+        modifiedCost = originalCost;
+        return false;
+    }
+
     private static bool TryMapKeyword(SsaCardKeyword kw, out StsCardKeyword sts)
     {
         switch (kw)

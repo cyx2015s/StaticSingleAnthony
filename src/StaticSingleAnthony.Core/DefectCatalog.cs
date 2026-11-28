@@ -259,13 +259,13 @@ public static class DefectCatalog
             Skl("LightningRod", "引雷针", "Lightning Rod", 1, CardRarity.Common, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(4), DamageProps.Powered),
                 new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
-                    new ReadStateOp("countdown", cur),
+                    new ReadStateOp("turns_left", cur),
                     new AddIntOp(V(cur), C(-1, false), next),
-                    new WriteStateOp("countdown", V(next)),
+                    new WriteStateOp("turns_left", V(next)),
                     new ChannelOrbOp("lightning", C(1)),
                     new CompareIntOp(V(next), CompareOp.LessOrEqual, C(0, false), cond),
                     new IfOp(cond, SsaRegion.FromOps(new RemoveSelfPowerOp()))),
-                    StateSlots: [new("countdown", SsaType.Int, C(2, false), ExposedAsAmount: true)]))),
+                    StateSlots: [new("turns_left", SsaType.Int, C(2, false), ExposedAsAmount: true)]))),
 
             Pwr("Loop", "循环", "Loop", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
                 new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
@@ -321,8 +321,8 @@ public static class DefectCatalog
                 new DealDamageOp(tgt, C(13), C(1, false), DamageProps.Powered),
                 new DrawCardsOp(C(1))),
                 passives: SsaRegion.FromOps(
-                    new OnEventOp("status_generated", EventLifetime.WhileInZone, SsaRegion.WithParams([evCard],
-                        new ModifyCardOp(SelfCard, CardModKind.CostDelta, C(-1, false), CardModLifetime.Combat)), RequiredSelfZone: ZoneId.Hand))),
+                    new OnEventOp("status_generated", EventLifetime.Combat, SsaRegion.WithParams([evCard],
+                        new ModifyCardOp(SelfCard, CardModKind.CostDelta, C(-1, false), CardModLifetime.Combat))))),
 
             Skl("Scavenge", "内存清理", "Scavenge", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, C(1, false), "any", sel),

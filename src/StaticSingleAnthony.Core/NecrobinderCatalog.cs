@@ -192,10 +192,11 @@ public static class NecrobinderCatalog
                 new IfOp(cond, SsaRegion.FromOps(new DrawCardsOp(C(1)))))),
 
             Atk("Flatten", "重压", "Flatten", 2, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
-                VanillaOp("osty_damage", 12, target: tgt, isDamage: true),
-                new QueryStatOp(Player, "osty_attacked_this_turn", st),
-                new CompareIntOp(V(st), CompareOp.GreaterThan, C(0, false), cond),
-                new IfOp(cond, SsaRegion.FromOps(new ModifyCardOp(SelfCard, CardModKind.SetCost, C(0, false), CardModLifetime.ThisTurn))))),
+                VanillaOp("osty_damage", 12, target: tgt, isDamage: true)),
+                passives: SsaRegion.FromOps(
+                    new QueryCounterOp("osty_attacks_this_turn", st),
+                    new CompareIntOp(V(st), CompareOp.GreaterThan, C(0, false), cond),
+                    new ConditionalCostModOp(cond, C(0, false), SetAbsolute: true))),
 
             Pwr("ForbiddenGrimoire", "禁忌魔典", "Forbidden Grimoire", 2, CardRarity.Ancient, () => SsaRegion.FromOps(
                 new ApplyRuleOp("necro_forbidden_grimoire")), [CardKeyword.Eternal]),
@@ -240,8 +241,8 @@ public static class NecrobinderCatalog
             Skl("Melancholy", "忧郁", "Melancholy", 3, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(13), DamageProps.Powered)),
                 passives: SsaRegion.FromOps(
-                    new OnEventOp("creature_dies", EventLifetime.WhileInZone, SsaRegion.FromOps(
-                        new ModifyCardOp(SelfCard, CardModKind.CostDelta, C(-1, false), CardModLifetime.Combat)), RequiredSelfZone: ZoneId.Hand))),
+                    new OnEventOp("creature_dies", EventLifetime.Combat, SsaRegion.FromOps(
+                        new ModifyCardOp(SelfCard, CardModKind.CostDelta, C(-1, false), CardModLifetime.Combat))))),
 
             Atk("Misery", "苦难", "Misery", 0, CardRarity.Rare, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(7), C(1, false), DamageProps.Powered),

@@ -132,10 +132,10 @@ public static class FoolCatalog
             Skl("ChoLimbs", "啾 四肢", "Cho Limbs", 2, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(5), DamageProps.Powered),
                 new GainBlockOp(Player, C(5), DamageProps.Powered)), customKw: ["cho"],
-                passives: SsaRegion.FromOps(new OnEventOp("melody_gained", EventLifetime.Combat, SsaRegion.FromOps(
+                passives: SsaRegion.FromOps(
                     new QueryStatOp(Player, "has_wah_or_ki", cnt),
                     new CompareIntOp(V(cnt), CompareOp.GreaterThan, C(0, false), cond),
-                    new IfOp(cond, SsaRegion.FromOps(new ModifyCardOp(SelfCard, CardModKind.CostDelta, C(-2, false), CardModLifetime.ThisTurn))))))),
+                    new ConditionalCostModOp(cond, C(-2, false)))),
 
             Skl("ChoReady", "啾 就绪", "Cho Ready", 1, CardRarity.Common, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(7), DamageProps.Powered),

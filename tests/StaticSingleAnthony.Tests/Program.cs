@@ -4059,6 +4059,201 @@ Console.WriteLine("\n=== 12. All-Orb Channeled Counters, Thunder Strike / Blizza
     Console.WriteLine($"[CrossOrb] ZH: {fgZh} | EN: {fgEn}");
 }
 
+
+// =========================================================================
+// 13. RocketPunch/Melancholy Combat-Wide Passives, ConditionalCostModOp & NextNTurns
+// =========================================================================
+Console.WriteLine("\n=== 13. Combat-Wide Passives, ConditionalCostModOp & NextNTurns ===");
+{
+    var s13Reg = SsaExtensionRegistry.CreateWithBuiltIns();
+    var s13Cost = new SsaCostModel(s13Reg);
+    var s13Print = new SsaPrettyPrinter(s13Reg);
+    var s13Interp = new SsaInterpreter(s13Reg);
+    var s13Upg = new SsaUpgradeRewriter(s13Reg, s13Cost);
+
+    var defectById = DefectCatalog.BuildAll().ToDictionary(c => c.Shell.EnglishTitle, c => c, StringComparer.Ordinal);
+    var necroById = NecrobinderCatalog.BuildAll().ToDictionary(c => c.Shell.EnglishTitle, c => c, StringComparer.Ordinal);
+    var foolById = FoolCatalog.BuildAll().ToDictionary(c => c.Shell.EnglishTitle, c => c, StringComparer.Ordinal);
+    var playerTgt = new TargetExpr.BoundActor(new SsaValue("%player", SsaType.Actor));
+
+    // 13.1 RocketPunch & Melancholy: combat-wide (RequiredSelfZone == null) & fire from Draw/Discard piles
+    var rpCard = defectById["Rocket Punch"];
+    var melCard = necroById["Melancholy"];
+    var rpEv = rpCard.Passives.Operations.OfType<OnEventOp>().Single();
+    var melEv = melCard.Passives.Operations.OfType<OnEventOp>().Single();
+    Assert(rpEv.RequiredSelfZone is null && rpEv.Lifetime == EventLifetime.Combat,
+        "RocketPunch passive must be combat-wide (RequiredSelfZone == null, Lifetime == Combat).");
+    Assert(melEv.RequiredSelfZone is null && melEv.Lifetime == EventLifetime.Combat,
+        "Melancholy passive must be combat-wide (RequiredSelfZone == null, Lifetime == Combat).");
+
+    var cwState = new MockCombatState { Enemies = { new MockActor("Slime", 40, 40) } };
+    var rpInst = new MockCardInstance(rpCard) { CurrentZone = ZoneId.Draw };
+    var melInst = new MockCardInstance(melCard) { CurrentZone = ZoneId.Discard };
+    cwState.Player.Draw.Add(rpInst);
+    cwState.Player.Discard.Add(melInst);
+    s13Interp.RegisterCard(cwState, rpInst);
+    s13Interp.RegisterCard(cwState, melInst);
+
+    var dummyGen = new MockCardInstance(defectById["Zap"]);
+    s13Interp.DispatchEvent(cwState, "status_generated", dummyGen, null, sourcePlayId: 1);
+    Assert(s13Interp.GetDynamicEnergyCost(cwState, rpInst) == 1,
+        $"RocketPunch in Draw pile must reduce cost 2->1 on card_generated (got {s13Interp.GetDynamicEnergyCost(cwState, rpInst)}).");
+
+    s13Interp.DispatchEvent(cwState, "creature_dies", null, cwState.Enemies[0], sourcePlayId: 2);
+    Assert(s13Interp.GetDynamicEnergyCost(cwState, melInst) == 2,
+        $"Melancholy in Discard pile must reduce cost 3->2 on creature_dies (got {s13Interp.GetDynamicEnergyCost(cwState, melInst)}).");
+
+    // 13.2 ConditionalCostModOp: ChoLimbs (relative -2, no stacking), Flatten (absolute 0, reverts), Upgrade & Validator
+    var choCard = foolById["Cho Limbs"];
+    var flatCard = necroById["Flatten"];
+    Assert(SsaValidator.Validate(choCard).IsValid, "ChoLimbs must validate cleanly.");
+    Assert(SsaValidator.Validate(flatCard).IsValid, "Flatten must validate cleanly.");
+
+    var choZh = s13Print.RenderChinese(choCard);
+    var choEn = s13Print.RenderEnglish(choCard);
+    var flatZh = s13Print.RenderChinese(flatCard);
+    var flatEn = s13Print.RenderEnglish(flatCard);
+    Assert(choZh.Contains("耗能减少2", StringComparison.Ordinal) && choEn.Contains("Costs 2 less", StringComparison.OrdinalIgnoreCase),
+        $"ChoLimbs rendering mismatch: ZH={choZh} | EN={choEn}");
+    Assert(flatZh.Contains("耗能变为0", StringComparison.Ordinal) && flatEn.Contains("costs 0", StringComparison.Ordinal),
+        $"Flatten rendering mismatch: ZH={flatZh} | EN={flatEn}");
+
+    var choIr = SsaIrFormatter.FormatCompact(choCard);
+    Assert(choIr.Contains("CondCostMod", StringComparison.Ordinal) || choIr.Contains("cond_cost_mod", StringComparison.Ordinal),
+        $"ChoLimbs IR must include ConditionalCostModOp: {choIr}");
+
+    var condState = new MockCombatState { Enemies = { new MockActor("Target", 60, 60) } };
+    condState.Player.AddResource("energy", 3);
+    condState.Player.AddResource("osty_summon", 10);
+    var choInst = new MockCardInstance(choCard) { CurrentZone = ZoneId.Hand };
+    var flatInst = new MockCardInstance(flatCard) { CurrentZone = ZoneId.Hand };
+    var wahCard = new SsaCard(
+        new CardShell("test_wah_0", "测试哇", "Test Wah", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], ["wah"]),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(new GainBlockOp(playerTgt, new IntExpr.Const(1), DamageProps.Powered)));
+    var kiCard = new SsaCard(
+        new CardShell("test_ki_0", "测试叽", "Test Ki", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], ["ki"]),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(new GainBlockOp(playerTgt, new IntExpr.Const(1), DamageProps.Powered)));
+    var ostyAtk = necroById.Values.First(c => c.Shell.Target == TargetMode.SingleEnemy
+        && c.Body.Operations.OfType<CustomOp>().Any(o => o.SymbolArgs.GetValueOrDefault("id") == "osty_damage"));
+    var wahInst1 = new MockCardInstance(wahCard) { CurrentZone = ZoneId.Hand };
+    var kiInst1 = new MockCardInstance(kiCard) { CurrentZone = ZoneId.Hand };
+    var ostyInst1 = new MockCardInstance(ostyAtk) { CurrentZone = ZoneId.Hand };
+    condState.Player.Hand.AddRange([choInst, flatInst, wahInst1, kiInst1, ostyInst1]);
+
+    Assert(s13Interp.GetDynamicEnergyCost(condState, choInst) == 2, "ChoLimbs base cost must be 2 without Wah/Ki.");
+    s13Interp.PlayCard(condState, wahInst1, null);
+    Assert(s13Interp.GetDynamicEnergyCost(condState, choInst) == 0, "ChoLimbs cost must drop to 0 after playing Wah.");
+    s13Interp.PlayCard(condState, kiInst1, null);
+    Assert(s13Interp.GetDynamicEnergyCost(condState, choInst) == 0, "ChoLimbs must not double-stack below 0 after playing both Wah and Ki.");
+    var blkBeforeCho = condState.Player.Actor.Block;
+    var energyBeforeCho = condState.Player.GetResource("energy");
+    s13Interp.PlayCard(condState, choInst, null);
+    Assert(condState.Player.GetResource("energy") == energyBeforeCho && condState.Player.Actor.Block == blkBeforeCho + 10,
+        $"Playing discounted ChoLimbs should spend 0 energy and gain 10 block (energy={condState.Player.GetResource("energy")}, blockGain={condState.Player.Actor.Block - blkBeforeCho}).");
+
+    Assert(s13Interp.GetDynamicEnergyCost(condState, flatInst) == 2, "Flatten base cost must be 2 before Osty attacks.");
+    s13Interp.PlayCard(condState, ostyInst1, condState.Enemies[0]);
+    Assert(s13Interp.GetDynamicEnergyCost(condState, flatInst) == 0, "Flatten cost must become 0 after Osty attacks this turn.");
+    s13Interp.FireTurnStart(condState);
+    Assert(s13Interp.GetDynamicEnergyCost(condState, choInst) == 2, "ChoLimbs cost must revert to 2 on next turn.");
+    Assert(s13Interp.GetDynamicEnergyCost(condState, flatInst) == 2, "Flatten cost must revert to 2 on next turn.");
+
+    // Upgrade test for ConditionalCostModOp (-1 -> -2)
+    var upgCondShell = new CardShell("test_cond_upg", "测试减费", "Test Cond", 2, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Uncommon, [], []);
+    var upgCondCard = new SsaCard(
+        upgCondShell,
+        SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+        SsaPrelude.FromShell(upgCondShell),
+        SsaRegion.FromOps(
+            new QueryStatOp(playerTgt, "block", new SsaValue("%blk", SsaType.Int)),
+            new CompareIntOp(new IntExpr.Var(new SsaValue("%blk", SsaType.Int)), CompareOp.GreaterOrEqual, new IntExpr.Const(10, false), new SsaValue("%has_blk", SsaType.Bool)),
+            new ConditionalCostModOp(new SsaValue("%has_blk", SsaType.Bool), new IntExpr.Const(-1, true))),
+        SsaRegion.FromOps(
+            new DealDamageOp(new TargetExpr.BoundActor(new SsaValue("%target", SsaType.Actor)), new IntExpr.Const(14), new IntExpr.Const(1, false), DamageProps.Powered)));
+    Assert(SsaValidator.Validate(upgCondCard).IsValid, "Custom ConditionalCostModOp card must validate.");
+    var upgCondCands = s13Upg.GenerateCandidates(upgCondCard);
+    Assert(upgCondCands.Any(c => c.RewriteKind == "BoostConditionalCostDiscount"),
+        "SsaUpgradeRewriter must generate BoostConditionalCostDiscount for upgradable ConditionalCostModOp.");
+
+    // Negative validator test: side-effectful op directly in Passives must fail
+    var badPassiveShell = new CardShell("test_bad_passive", "非法被动", "Bad Passive", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []);
+    var badPassiveCard = new SsaCard(
+        badPassiveShell,
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaPrelude.FromShell(badPassiveShell),
+        SsaRegion.FromOps(new GainBlockOp(playerTgt, new IntExpr.Const(5), DamageProps.Powered)),
+        SsaRegion.FromOps(new GainBlockOp(playerTgt, new IntExpr.Const(5), DamageProps.Powered)));
+    Assert(!SsaValidator.Validate(badPassiveCard).IsValid, "Side-effectful op directly inside Passives must fail validation.");
+
+    // 13.3 EventCadenceKind.NextNTurns (turns_left): LightningRod rendering, pricing, upgrade & runtime execution
+    var lrCard = defectById["Lightning Rod"];
+    Assert(SsaValidator.Validate(lrCard).IsValid, "LightningRod must validate cleanly.");
+    var lrZh = s13Print.RenderChinese(lrCard);
+    var lrEn = s13Print.RenderEnglish(lrCard);
+    Assert(lrZh.Contains("在接下来的2个回合开始时", StringComparison.Ordinal) && lrZh.Contains("生成1个闪电充能球", StringComparison.Ordinal),
+        $"LightningRod ZH mismatch: {lrZh}");
+    Assert(lrEn.Contains("At the start of your next 2 turns", StringComparison.Ordinal) && lrEn.Contains("channel 1 Lightning", StringComparison.OrdinalIgnoreCase),
+        $"LightningRod EN mismatch: {lrEn}");
+    var lrEval = s13Cost.Evaluate(lrCard);
+    Assert(lrEval.EfficiencyScore > 1000.0 && lrEval.EfficiencyScore < 2600.0,
+        $"LightningRod cost evaluation out of expected range: {lrEval.EfficiencyScore}");
+
+    // Runtime execution: fires on Turn 1 & Turn 2, removes self, does NOT fire on Turn 3
+    var lrState = new MockCombatState { Enemies = { new MockActor("Dummy", 100, 100) } };
+    lrState.Player.AddResource("energy", 3);
+    var lrInst = new MockCardInstance(lrCard) { CurrentZone = ZoneId.Hand };
+    lrState.Player.Hand.Add(lrInst);
+    s13Interp.PlayCard(lrState, lrInst, null);
+    Assert(lrState.Listeners.Count == 1, "Playing LightningRod must register 1 active event listener.");
+    s13Interp.DispatchEvent(lrState, "turn_start", null, null, sourcePlayId: -1);
+    Assert(lrState.Player.Orbs.Count == 1 && lrState.Listeners.Count == 1,
+        $"Turn 1 start: expected 1 Lightning orb and listener still active (orbs={lrState.Player.Orbs.Count}, listeners={lrState.Listeners.Count}).");
+    s13Interp.DispatchEvent(lrState, "turn_start", null, null, sourcePlayId: -1);
+    Assert(lrState.Player.Orbs.Count == 2 && lrState.Listeners.Count == 0,
+        $"Turn 2 start: expected 2 Lightning orbs and listener removed (orbs={lrState.Player.Orbs.Count}, listeners={lrState.Listeners.Count}).");
+    s13Interp.DispatchEvent(lrState, "turn_start", null, null, sourcePlayId: -1);
+    Assert(lrState.Player.Orbs.Count == 2,
+        $"Turn 3 start: LightningRod must NOT fire again (orbs={lrState.Player.Orbs.Count}).");
+
+    // NextNTurns upgrade (+1 turn: 2 -> 3)
+    var nextNTurnsUpgCard = new SsaCard(
+        new CardShell("test_next_n_upg", "测试下N回合", "Test Next N", 1, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(),
+        SsaRegion.FromOps(SsaEventTriggerComposer.BuildGuardedEventOp(
+            s13Reg.Events["turn_start"], EventLifetime.Combat,
+            [new GainBlockOp(playerTgt, new IntExpr.Const(6), DamageProps.Powered)],
+            p => $"%{p}", cadence: EventCadenceKind.NextNTurns, cadenceCount: 2)));
+    Assert(SsaValidator.Validate(nextNTurnsUpgCard).IsValid, "Synthesized NextNTurns card must validate.");
+    var nextNTurnsUpgs = s13Upg.GenerateCandidates(nextNTurnsUpgCard);
+    Assert(nextNTurnsUpgs.Any(c => c.RewriteKind == "BoostPowerState" && c.Description.Contains("2 -> 3", StringComparison.Ordinal)),
+        "SsaUpgradeRewriter must offer turns_left 2 -> 3 upgrade.");
+
+    // Synthesis coverage: verify NextNTurns and ConditionalCostModOp appear across generated pools
+    var synthNextNCount = 0;
+    var synthCondCostCount = 0;
+    foreach (var seed in new[] { 101, 202, 303, 404, 505 })
+    {
+        var freeProf = CharacterPoolProfile.Defect with { Frequency = CharacterPoolProfile.Defect.Frequency! with { FreedomMode = SynthesisFreedomMode.FreeChaos } };
+        var sp = new SsaSynthesizer(s13Reg, s13Cost, seed: seed);
+        var gen = sp.GenerateCharacterPool(freeProf);
+        foreach (var e in gen.Entries)
+        {
+            if (e.BaseCard.Body.Operations.OfType<OnEventOp>().Any(ev => SsaEventTriggerComposer.TryMatchNextNTurnsGuard(ev, ev.Body, out _, out _)))
+                synthNextNCount++;
+            if (e.BaseCard.Passives.Operations.OfType<ConditionalCostModOp>().Any())
+                synthCondCostCount++;
+        }
+    }
+    Assert(synthNextNCount > 0, "FreeChaos synthesis must produce at least one NextNTurns (turns_left) skill across 5 seeds.");
+    Assert(synthCondCostCount > 0, "FreeChaos synthesis must produce at least one ConditionalCostModOp card across 5 seeds.");
+    Console.WriteLine($"[Section 13] LightningRod ZH: {lrZh} | EN: {lrEn}");
+    Console.WriteLine($"[Section 13] ChoLimbs ZH: {choZh} | Flatten ZH: {flatZh}");
+    Console.WriteLine($"[Section 13] 5-seed FreeChaos synthesis hits: NextNTurns={synthNextNCount}, ConditionalCostMod={synthCondCostCount}");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 if (args.Contains("--dump-pool"))
 {

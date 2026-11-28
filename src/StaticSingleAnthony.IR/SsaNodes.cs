@@ -60,6 +60,7 @@ public sealed record SsaRegion(
 [JsonDerivedType(typeof(TurnActionLimitOp), "turn_action_limit")]
 [JsonDerivedType(typeof(TurnCardMultiplierOp), "turn_card_mult")]
 [JsonDerivedType(typeof(ModifyCardOp), "modify_card")]
+[JsonDerivedType(typeof(ConditionalCostModOp), "cond_cost_mod")]
 [JsonDerivedType(typeof(ReplayCardOp), "replay_card")]
 [JsonDerivedType(typeof(DrawUntilOp), "draw_until")]
 [JsonDerivedType(typeof(TransformCardsOp), "transform_cards")]
@@ -506,6 +507,20 @@ public sealed record ModifyCardOp(
         yield return CardOrBag;
         foreach (var v in Ref(Amount)) yield return v;
     }
+}
+
+/// <summary>
+/// Declarative passive self-cost modifier evaluated dynamically while the card is in combat:
+/// when <see cref="Condition"/> holds, adjusts this card's effective energy cost by <see cref="Amount"/>
+/// (relative delta such as -1/-2, or absolute cost such as 0 when <see cref="SetAbsolute"/> is true).
+/// Never double-stacks across repeated triggers and automatically reverts when the condition is false.
+/// </summary>
+public sealed record ConditionalCostModOp(
+    SsaValue Condition,
+    IntExpr Amount,
+    bool SetAbsolute = false) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() => [Condition, .. Ref(Amount)];
 }
 
 public sealed record ReplayCardOp(SsaValue CardOrBag, IntExpr ExtraTimes) : SsaOp

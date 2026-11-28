@@ -747,6 +747,16 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 return rule.BaseValue + amt * rule.ValuePerStack;
             }
 
+            case ConditionalCostModOp ccm:
+            {
+                var prob = Math.Clamp(env.BoolProbability.GetValueOrDefault(ccm.Condition.Name, 0.45), 0.15, 0.90);
+                var amt = EvalInt(ccm.Amount, env);
+                var discount = ccm.SetAbsolute
+                    ? Math.Max(0.0, 2.0 - amt)
+                    : -amt;
+                return prob * discount * 520.0;
+            }
+
             case ModifyCardCostRuleOp mcRule:
             {
                 var predSel = registry.Predicates.TryGetValue(mcRule.PredicateId, out var pd) ? pd.ExpectedZoneFraction : 0.45;
@@ -877,6 +887,12 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     var expectedMatched = cadence * predProb;
                     var effectiveCadence = Math.Max(0.25, expectedMatched / Math.Max(2, periodN));
                     return effectiveCadence * EvaluateRegionWithEnv(enPayload, bodyEnv);
+                }
+
+                if (SsaEventTriggerComposer.TryMatchNextNTurnsGuard(ev, evalRegion, out var nextTurns, out var ntPayload))
+                {
+                    var effectiveCadence = Math.Min(cadence, nextTurns);
+                    return effectiveCadence * EvaluateRegionWithEnv(ntPayload, bodyEnv);
                 }
 
                 foreach (var slot in slots)

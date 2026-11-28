@@ -148,6 +148,7 @@ public static class SsaIrFormatter
             UpgradeCardsOp up => $"Upgrade({up.Cards.Name})",
             TransformCardsOp tr => $"{prefix}Transform({tr.Cards.Name} -> {tr.TokenId})",
             ModifyCardOp mc => $"ModCard({mc.CardOrBag.Name}, {mc.Kind}={FmtInt(mc.Amount)}, {mc.Lifetime})",
+            ConditionalCostModOp ccm => $"CondCostMod({ccm.Condition.Name}, {(ccm.SetAbsolute ? "set" : "delta")}={FmtInt(ccm.Amount)})",
             ModifyPowerOp mp => $"ModPower({FmtTarget(mp.Target)}, {mp.PowerId}, {FmtInt(mp.Amount)})",
             GainResourceOp gr => $"GainRes({gr.ResourceId}, {FmtInt(gr.Amount)})",
             SpendResourceOp sr => $"{prefix}SpendRes({sr.ResourceId}, {FmtInt(sr.Amount)})",

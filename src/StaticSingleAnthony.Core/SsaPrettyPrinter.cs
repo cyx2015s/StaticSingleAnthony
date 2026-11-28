@@ -1199,6 +1199,32 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     break;
                 }
 
+                case ConditionalCostModOp ccm:
+                {
+                    var condTxt = exprs.GetValueOrDefault(ccm.Condition.Name, new(ccm.Condition.Name, ccm.Condition.Name));
+                    var amtStr = FmtInt(ccm.Amount, exprs, chinese);
+                    if (ccm.SetAbsolute)
+                    {
+                        sentences.Add(chinese
+                            ? $"如果{condTxt.Zh}，此牌耗能变为{amtStr}。"
+                            : $"This card costs {amtStr} if {condTxt.En}.");
+                    }
+                    else if (ccm.Amount is IntExpr.Const { Value: < 0 } negCcm)
+                    {
+                        var abs = (-negCcm.Value).ToString(CultureInfo.InvariantCulture);
+                        sentences.Add(chinese
+                            ? $"如果{condTxt.Zh}，此牌耗能减少{abs}。"
+                            : $"Costs {abs} less if {condTxt.En}.");
+                    }
+                    else
+                    {
+                        sentences.Add(chinese
+                            ? $"如果{condTxt.Zh}，此牌耗能增加{amtStr}。"
+                            : $"Costs {amtStr} more if {condTxt.En}.");
+                    }
+                    break;
+                }
+
                 case ModifyCardCostRuleOp mcRule:
                 {
                     var cost = FmtInt(mcRule.NewCost, exprs, chinese);
@@ -1464,6 +1490,26 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         sentences.Add(chinese
                             ? $"在{initTurns}个回合后，{innerCd}"
                             : $"At the end of {initTurns} turns, {LowerFirst(innerCd)}");
+                        break;
+                    }
+
+                    // Collapse next-N-turns turns_left guard into "At the start/end of your next N turns, ..."
+                    if (SsaEventTriggerComposer.TryMatchNextNTurnsGuard(ev, bodyRegion, out var nextTurns, out var ntPayload))
+                    {
+                        var innerNt = JoinClauses(RenderRegion(ntPayload, eventExprs, chinese, highlightKeywords), chinese);
+                        var isEnd = ev.EventId == "turn_end";
+                        if (nextTurns == 1)
+                        {
+                            sentences.Add(chinese
+                                ? $"在你的下一回合{(isEnd ? "结束" : "开始")}时，{innerNt}"
+                                : $"At the {(isEnd ? "end" : "start")} of your next turn, {LowerFirst(innerNt)}");
+                        }
+                        else
+                        {
+                            sentences.Add(chinese
+                                ? $"在接下来的{nextTurns}个回合{(isEnd ? "结束" : "开始")}时，{innerNt}"
+                                : $"At the {(isEnd ? "end" : "start")} of your next {nextTurns} turns, {LowerFirst(innerNt)}");
+                        }
                         break;
                     }
 

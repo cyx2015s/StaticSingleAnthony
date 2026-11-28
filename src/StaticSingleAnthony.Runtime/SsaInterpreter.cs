@@ -100,8 +100,56 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         return matched;
     }
 
+    /// <summary>
+    /// Computes the live effective energy cost of <paramref name="card"/> after applying any
+    /// declarative <see cref="ConditionalCostModOp"/> passives and active combat cost rules.
+    /// </summary>
+    public int GetDynamicEnergyCost(MockCombatState state, MockCardInstance card)
+    {
+        var baseCost = Math.Max(0, SsaPrelude.GetDisplayEnergyCost(card.CurrentCardDefinition));
+        var effective = baseCost;
+        if (TryGetOverrideCost(state, card, out var ruleCost))
+            effective = ruleCost;
+        if (TryEvaluateConditionalCost(state, card, effective, out var condCost))
+            effective = condCost;
+        return Math.Max(0, effective);
+    }
+
+    private bool TryEvaluateConditionalCost(MockCombatState state, MockCardInstance card, int currentCost, out int modifiedCost)
+    {
+        modifiedCost = currentCost;
+        var passives = card.CurrentCardDefinition.Passives;
+        if (!passives.Operations.OfType<ConditionalCostModOp>().Any())
+            return false;
+
+        var frame = new SsaRuntimeFrame(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["%player"] = state.Player.Actor,
+            ["%all_enemies"] = state.Enemies.Where(e => e.IsAlive).ToList(),
+            ["%self"] = card
+        }, PlayMode.Normal, -1);
+
+        var changed = false;
+        foreach (var op in passives.Operations)
+        {
+            if (op is ConditionalCostModOp ccm)
+            {
+                if (frame.Values.TryGetValue(ccm.Condition.Name, out var condObj) && condObj is bool condVal && condVal)
+                {
+                    var amt = EvalInt(ccm.Amount, frame);
+                    modifiedCost = ccm.SetAbsolute ? Math.Max(0, amt) : Math.Max(0, modifiedCost + amt);
+                    changed = true;
+                }
+                continue;
+            }
+            if (op.IsPure)
+                _ = ExecuteRegion(state, card, SsaRegion.FromOps(op), frame);
+        }
+        return changed;
+    }
+
     private bool IsEnergyCostZeroByRule(MockCombatState state, MockCardInstance card) =>
-        TryGetOverrideCost(state, card, out var overridden) && overridden == 0;
+        GetDynamicEnergyCost(state, card) == 0 && (TryGetOverrideCost(state, card, out _) || card.CurrentCardDefinition.Passives.Operations.OfType<ConditionalCostModOp>().Any());
 
     private bool CheckPreludeGuards(MockCombatState state, SsaCard def, SsaRegion region, SsaRuntimeFrame frame)
     {
@@ -189,8 +237,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 case RequireResourceOp rr:
                 {
                     var cardInst = frame.Values.GetValueOrDefault("%self") as MockCardInstance;
-                    var req = rr.ResourceId == "energy" && cardInst is not null && TryGetOverrideCost(state, cardInst, out var ovCost)
-                        ? Math.Max(0, ovCost)
+                    var req = rr.ResourceId == "energy" && cardInst is not null
+                        ? GetDynamicEnergyCost(state, cardInst)
                         : EvalInt(rr.Amount, frame);
                     frame.Values[rr.Result.Name] = state.Player.GetResource(rr.ResourceId) >= req;
                     break;
@@ -269,7 +317,21 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             state.CardCostRules.RemoveAll(cr => cr.RemainingCount is <= 0);
         }
 
-        _ = ExecuteRegion(state, card, def.Prelude, frame, suppressEnergyCost: freeByRule);
+        var dynEnergyCost = 0;
+        var hasCondCostMod = mode == PlayMode.Normal && !freeByRule && !SsaPrelude.HasEnergyCostX(def.Prelude)
+            && TryEvaluateConditionalCost(state, card, Math.Max(0, SsaPrelude.GetDisplayEnergyCost(def)), out dynEnergyCost);
+        _ = ExecuteRegion(state, card, def.Prelude, frame, suppressEnergyCost: freeByRule || hasCondCostMod);
+        if (hasCondCostMod && dynEnergyCost > 0)
+        {
+            var avail = state.Player.GetResource("energy");
+            var paid = Math.Min(avail, dynEnergyCost);
+            state.Player.AddResource("energy", -paid);
+            if (paid > 0)
+            {
+                state.EnergySpentThisTurn += paid;
+                DispatchEvent(state, "energy_spent", null, state.Player.Actor, playId, paid);
+            }
+        }
         if (spentEnergyX > 0 && SsaPrelude.HasEnergyCostX(def.Prelude))
             frame.Values[SsaPrelude.EnergyXValue.Name] = spentEnergyX;
         if (spentStarX > 0 && SsaPrelude.HasStarCostX(def.Prelude))

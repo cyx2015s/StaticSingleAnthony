@@ -823,6 +823,83 @@ internal static class SsaSts2Executor
         }
     }
 
+    public static bool TryEvaluateConditionalCostMod(
+        SsaCardModel cardModel,
+        SsaCard ssaCard,
+        decimal originalCost,
+        out decimal modifiedCost)
+    {
+        modifiedCost = originalCost;
+        var owner = cardModel.Owner;
+        var combatState = cardModel.CombatState ?? owner?.Creature.CombatState;
+        if (owner is null || combatState is null) return false;
+        if (!ssaCard.Passives.Operations.OfType<ConditionalCostModOp>().Any()) return false;
+
+        var values = CreateBaseFrameValues(owner, cardModel, null);
+        var changed = false;
+        foreach (var op in ssaCard.Passives.Operations)
+        {
+            switch (op)
+            {
+                case QueryStatOp qs:
+                    if (TryEvaluateReadOnlyQueryStat(owner, combatState, qs, values, out var statVal))
+                        values[qs.Result.Name] = statVal;
+                    break;
+                case QueryResourceOp qr:
+                    values[qr.Result.Name] = QueryResource(owner, qr.ResourceId);
+                    break;
+                case QueryCounterOp qc:
+                    values[qc.Result.Name] = QueryCounter(owner, combatState, qc.CounterId);
+                    break;
+                case QueryPowerOp qp:
+                    if (TryResolveKnownActor(qp.Target, owner, combatState, values, out var powerActor))
+                        values[qp.Result.Name] = QueryPowerAmount(powerActor, qp.PowerId);
+                    break;
+                case HasOrbOp ho:
+                    values[ho.Result.Name] = HasOrb(owner, ho.OrbId);
+                    break;
+                case FilterZoneOp fz:
+                    values[fz.Result.Name] = GetPileCards(owner, fz.Zone).Where(c => MatchesPredicate(c, fz.PredicateId)).ToList();
+                    break;
+                case CheckCardOp chk:
+                    values[chk.Result.Name] = values.GetValueOrDefault(chk.Card.Name) is CardModel cm
+                        && MatchesPredicate(cm, chk.PredicateId);
+                    break;
+                case CountBagOp cb:
+                    values[cb.Result.Name] = AsCardList(values.GetValueOrDefault(cb.Bag.Name)).Count;
+                    break;
+                case CompareIntOp ci:
+                    values[ci.Result.Name] = EvaluateComparison(EvalStaticInt(ci.Left, values), ci.Op, EvalStaticInt(ci.Right, values));
+                    break;
+                case BoolConstOp bc:
+                    values[bc.Result.Name] = bc.Value;
+                    break;
+                case BoolCombineOp bco:
+                {
+                    var lv = values.TryGetValue(bco.Left.Name, out var lo) && lo is bool lb && lb;
+                    var rv = bco.Right is not null && values.TryGetValue(bco.Right.Name, out var ro) && ro is bool rb && rb;
+                    values[bco.Result.Name] = bco.Kind switch
+                    {
+                        BoolOpKind.And => lv && rv,
+                        BoolOpKind.Or => lv || rv,
+                        BoolOpKind.Not => !lv,
+                        _ => false
+                    };
+                    break;
+                }
+                case ConditionalCostModOp ccm:
+                    if (values.TryGetValue(ccm.Condition.Name, out var co) && co is bool cbv && cbv)
+                    {
+                        var amt = EvalStaticInt(ccm.Amount, values);
+                        modifiedCost = ccm.SetAbsolute ? Math.Max(0m, amt) : Math.Max(0m, modifiedCost + amt);
+                        changed = true;
+                    }
+                    break;
+            }
+        }
+        return changed;
+    }
+
     public static async Task ExecutePassivesForEventAsync(
         SsaCardModel cardModel,
         SsaCard ssaCard,

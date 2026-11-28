@@ -1178,6 +1178,24 @@ public sealed class SsaSynthesizer(
                 ops.Add(new DealDamageOp(_rng.Next(2) == 0 ? allEnemies : enemyTarget, new IntExpr.Const(_rng.Next(8, 13)), new IntExpr.Const(1), DamageProps.Powered));
                 return new SynthesisBlueprint(ops, passives, ForceRetain: true, ForbidExhaust: payoff is ModifyCardOp);
             }
+            if (mode == 3 && baseCost >= 2)
+            {
+                // Declarative ConditionalCostModOp Attack (Flatten / Cho Limbs style: costs 0 or 1-2 less when condition holds)
+                var condOps = new List<SsaOp>();
+                var condVar = SsaConditionComposer.TryBuildCondition(
+                    registry, tracker, _rng, Fresh, player, enemyTarget: null, condOps,
+                    allowTargetConditions: false, allowZoneCounts: true, allowCompound: false);
+                if (condVar is not null)
+                {
+                    var setZero = _rng.Next(2) == 0;
+                    condOps.Add(setZero
+                        ? new ConditionalCostModOp(condVar, new IntExpr.Const(0, Upgradable: false), SetAbsolute: true)
+                        : new ConditionalCostModOp(condVar, new IntExpr.Const(-Math.Min(baseCost, _rng.Next(1, 3)), Upgradable: false)));
+                    passives.AddRange(condOps);
+                    ops.Add(new DealDamageOp(_rng.Next(2) == 0 ? allEnemies : enemyTarget, new IntExpr.Const(_rng.Next(10, 16)), new IntExpr.Const(1), DamageProps.Powered));
+                    return new SynthesisBlueprint(ops, passives);
+                }
+            }
             if (mode == 1 && (tracker.FreedomMode == SynthesisFreedomMode.FreeChaos || characterId is "ironclad" or "defect" or "silent"))
             {
                 // Non-zone-bound combat cost reduction (Blood-for-Blood HP loss OR Streamline Body self CostDelta -1)
@@ -1383,18 +1401,52 @@ public sealed class SsaSynthesizer(
             }
         }
 
-        // 2. Delayed Next-Turn Start Skill (only for characters with delayed next-turn mechanics)
-        if (archetype < 16 && rarity >= CardRarity.Uncommon
+        // 2. Delayed Next-Turn / Next-N-Turns Skill (Lightning Rod & Invoke style)
+        if (archetype < 20 && rarity >= CardRarity.Common
             && (!isVanilla || characterId is "silent" or "defect" or "necrobinder" or "regent"))
         {
-            var nextOps = BuildBodyOps(player, allEnemies, enemyTarget, [], tracker, count: _rng.Next(1, 3), forceDamage: false, allowPowerBuff: false);
+            var useMultiTurn = (!isVanilla || string.Equals(characterId, "defect", StringComparison.OrdinalIgnoreCase)) && _rng.Next(2) == 0;
+            var nextOps = BuildBodyOps(player, allEnemies, enemyTarget, [], tracker, count: useMultiTurn ? 1 : _rng.Next(1, 3), forceDamage: false, allowPowerBuff: false);
             if (nextOps.Count > 0)
             {
-                nextOps.Add(new RemoveSelfPowerOp());
                 if (_rng.Next(2) == 0)
-                    ops.Add(new GainBlockOp(player, new IntExpr.Const(_rng.Next(5, 10)), DamageProps.Powered));
-                ops.Add(new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(nextOps.ToArray()),
-                    Algebra: PowerAlgebraKind.InstancedStateful));
+                    ops.Add(new GainBlockOp(player, new IntExpr.Const(_rng.Next(4, 8)), DamageProps.Powered));
+                if (useMultiTurn)
+                {
+                    var evId = _rng.Next(3) == 0 ? "turn_end" : "turn_start";
+                    ops.Add(SsaEventTriggerComposer.BuildGuardedEventOp(
+                        registry.Events[evId],
+                        EventLifetime.Combat,
+                        nextOps,
+                        Fresh,
+                        cadence: EventCadenceKind.NextNTurns,
+                        cadenceCount: _rng.Next(2, 4)));
+                }
+                else
+                {
+                    nextOps.Add(new RemoveSelfPowerOp());
+                    ops.Add(new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(nextOps.ToArray()),
+                        Algebra: PowerAlgebraKind.InstancedStateful));
+                }
+                return new SynthesisBlueprint(ops, passives);
+            }
+        }
+
+        // 2b. Declarative ConditionalCostModOp Skill (Cho Limbs style: costs 1-2 less or 0 if condition holds)
+        if (archetype < 24 && baseCost >= 2)
+        {
+            var condOps = new List<SsaOp>();
+            var condVar = SsaConditionComposer.TryBuildCondition(
+                registry, tracker, _rng, Fresh, player, enemyTarget: null, condOps,
+                allowTargetConditions: false, allowZoneCounts: true, allowCompound: false);
+            if (condVar is not null)
+            {
+                var setZero = _rng.Next(2) == 0;
+                condOps.Add(setZero
+                    ? new ConditionalCostModOp(condVar, new IntExpr.Const(0, Upgradable: false), SetAbsolute: true)
+                    : new ConditionalCostModOp(condVar, new IntExpr.Const(-Math.Min(baseCost, _rng.Next(1, 3)), Upgradable: false)));
+                passives.AddRange(condOps);
+                ops.AddRange(BuildBodyOps(player, allEnemies, enemyTarget, [], tracker, count: _rng.Next(1, 3), forceDamage: false));
                 return new SynthesisBlueprint(ops, passives);
             }
         }

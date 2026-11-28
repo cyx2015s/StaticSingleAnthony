@@ -153,6 +153,9 @@ public static class SsaCanonicalizer
                 break;
             case ReplayCardOp rc: sb.Append(Val(rc.CardOrBag)).Append(',').Append(Int(rc.ExtraTimes)); break;
             case ApplyRuleOp ar: sb.Append(ar.RuleId).Append(',').Append(ar.Amount is null ? "-" : Int(ar.Amount)); break;
+            case ConditionalCostModOp ccm:
+                sb.Append(Val(ccm.Condition)).Append(',').Append(Int(ccm.Amount)).Append(',').Append(ccm.SetAbsolute);
+                break;
             case ModifyCardCostRuleOp mcRule:
                 sb.Append(mcRule.PredicateId).Append(',').Append(Int(mcRule.NewCost)).Append(',').Append(mcRule.Lifetime)
                   .Append(',').Append(mcRule.MaxCount is null ? "-" : Int(mcRule.MaxCount));

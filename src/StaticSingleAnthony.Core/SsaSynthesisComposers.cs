@@ -12,6 +12,7 @@ public enum EventCadenceKind
     FirstNTimesPerTurn,
     EveryNTimes,
     CountdownOneShot,
+    NextNTurns,
     GrowingCounter
 }
 
@@ -597,6 +598,24 @@ public static class SsaEventTriggerComposer
             ];
             stateSlots = [new PowerStateSlot("every_n", SsaType.Int, new IntExpr.Const(threshold, Upgradable: false), ExposedAsAmount: true)];
         }
+        else if (cadence == EventCadenceKind.NextNTurns)
+        {
+            var turns = Math.Max(1, cadenceCount);
+            var rem = new SsaValue(fresh("nt_rem"), SsaType.Int);
+            var nxt = new SsaValue(fresh("nt_nxt"), SsaType.Int);
+            var done = new SsaValue(fresh("nt_done"), SsaType.Bool);
+            var seq = new List<SsaOp>
+            {
+                new ReadStateOp("turns_left", rem),
+                new AddIntOp(new IntExpr.Var(rem), new IntExpr.Const(-1, Upgradable: false), nxt),
+                new WriteStateOp("turns_left", new IntExpr.Var(nxt))
+            };
+            seq.AddRange(innerOps);
+            seq.Add(new CompareIntOp(new IntExpr.Var(nxt), CompareOp.LessOrEqual, new IntExpr.Const(0, Upgradable: false), done));
+            seq.Add(new IfOp(done, SsaRegion.FromOps(new RemoveSelfPowerOp())));
+            innerOps = seq;
+            stateSlots = [new PowerStateSlot("turns_left", SsaType.Int, new IntExpr.Const(turns, Upgradable: turns is >= 2 and <= 3), ExposedAsAmount: true)];
+        }
 
         // Layer 1 (outermost): optional event-payload card predicate guard (works on ANY event carrying a CardRef!)
         if (!string.IsNullOrEmpty(cardPredicateId)
@@ -672,6 +691,34 @@ public static class SsaEventTriggerComposer
         {
             maxUsesPerTurn = ulSlot.InitialInt is IntExpr.Const c ? Math.Max(1, c.Value) : 1;
             innerPayload = ulIf.Then with { Operations = [.. ulIf.Then.Operations.Skip(2)] };
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Detects whether an <see cref="OnEventOp"/> body uses the canonical <c>turns_left</c> "for the next N turns" guard.
+    /// </summary>
+    public static bool TryMatchNextNTurnsGuard(
+        OnEventOp ev,
+        SsaRegion bodyRegion,
+        out int turns,
+        out SsaRegion innerPayload)
+    {
+        turns = 0;
+        innerPayload = bodyRegion;
+        if (ev.StateSlots is not [{ Name: "turns_left", InitialInt: IntExpr.Const { Value: >= 1 } initConst }])
+            return false;
+        var ops = bodyRegion.Operations;
+        if (ops.Count >= 6
+            && ops[0] is ReadStateOp { SlotName: "turns_left" }
+            && ops[1] is AddIntOp { Right: IntExpr.Const { Value: -1 } }
+            && ops[2] is WriteStateOp { SlotName: "turns_left" }
+            && ops[^2] is CompareIntOp { Op: CompareOp.LessOrEqual, Right: IntExpr.Const { Value: 0 } }
+            && ops[^1] is IfOp { Else: null, Then.Operations: [RemoveSelfPowerOp] })
+        {
+            turns = initConst.Value;
+            innerPayload = bodyRegion with { Operations = [.. ops.Skip(3).Take(ops.Count - 5)] };
             return true;
         }
         return false;

@@ -310,6 +310,15 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     }
                     break;
 
+                case ConditionalCostModOp ccm:
+                    if (!ccm.SetAbsolute && ccm.Amount is IntExpr.Const { Upgradable: true, Value: < 0 and >= -3 } ccmConst)
+                    {
+                        var nextVal = ccmConst.Value - 1;
+                        EmitOpRewrite("BoostConditionalCostDiscount", $"Conditional cost {ccmConst.Value} -> {nextVal}",
+                            ccm with { Amount = ccmConst with { Value = nextVal } });
+                    }
+                    break;
+
                 case OnEventOp ev:
                     if (ev.StateSlots is { Count: > 0 } slots)
                     {
@@ -329,7 +338,9 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                             var slot = slots[si];
                             if (slot.InitialInt is IntExpr.Const { Upgradable: true, Value: > 0 } ic)
                             {
-                                var delta = ic.Value <= 2 ? 1 : Math.Max(2, (int)Math.Ceiling(ic.Value * 0.35));
+                                var delta = slot.Name == "turns_left"
+                                    ? 1
+                                    : (ic.Value <= 2 ? 1 : Math.Max(2, (int)Math.Ceiling(ic.Value * 0.35)));
                                 var nextSlots = slots.ToArray();
                                 nextSlots[si] = slot with { InitialInt = ic with { Value = ic.Value + delta } };
                                 EmitOpRewrite("BoostPowerState", $"State {slot.Name} {ic.Value} -> {ic.Value + delta}",

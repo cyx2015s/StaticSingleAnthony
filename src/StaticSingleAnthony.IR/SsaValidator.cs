@@ -32,8 +32,13 @@ public static class SsaValidator
         var postPreludeEnv = ValidateRegion(card.Prelude, env, emptyStates, insideDeferredEvent: false, ref usedImmediateTarget, errors);
         foreach (var passiveOp in card.Passives.Operations)
         {
-            if (passiveOp is not OnEventOp)
-                errors.Add($"SsaCard.Passives may only contain OnEventOp listeners, found {passiveOp.GetType().Name}.");
+            if (passiveOp is not (OnEventOp or ConditionalCostModOp
+                or QueryStatOp or QueryResourceOp or QueryPowerOp or QueryCounterOp or QueryPlayFlagOp
+                or HasOrbOp or FilterZoneOp or CountBagOp or CheckCardOp
+                or CompareIntOp or BoolConstOp or BoolCombineOp))
+            {
+                errors.Add($"SsaCard.Passives may only contain OnEventOp listeners or pure ConditionalCostModOp chains, found {passiveOp.GetType().Name}.");
+            }
         }
         _ = ValidateRegion(card.Passives, env, emptyStates, insideDeferredEvent: true, ref usedImmediateTarget, errors);
         _ = ValidateRegion(card.Body, postPreludeEnv, emptyStates, insideDeferredEvent: false, ref usedImmediateTarget, errors);
@@ -253,6 +258,9 @@ public static class SsaValidator
                 break;
             case ModifyCardOp mc when mc.CardOrBag.Type is not (SsaType.CardRef or SsaType.CardBag):
                 errors.Add($"ModifyCardOp target must be CardRef or CardBag, got {mc.CardOrBag.Type}.");
+                break;
+            case ConditionalCostModOp ccm when ccm.Condition.Type != SsaType.Bool:
+                errors.Add($"ConditionalCostModOp condition must be Bool, got {ccm.Condition.Type}.");
                 break;
             case ReplayCardOp rc when rc.CardOrBag.Type is not (SsaType.CardRef or SsaType.CardBag):
                 errors.Add($"ReplayCardOp target must be CardRef or CardBag, got {rc.CardOrBag.Type}.");
