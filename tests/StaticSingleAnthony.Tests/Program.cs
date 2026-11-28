@@ -4810,6 +4810,131 @@ Console.WriteLine("\n=== 19. P0/P1/P2: top_of_draw, Exhaust/Return Passives, Uni
     Console.WriteLine($"[Section 19] 8-seed FreeChaos hits: TopOfDraw={hitTopDraw}, ExhaustSelfAutoPlay={hitExhSelf}, SelfReturnHand={hitSelfRet}");
 }
 
+
+// =========================================================================
+// 20. M1 (Pool Coherence & Orphan Closure), M2 (3-Axis SSA Corpus Model) & M3 (Diff-Learned Upgrades)
+// =========================================================================
+Console.WriteLine("\n=== 20. M1 Pool Coherence, M2 3-Axis Corpus Model & M3 Diff-Learned Upgrades ===");
+{
+    var s20Reg = SsaExtensionRegistry.CreateWithBuiltIns();
+    var s20Cost = new SsaCostModel(s20Reg);
+    var s20Upg = new SsaUpgradeRewriter(s20Reg, s20Cost);
+
+    var silentByEn = SilentCatalog.BuildAll().ToDictionary(c => c.Shell.EnglishTitle, c => c, StringComparer.Ordinal);
+    var ironByEn = IroncladCatalog.BuildAll().ToDictionary(c => c.Shell.EnglishTitle, c => c, StringComparer.Ordinal);
+    var defectByEn = DefectCatalog.BuildAll().ToDictionary(c => c.Shell.EnglishTitle, c => c, StringComparer.Ordinal);
+
+    // 20.1 M1: Static Provides/Requires extraction & bidirectional deficit boost
+    var necroByEn = NecrobinderCatalog.BuildAll().ToDictionary(c => c.Shell.EnglishTitle, c => c, StringComparer.Ordinal);
+    var flatTags = SsaCoherenceAnalyzer.Analyze(necroByEn["Flatten"], s20Reg);
+    Assert(flatTags.Requires.Contains("mechanic:osty"),
+        $"Flatten (sts2:vanilla_dmg_op osty_damage) must require mechanic:osty (got {string.Join(",", flatTags.Requires)}).");
+    var ostyOpKey = SsaCorpusModel.OpSemanticKey(necroByEn["Flatten"].Body.Operations.OfType<CustomOp>().First());
+    Assert(ostyOpKey.EndsWith(":osty_damage", StringComparison.Ordinal),
+        $"OpSemanticKey must preserve CustomOp SymbolArgs[id] granularity (got {ostyOpKey}).");
+
+    var bdTags = SsaCoherenceAnalyzer.Analyze(silentByEn["Blade Dance"], s20Reg);
+    Assert(bdTags.Provides.Contains("token:shiv") && bdTags.Provides.Contains("cost:0") && bdTags.Provides.Contains("mechanic:exhaust"),
+        $"Blade Dance must statically provide token:shiv, cost:0, mechanic:exhaust (got {string.Join(",", bdTags.Provides)}).");
+    var ktTags = SsaCoherenceAnalyzer.Analyze(silentByEn["Knife Trap"], s20Reg);
+    Assert(ktTags.Requires.Contains("token:shiv") && ktTags.Requires.Contains("mechanic:exhaust"),
+        $"Knife Trap must statically require token:shiv & mechanic:exhaust (got {string.Join(",", ktTags.Requires)}).");
+
+    var cohTest = new PoolCoherenceState(s20Reg);
+    cohTest.Record(silentByEn["Knife Trap"]);
+    Assert(cohTest.UnmetDeficit("token:shiv") > 0.0 && cohTest.SupplyBoostForTag("token:shiv") > 1.5,
+        "Recording a Shiv payoff before any Shiv enabler must create unmet deficit and boost Shiv producers.");
+    Assert(cohTest.GetOrphanTags().Contains("token:shiv"), "token:shiv must be flagged as orphan before Blade Dance is added.");
+    cohTest.Record(silentByEn["Blade Dance"]);
+    Assert(!cohTest.GetOrphanTags().Contains("token:shiv"), "Adding Blade Dance must resolve the token:shiv orphan.");
+
+    // M1 Pass 3 Closure across 4 FreeChaos seeds on Ironclad: 0 orphan tags!
+    var totalRepaired = 0;
+    foreach (var seed in new[] { 1001, 2002, 3003, 4004 })
+    {
+        var chaosProf = CharacterPoolProfile.Ironclad with
+        {
+            Frequency = CharacterFrequencyConfig.Default with { FreedomMode = SynthesisFreedomMode.FreeChaos, StrictAllowlists = false }
+        };
+        var report = new SsaSynthesizer(s20Reg, s20Cost, seed: seed).GenerateCharacterPool(chaosProf);
+        Assert(report.Coherence is not null, "GeneratedPoolReport must include PoolCoherenceReport.");
+        Assert(report.Coherence!.OrphanTags.Count == 0,
+            $"FreeChaos pool seed={seed} must have 0 orphan tags after Pass 3 closure (orphans={string.Join(",", report.Coherence.OrphanTags)}).");
+        Assert(report.Coherence.CoherenceScore >= 0.80,
+            $"FreeChaos pool seed={seed} coherence score too low: {report.Coherence.CoherenceScore:F2}.");
+        totalRepaired += report.Coherence.RepairedOrphanCount;
+    }
+
+    // 20.2 M2: 3-Axis SSA Corpus Model learned from all 566 vanilla cards + temperature scaling
+    var allVanilla = IroncladCatalog.BuildAll()
+        .Concat(SilentCatalog.BuildAll())
+        .Concat(DefectCatalog.BuildAll())
+        .Concat(NecrobinderCatalog.BuildAll())
+        .Concat(RegentCatalog.BuildAll())
+        .Concat(FoolCatalog.BuildAll())
+        .Concat(ColorlessCatalog.BuildAll())
+        .ToList();
+    var corpus = SsaCorpusModel.LearnFrom(allVanilla);
+    Assert(corpus.TrainedCardCount == allVanilla.Count, "Corpus must train on all 566 vanilla cards.");
+    Assert(corpus.DefUseTransitions.Count >= 20 && corpus.ContainerChildTransitions.Count >= 10 && corpus.ClauseBigrams.Count >= 30,
+        $"Corpus 3 axes must be richly populated (DefUse={corpus.DefUseTransitions.Count}, Container={corpus.ContainerChildTransitions.Count}, Bigrams={corpus.ClauseBigrams.Count}).");
+
+    var topRow = corpus.ClauseBigrams.OrderByDescending(kv => kv.Value.Count).First();
+    var topTarget = topRow.Value.OrderByDescending(kv => kv.Value).First().Key;
+    var pCold = corpus.TransitionProbability(corpus.ClauseBigrams, topRow.Key, topTarget, temperature: 0.5);
+    var pHot = corpus.TransitionProbability(corpus.ClauseBigrams, topRow.Key, topTarget, temperature: 1.8);
+    Assert(pCold > pHot, $"Low temperature (0.5 -> {pCold:F3}) must concentrate probability higher than high temperature (1.8 -> {pHot:F3}).");
+
+    // 20.3 M3: Diff-Learned Upgrade Model on vanilla structural pairs + 3rd-party CustomOp pair
+    var ktBase = silentByEn["Knife Trap"];
+    var ktUpg = s20Upg.GenerateCandidates(ktBase).First(u => u.RewriteKind == "UpgradeBeforeAutoPlay").UpgradedCard;
+    var armBase = ironByEn["Armaments"];
+    var armUpg = s20Upg.GenerateCandidates(armBase).First(u => u.RewriteKind == "WidenSelectToAll").UpgradedCard;
+    var zapBase = defectByEn["Zap"];
+    var zapUpg = s20Upg.GenerateCandidates(zapBase).First(u => u.RewriteKind == "ReduceCost").UpgradedCard;
+
+    var customBase = new SsaCard(
+        new CardShell("mod_dash", "疾风步", "Wind Dash", 1, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(new CustomOp("testmod", "dash_draw", new Dictionary<string, IntExpr> { ["block"] = new IntExpr.Const(5, true) }, new Dictionary<string, SsaValue>(), new Dictionary<string, string>())));
+    var customUpg = customBase with
+    {
+        Body = SsaRegion.FromOps(new CustomOp("testmod", "dash_draw", new Dictionary<string, IntExpr> { ["block"] = new IntExpr.Const(8, true) }, new Dictionary<string, SsaValue>(), new Dictionary<string, string>()))
+    };
+
+    var ifBase = new SsaCard(
+        new CardShell("test_if_diff", "条件打", "Cond Hit", 1, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+        SsaRegion.FromOps(
+            new BoolConstOp(true, new SsaValue("%c", SsaType.Bool)),
+            new IfOp(new SsaValue("%c", SsaType.Bool), SsaRegion.FromOps(
+                new DealDamageOp(new TargetExpr.BoundActor(new SsaValue("%target", SsaType.Actor)), new IntExpr.Const(6, true), new IntExpr.Const(1, false), DamageProps.Powered)))));
+    var ifUpg = ifBase with
+    {
+        Body = SsaRegion.FromOps(
+            new BoolConstOp(true, new SsaValue("%c", SsaType.Bool)),
+            new IfOp(new SsaValue("%c", SsaType.Bool), SsaRegion.FromOps(
+                new DealDamageOp(new TargetExpr.BoundActor(new SsaValue("%target", SsaType.Actor)), new IntExpr.Const(9, true), new IntExpr.Const(1, false), DamageProps.Powered))))
+    };
+    var diffModel = SsaUpgradeDiffModel.LearnFromPairs([(ktBase, ktUpg), (armBase, armUpg), (zapBase, zapUpg), (customBase, customUpg), (ifBase, ifUpg)]);
+    Assert(diffModel.HasPattern("ConstDelta", "DealDamage.Amount"), "DiffRegion must recurse into IfOp ChildRegions to learn nested DealDamage delta.");
+    Assert(diffModel.HasPattern("InsertOpBefore", "AutoPlay"), "Diff model must learn InsertOpBefore(AutoPlay) from Knife Trap pair.");
+    Assert(diffModel.HasPattern("WidenSelectToAll", "SelectCards:Hand"), "Diff model must learn WidenSelectToAll from Armaments pair.");
+    Assert(diffModel.HasPattern("ReduceCost", "Shell.Cost"), "Diff model must learn ReduceCost from Zap pair.");
+    Assert(diffModel.HasPattern("CustomOpDelta", "Custom:testmod:dash_draw:block"), "Diff model must learn CustomOpDelta (+3) from 3rd-party mod pair.");
+
+    var modReg = SsaExtensionRegistry.CreateWithBuiltIns();
+    modReg.RegisterCustomOp("testmod", "dash_draw", new DashDrawCustomOpHandler());
+    var modUpg = new SsaUpgradeRewriter(modReg, new SsaCostModel(modReg));
+    var learnedCands = modUpg.GenerateCandidates(customBase, diffModel);
+    Assert(learnedCands.Any(c => c.RewriteKind == "LearnedCustomOpDelta"),
+        "SsaUpgradeRewriter must emit LearnedCustomOpDelta from learned 3rd-party mod pair.");
+
+    Console.WriteLine($"[Section 20] M1 4-seed FreeChaos orphans repaired={totalRepaired}, remaining=0");
+    Console.WriteLine($"[Section 20] M2 566-card Corpus: DefUse={corpus.DefUseTransitions.Count}, Container={corpus.ContainerChildTransitions.Count}, Bigrams={corpus.ClauseBigrams.Count}, P(T=0.5)={pCold:F3} > P(T=1.8)={pHot:F3}");
+    Console.WriteLine($"[Section 20] M3 DiffModel learned {diffModel.Patterns.Count} patterns from {diffModel.TrainedPairCount} pairs");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 if (args.Contains("--dump-pool"))
 {

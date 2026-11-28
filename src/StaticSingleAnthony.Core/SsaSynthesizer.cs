@@ -14,7 +14,8 @@ public sealed record GeneratedPoolReport(
     int InBudgetCount,
     int UniqueSignaturesCount,
     IReadOnlyDictionary<string, int> TokenProducerCounts,
-    IReadOnlyDictionary<SsaPatternKind, int> PatternCounts);
+    IReadOnlyDictionary<SsaPatternKind, int> PatternCounts,
+    PoolCoherenceReport? Coherence = null);
 
 /// <summary>
 /// Constrained SSA card and pool synthesizer using PCFG priors, pool-level archetype caps,
@@ -29,6 +30,9 @@ public sealed class SsaSynthesizer(
     CharacterFrequencyConfig? frequency = null)
 {
     private readonly Random _rng = new(seed);
+    private PoolCoherenceState? _activeCoherence;
+    private SsaCorpusModel? _activeCorpus;
+    private double _activeTemperature = 1.0;
     private readonly HashSet<string> _seenSignatures = new(StringComparer.Ordinal);
     private readonly SsaBudgetEnvelope _budget = new(costModel);
     private readonly SsaUpgradeRewriter _upgrader = new(registry, costModel);
@@ -85,10 +89,23 @@ public sealed class SsaSynthesizer(
         IReadOnlyList<ShellSpec> shellPlan,
         IEnumerable<SsaCard> referenceCards,
         bool balanced = true,
-        CharacterFrequencyConfig? frequencyConfig = null) =>
-        GeneratePoolWithTracker(shellPlan,
-            SsaFrequencyTracker.FromSsaCards(referenceCards, registry, characterId: characterId, frequencyConfig: frequencyConfig ?? frequency),
-            balanced);
+        CharacterFrequencyConfig? frequencyConfig = null)
+    {
+        var refList = referenceCards as IReadOnlyList<SsaCard> ?? referenceCards.ToArray();
+        var cfg = frequencyConfig ?? frequency;
+        _activeCorpus = SsaCorpusModel.LearnFrom(refList);
+        _activeTemperature = (cfg?.FreedomMode ?? SynthesisFreedomMode.VanillaCurated) == SynthesisFreedomMode.FreeChaos ? 1.45 : 0.65;
+        try
+        {
+            return GeneratePoolWithTracker(shellPlan,
+                SsaFrequencyTracker.FromSsaCards(refList, registry, characterId: characterId, frequencyConfig: cfg),
+                balanced);
+        }
+        finally
+        {
+            _activeCorpus = null;
+        }
+    }
 
     private GeneratedPoolReport GeneratePoolWithTracker(
         IReadOnlyList<ShellSpec> shellPlan,
@@ -99,6 +116,8 @@ public sealed class SsaSynthesizer(
         var patternCounts = new Dictionary<SsaPatternKind, int>();
         var tokenProducers = new Dictionary<string, int>(StringComparer.Ordinal);
         var variety = new PoolVarietyState();
+        var coherence = new PoolCoherenceState(registry);
+        _activeCoherence = coherence;
         var inBudget = 0;
 
         foreach (var spec in shellPlan)
@@ -106,6 +125,7 @@ public sealed class SsaSynthesizer(
             var entry = SynthesizeWithPolicy(spec, tracker, variety, balanced, out var pattern, out var curatedId);
             tracker.Observe(entry.BaseCard, pattern);
             RecordVarietyUsage(entry.BaseCard, variety, curatedId);
+            coherence.Record(entry.BaseCard);
             entries.Add(entry);
             patternCounts[pattern] = patternCounts.GetValueOrDefault(pattern) + 1;
             CountProducedTokens(entry.BaseCard.Body, tokenProducers);
@@ -115,12 +135,36 @@ public sealed class SsaSynthesizer(
                 inBudget++;
         }
 
+        // Pass 3 Coherence Closure (FreeChaos): repair any orphan demand tags (Demand > 0 && Supply == 0)
+        // by swapping a low-synergy filler Skill slot with a clean budget-reconciled enabler card.
+        var repairedOrphans = 0;
+        if (tracker.FreedomMode == SynthesisFreedomMode.FreeChaos)
+        {
+            var orphans = coherence.GetOrphanTags();
+            foreach (var orphanTag in orphans)
+            {
+                if (repairedOrphans >= 6) break;
+                var swapIdx = FindCoherenceSwapSlot(entries, coherence);
+                if (swapIdx < 0) break;
+                var slot = entries[swapIdx];
+                if (TryBuildCoherenceEnablerEntry(orphanTag, slot, balanced, out var enablerEntry))
+                {
+                    entries[swapIdx] = enablerEntry;
+                    repairedOrphans++;
+                    coherence = new PoolCoherenceState(registry);
+                    foreach (var e in entries) coherence.Record(e.BaseCard);
+                }
+            }
+        }
+        _activeCoherence = null;
+
         return new GeneratedPoolReport(
             entries,
             inBudget,
             _seenSignatures.Count,
             tokenProducers,
-            patternCounts);
+            patternCounts,
+            coherence.BuildReport(repairedOrphans));
     }
 
     private SynthesizedPoolEntry SynthesizeWithPolicy(
@@ -2113,7 +2157,7 @@ public sealed class SsaSynthesizer(
                     }
                     else
                     {
-                        var orb = PickWeighted(allowedOrbs, o => tracker.OrbSlotWeight(o));
+                        var orb = PickWeighted(allowedOrbs, o => tracker.OrbSlotWeight(o) * (_activeCoherence?.SupplyBoostForTag($"orb:{o.Id}") ?? 1.0) * (_activeCoherence?.SupplyBoostForTag("orb:any") ?? 1.0));
                         ops.Add(new ChannelOrbOp(orb.Id, new IntExpr.Const(_rng.Next(1, 3))));
                     }
                     break;
@@ -2305,4 +2349,110 @@ public sealed class SsaSynthesizer(
     private static bool UsesSelectedEnemy(IReadOnlyList<SsaOp> ops) =>
         ops.Any(op => op.ReferencedValues().Any(v => v.Name == "%target")
             || op.ChildRegions().Any(r => UsesSelectedEnemy(r.Region.Operations)));
+
+    private int FindCoherenceSwapSlot(List<SynthesizedPoolEntry> entries, PoolCoherenceState coherence)
+    {
+        for (var i = entries.Count - 1; i >= 0; i--)
+        {
+            var c = entries[i].BaseCard;
+            if (c.Shell.Type != CardType.Skill || c.Shell.Rarity > CardRarity.Uncommon) continue;
+            if (c.Shell.HasEnergyCostX || c.Shell.HasStarCostX || c.Shell.StarCost > 0) continue;
+            if (c.Passives.Operations.Count > 0) continue;
+            var tags = SsaCoherenceAnalyzer.Analyze(c, registry);
+            // Only replace cards that do not uniquely supply another demanded tag
+            var isSoleSupplier = tags.Provides.Any(t => coherence.Demand.GetValueOrDefault(t) > 0 && coherence.Supply.GetValueOrDefault(t) <= 1);
+            if (!isSoleSupplier && tags.Requires.Count == 0)
+                return i;
+        }
+        return -1;
+    }
+
+    private bool TryBuildCoherenceEnablerEntry(
+        string orphanTag,
+        SynthesizedPoolEntry templateSlot,
+        bool balanced,
+        out SynthesizedPoolEntry enablerEntry)
+    {
+        enablerEntry = templateSlot;
+        var player = new TargetExpr.PlayerSelf();
+        var env = SsaCard.DefaultEnvironment(TargetMode.Other);
+        var cost = Math.Clamp(templateSlot.BaseCard.Shell.Cost, 0, 2);
+        var rarity = templateSlot.BaseCard.Shell.Rarity;
+        var ops = new List<SsaOp>();
+        var kws = new List<CardKeyword>();
+        var customKws = new List<string>();
+
+        if (orphanTag.StartsWith("token:", StringComparison.Ordinal))
+        {
+            var tokId = orphanTag["token:".Length..];
+            if (tokId == "status") tokId = "burn";
+            if (!registry.Tokens.ContainsKey(tokId)) return false;
+            var bag = new SsaValue(Fresh("coh_tk"), SsaType.CardBag);
+            ops.Add(new GainBlockOp(player, new IntExpr.Const(cost == 0 ? 4 : 7), DamageProps.Powered));
+            ops.Add(new InstantiateTokenOp(tokId, null, false, new IntExpr.Const(tokId == "burn" ? 1 : 2), bag));
+            ops.Add(new MoveCardsOp(bag, tokId == "burn" ? ZoneId.Discard : ZoneId.Hand));
+        }
+        else if (orphanTag.StartsWith("orb:", StringComparison.Ordinal))
+        {
+            var orbId = orphanTag == "orb:any" ? "lightning" : orphanTag["orb:".Length..];
+            if (!registry.Orbs.ContainsKey(orbId)) orbId = "lightning";
+            ops.Add(new GainBlockOp(player, new IntExpr.Const(cost == 0 ? 4 : 6), DamageProps.Powered));
+            ops.Add(new ChannelOrbOp(orbId, new IntExpr.Const(1)));
+        }
+        else if (orphanTag == "resource:star")
+        {
+            ops.Add(new GainBlockOp(player, new IntExpr.Const(cost == 0 ? 4 : 6), DamageProps.Powered));
+            ops.Add(new GainResourceOp("star", new IntExpr.Const(2)));
+        }
+        else if (orphanTag == "mechanic:exhaust")
+        {
+            var sel = new SsaValue(Fresh("coh_ex"), SsaType.CardBag);
+            ops.Add(new GainBlockOp(player, new IntExpr.Const(cost == 0 ? 5 : 8), DamageProps.Powered));
+            ops.Add(new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, new IntExpr.Const(1, false), "any", sel));
+            ops.Add(new ExhaustCardsOp(sel));
+        }
+        else if (orphanTag == "mechanic:discard")
+        {
+            var sel = new SsaValue(Fresh("coh_di"), SsaType.CardBag);
+            ops.Add(new DrawCardsOp(new IntExpr.Const(2)));
+            ops.Add(new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, new IntExpr.Const(1, false), "any", sel));
+            ops.Add(new DiscardCardsOp(sel));
+        }
+        else if (orphanTag == "keyword:ethereal")
+        {
+            kws.Add(CardKeyword.Ethereal);
+            ops.Add(new GainBlockOp(player, new IntExpr.Const(cost == 0 ? 6 : 10), DamageProps.Powered));
+        }
+        else if (orphanTag == "mechanic:osty")
+        {
+            ops.Add(new GainBlockOp(player, new IntExpr.Const(cost == 0 ? 4 : 6), DamageProps.Powered));
+            ops.Add(new GainResourceOp("osty_summon", new IntExpr.Const(3)));
+        }
+        else if (orphanTag == "mechanic:melody")
+        {
+            customKws.Add("wah");
+            ops.Add(new GainBlockOp(player, new IntExpr.Const(cost == 0 ? 5 : 8), DamageProps.Powered));
+        }
+        else
+        {
+            return false;
+        }
+
+        var shell = new CardShell(
+            templateSlot.BaseCard.Shell.Id,
+            templateSlot.BaseCard.Shell.ChineseTitle,
+            templateSlot.BaseCard.Shell.EnglishTitle,
+            cost, CardType.Skill, TargetMode.Other, rarity, kws, customKws);
+        var raw = new SsaCard(shell, env, SsaPrelude.FromShell(shell), SsaRegion.FromOps(), SsaRegion.FromOps(ops.ToArray()));
+        if (!SsaValidator.Validate(raw).IsValid) return false;
+        if (!_budget.TryReconcile(raw, balanced, out var reconciled))
+            reconciled = raw;
+        var upgs = _upgrader.GenerateCandidates(reconciled);
+        if (upgs.Count == 0) return false;
+        var eval = costModel.Evaluate(reconciled);
+        var range = SsaBudgetEnvelope.RangeFor(rarity, SsaBudgetEnvelope.EffectiveBudgetCost(reconciled, costModel), balanced);
+        enablerEntry = new SynthesizedPoolEntry(reconciled, upgs[0].UpgradedCard, SsaPatternKind.Direct, eval, range);
+        return true;
+    }
+
 }

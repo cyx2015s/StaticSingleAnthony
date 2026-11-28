@@ -1,0 +1,155 @@
+using StaticSingleAnthony.IR;
+
+namespace StaticSingleAnthony.Core;
+
+public sealed record LearnedUpgradePattern(
+    string Kind,
+    string TargetKey,
+    string Detail,
+    int IntDelta = 0,
+    int SupportCount = 1);
+
+/// <summary>
+/// Learns structural and numeric card-upgrade rewrite patterns directly from (Base, Upgraded) SSA card pairs
+/// (vanilla STS2 catalogs or 3rd-party mod catalogs) via structural SSA tree diffing.
+/// </summary>
+public sealed class SsaUpgradeDiffModel
+{
+    public Dictionary<string, LearnedUpgradePattern> Patterns { get; } = new(StringComparer.Ordinal);
+    public int TrainedPairCount { get; private set; }
+
+    public static SsaUpgradeDiffModel LearnFromPairs(IEnumerable<(SsaCard Base, SsaCard Upgraded)> pairs)
+    {
+        var model = new SsaUpgradeDiffModel();
+        foreach (var (baseCard, upgradedCard) in pairs)
+            model.IngestPair(baseCard, upgradedCard);
+        return model;
+    }
+
+    public void IngestPair(SsaCard baseCard, SsaCard upgradedCard)
+    {
+        TrainedPairCount++;
+
+        // 1. Printed cost delta
+        var baseCost = SsaPrelude.GetDisplayEnergyCost(baseCard);
+        var upgCost = SsaPrelude.GetDisplayEnergyCost(upgradedCard);
+        if (upgCost < baseCost)
+            Record("ReduceCost", "Shell.Cost", $"Cost {baseCost}->{upgCost}", upgCost - baseCost);
+
+        // 2. Keyword additions / removals
+        foreach (var kw in upgradedCard.Shell.Keywords)
+            if (!baseCard.Shell.Keywords.Contains(kw))
+                Record("AddKeyword", $"Keyword:{kw}", $"+{kw}");
+        foreach (var kw in baseCard.Shell.Keywords)
+            if (!upgradedCard.Shell.Keywords.Contains(kw))
+                Record("RemoveKeyword", $"Keyword:{kw}", $"-{kw}");
+
+        // 3. Structural & numeric region diff on Body and Passives
+        DiffRegion(baseCard.Body, upgradedCard.Body);
+        DiffRegion(baseCard.Passives, upgradedCard.Passives);
+    }
+
+    private void DiffRegion(SsaRegion baseRegion, SsaRegion upgRegion)
+    {
+        var bOps = baseRegion.Operations;
+        var uOps = upgRegion.Operations;
+
+        // Detect structural op insertion immediately before an existing op (e.g. Knife Trap+ inserts UpgradeCardsOp before AutoPlayOp)
+        if (uOps.Count == bOps.Count + 1)
+        {
+            for (var i = 0; i < uOps.Count; i++)
+            {
+                var withoutI = uOps.Where((_, idx) => idx != i).ToArray();
+                if (withoutI.Length == bOps.Count
+                    && Enumerable.Range(0, bOps.Count).All(k => bOps[k].GetType() == withoutI[k].GetType()))
+                {
+                    var insertedKey = SsaCorpusModel.OpSemanticKey(uOps[i]);
+                    var anchorKey = i + 1 < uOps.Count ? SsaCorpusModel.OpSemanticKey(uOps[i + 1]) : "RegionEnd";
+                    Record("InsertOpBefore", anchorKey, $"Insert {insertedKey} before {anchorKey}");
+                    break;
+                }
+            }
+        }
+
+        // Pairwise same-index diff for numeric deltas, selection widening, and CustomOp arg deltas
+        var n = Math.Min(bOps.Count, uOps.Count);
+        for (var i = 0; i < n; i++)
+        {
+            var b = bOps[i];
+            var u = uOps[i];
+            if (b.GetType() != u.GetType()) continue;
+
+            switch (b, u)
+            {
+                case (DealDamageOp bd, DealDamageOp ud) when bd.Amount is IntExpr.Const ba && ud.Amount is IntExpr.Const ua && ua.Value != ba.Value:
+                    Record("ConstDelta", "DealDamage.Amount", $"Damage +{ua.Value - ba.Value}", ua.Value - ba.Value);
+                    break;
+
+                case (GainBlockOp bg, GainBlockOp ug) when bg.Amount is IntExpr.Const ba && ug.Amount is IntExpr.Const ua && ua.Value != ba.Value:
+                    Record("ConstDelta", "GainBlock.Amount", $"Block +{ua.Value - ba.Value}", ua.Value - ba.Value);
+                    break;
+
+                case (ModifyPowerOp bp, ModifyPowerOp up) when bp.PowerId == up.PowerId && bp.Amount is IntExpr.Const ba && up.Amount is IntExpr.Const ua && ua.Value != ba.Value:
+                    Record("ConstDelta", $"ModifyPower:{bp.PowerId}", $"{bp.PowerId} +{ua.Value - ba.Value}", ua.Value - ba.Value);
+                    break;
+
+                case (DrawCardsOp bdr, DrawCardsOp udr) when bdr.Count is IntExpr.Const ba && udr.Count is IntExpr.Const ua && ua.Value != ba.Value:
+                    Record("ConstDelta", "DrawCards.Count", $"Draw +{ua.Value - ba.Value}", ua.Value - ba.Value);
+                    break;
+
+                case (SelectCardsOp bs, SelectCardsOp us) when bs.Mode == SelectionMode.Exact && us.Mode == SelectionMode.All:
+                    Record("WidenSelectToAll", $"SelectCards:{bs.Zone}", $"Exact -> All in {bs.Zone}");
+                    break;
+
+                case (OnEventOp be, OnEventOp ue) when be.StateSlots is { Count: > 0 } bSlots && ue.StateSlots is { Count: > 0 } uSlots:
+                    for (var si = 0; si < Math.Min(bSlots.Count, uSlots.Count); si++)
+                    {
+                        if (bSlots[si].Name == uSlots[si].Name
+                            && bSlots[si].InitialInt is IntExpr.Const bi
+                            && uSlots[si].InitialInt is IntExpr.Const ui
+                            && ui.Value != bi.Value)
+                        {
+                            Record("StateSlotDelta", $"StateSlot:{bSlots[si].Name}", $"{bSlots[si].Name} {ui.Value - bi.Value:+#;-#;0}", ui.Value - bi.Value);
+                        }
+                    }
+                    break;
+
+                case (CustomOp bc, CustomOp uc) when bc.Namespace == uc.Namespace && bc.Opcode == uc.Opcode:
+                    foreach (var (argName, bExpr) in bc.IntArgs)
+                    {
+                        if (uc.IntArgs.TryGetValue(argName, out var uExpr)
+                            && bExpr is IntExpr.Const bi && uExpr is IntExpr.Const ui && ui.Value != bi.Value)
+                        {
+                            Record("CustomOpDelta", $"Custom:{bc.Namespace}:{bc.Opcode}:{argName}",
+                                $"{bc.Namespace}:{bc.Opcode}.{argName} {ui.Value - bi.Value:+#;-#;0}", ui.Value - bi.Value);
+                        }
+                    }
+                    break;
+            }
+
+            // Recurse into matching child regions (IfOp Then/Else, ForEachOp, RepeatOp, OnEventOp, etc.)
+            var bChildren = b.ChildRegions().ToArray();
+            var uChildren = u.ChildRegions().ToArray();
+            for (var ci = 0; ci < Math.Min(bChildren.Length, uChildren.Length); ci++)
+            {
+                if (bChildren[ci].Name == uChildren[ci].Name)
+                    DiffRegion(bChildren[ci].Region, uChildren[ci].Region);
+            }
+        }
+    }
+
+    public bool HasPattern(string kind, string targetKey) =>
+        Patterns.ContainsKey($"{kind}|{targetKey}");
+
+    public int GetSupport(string kind, string targetKey) =>
+        Patterns.TryGetValue($"{kind}|{targetKey}", out var p) ? p.SupportCount : 0;
+
+    private void Record(string kind, string targetKey, string detail, int intDelta = 0)
+    {
+        var key = $"{kind}|{targetKey}";
+        if (Patterns.TryGetValue(key, out var existing))
+            Patterns[key] = existing with { SupportCount = existing.SupportCount + 1 };
+        else
+            Patterns[key] = new LearnedUpgradePattern(kind, targetKey, detail, intDelta, SupportCount: 1);
+    }
+}

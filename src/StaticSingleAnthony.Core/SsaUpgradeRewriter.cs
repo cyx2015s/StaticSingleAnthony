@@ -15,7 +15,10 @@ public sealed record UpgradeCandidate(
 /// </summary>
 public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostModel costModel)
 {
-    public IReadOnlyList<UpgradeCandidate> GenerateCandidates(SsaCard baseCard)
+    public IReadOnlyList<UpgradeCandidate> GenerateCandidates(SsaCard baseCard) =>
+        GenerateCandidates(baseCard, learnedModel: null);
+
+    public IReadOnlyList<UpgradeCandidate> GenerateCandidates(SsaCard baseCard, SsaUpgradeDiffModel? learnedModel)
     {
         var baseBd = costModel.EvaluateDetailed(baseCard);
         var baseHorizonScore = (baseBd.Horizons?.WeightedScore ?? baseBd.NormalizedValue) - baseBd.PrintedCostUnits;
@@ -52,6 +55,53 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
             TryAdd("RemoveKeyword", "-Exhaust", baseCard with { Shell = baseCard.Shell with { Keywords = kws.Where(k => k != CardKeyword.Exhaust).ToArray() } }, baseHorizonScore, candidates);
         if (kws.Contains(CardKeyword.Ethereal))
             TryAdd("RemoveKeyword", "-Ethereal", baseCard with { Shell = baseCard.Shell with { Keywords = kws.Where(k => k != CardKeyword.Ethereal).ToArray() } }, baseHorizonScore, candidates);
+
+        if (learnedModel is not null)
+        {
+            for (var i = 0; i < baseCard.Body.Operations.Count; i++)
+            {
+                if (baseCard.Body.Operations[i] is CustomOp cu)
+                {
+                    foreach (var (argName, argExpr) in cu.IntArgs)
+                    {
+                        var patKey = $"CustomOpDelta|Custom:{cu.Namespace}:{cu.Opcode}:{argName}";
+                        if (argExpr is IntExpr.Const { Upgradable: true } ac
+                            && learnedModel.Patterns.TryGetValue(patKey, out var pat)
+                            && pat.IntDelta != 0)
+                        {
+                            var nextArgs = new Dictionary<string, IntExpr>(cu.IntArgs, StringComparer.Ordinal)
+                            {
+                                [argName] = ac with { Value = Math.Max(0, ac.Value + pat.IntDelta) }
+                            };
+                            var nextOps = baseCard.Body.Operations.ToList();
+                            nextOps[i] = cu with { IntArgs = nextArgs };
+                            TryAdd("LearnedCustomOpDelta", pat.Detail,
+                                baseCard with { Body = baseCard.Body with { Operations = nextOps } },
+                                baseHorizonScore, candidates);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (learnedModel is not null && candidates.Count > 1)
+        {
+            for (var ci = 0; ci < candidates.Count; ci++)
+            {
+                var c = candidates[ci];
+                var support = c.RewriteKind switch
+                {
+                    "ReduceCost" => learnedModel.GetSupport("ReduceCost", "Shell.Cost"),
+                    "UpgradeBeforeAutoPlay" => learnedModel.GetSupport("InsertOpBefore", "AutoPlay"),
+                    "WidenSelectToAll" => learnedModel.GetSupport("WidenSelectToAll", "SelectCards:Hand"),
+                    "AddKeyword" => learnedModel.GetSupport("AddKeyword", $"Keyword:{c.Description.TrimStart('+')}"),
+                    "RemoveKeyword" => learnedModel.GetSupport("RemoveKeyword", $"Keyword:{c.Description.TrimStart('-')}"),
+                    _ => 0
+                };
+                if (support > 0)
+                    candidates[ci] = c with { EfficiencyGain = c.EfficiencyGain + Math.Min(120.0, support * 25.0) };
+            }
+        }
 
         return RankCandidatesForVariety(baseCard, currentCost, candidates);
     }
