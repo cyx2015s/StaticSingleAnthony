@@ -313,6 +313,17 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                 case OnEventOp ev:
                     if (ev.StateSlots is { Count: > 0 } slots)
                     {
+                        if (slots is [{ Name: "every_n", InitialInt: IntExpr.Const { Value: >= 3 } enConst } enSlot])
+                        {
+                            var nextN = enConst.Value - 1;
+                            var nextBody = RewriteEveryNReset(ev.Body, nextN);
+                            if (nextBody is not null)
+                            {
+                                var nextSlots = new[] { enSlot with { InitialInt = enConst with { Value = nextN } } };
+                                EmitOpRewrite("ReduceEveryNThreshold", $"Every {enConst.Value} -> Every {nextN}",
+                                    ev with { StateSlots = nextSlots, Body = nextBody });
+                            }
+                        }
                         for (var si = 0; si < slots.Count; si++)
                         {
                             var slot = slots[si];
@@ -554,5 +565,39 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
         var score = costModel.Evaluate(candidate).EfficiencyScore;
         if (score > baseScore + 1e-6)
             list.Add(new UpgradeCandidate(kind, desc, candidate, score - baseScore));
+    }
+
+    private static SsaRegion? RewriteEveryNReset(SsaRegion region, int nextPeriod)
+    {
+        var changed = false;
+        var nextOps = new SsaOp[region.Operations.Count];
+        for (var i = 0; i < region.Operations.Count; i++)
+        {
+            var op = region.Operations[i];
+            if (op is WriteStateOp { SlotName: "every_n", Value: IntExpr.Const wc } ws)
+            {
+                nextOps[i] = ws with { Value = wc with { Value = nextPeriod } };
+                changed = true;
+            }
+            else if (op is IfOp ifOp)
+            {
+                var nextThen = RewriteEveryNReset(ifOp.Then, nextPeriod);
+                var nextElse = ifOp.Else is null ? null : RewriteEveryNReset(ifOp.Else, nextPeriod);
+                if (nextThen is not null || nextElse is not null)
+                {
+                    nextOps[i] = ifOp with { Then = nextThen ?? ifOp.Then, Else = nextElse ?? ifOp.Else };
+                    changed = true;
+                }
+                else
+                {
+                    nextOps[i] = op;
+                }
+            }
+            else
+            {
+                nextOps[i] = op;
+            }
+        }
+        return changed ? region with { Operations = nextOps } : null;
     }
 }

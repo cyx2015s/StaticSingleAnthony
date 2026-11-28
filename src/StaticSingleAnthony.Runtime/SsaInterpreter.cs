@@ -408,6 +408,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         state.TurnDrawLimitRemaining = null;
         state.TurnPlayLimitRemaining = null;
         state.Player.Actor.Powers["dexterity_this_turn"] = 0;
+        state.Player.Actor.Powers["focus_this_turn"] = 0;
         state.ActiveRules.Remove("silent_double_block_this_turn");
         state.ActiveRules.Remove("silent_played_skills_gain_sly");
         state.RuleAmounts.Remove("silent_replay_next_skills");
@@ -454,7 +455,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         foreach (var listener in state.Listeners)
         {
             if (listener.InstanceState.ContainsKey("uses_left"))
-                listener.InstanceState["uses_left"] = 1;
+                listener.InstanceState["uses_left"] = Math.Max(1, listener.InitialState.GetValueOrDefault("uses_left", 1));
         }
         state.EventLog.Add($"TurnStart(T{state.TurnNumber})");
         DispatchEvent(state, "turn_start", eventCard: null, eventActor: null, sourcePlayId: -1);
@@ -1491,7 +1492,10 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             ev.Algebra,
             groupKey);
         foreach (var kv in initState)
+        {
             listener.InstanceState[kv.Key] = kv.Value;
+            listener.InitialState[kv.Key] = kv.Value;
+        }
         state.Listeners.Add(listener);
     }
 

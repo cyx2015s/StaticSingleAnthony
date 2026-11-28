@@ -1504,18 +1504,37 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         break;
                     }
 
-                    // Collapse per-turn uses_left cap into natural "first N times each turn"
-                    if (ev.StateSlots is [{ Name: "uses_left" } ulSlot]
-                        && bodyRegion.Operations is [ReadStateOp, CompareIntOp { Op: CompareOp.GreaterThan, Right: IntExpr.Const { Value: 0 } }, IfOp { Else: null } ulIf]
-                        && ulIf.Then.Operations is [AddIntOp { Right: IntExpr.Const { Value: -1 } }, WriteStateOp { SlotName: "uses_left" }, ..])
+                    // Collapse general every_n countdown-reset cadence guard across ANY event (and optional card predicate)
+                    if (SsaEventTriggerComposer.TryMatchEveryNGuard(ev, bodyRegion, out var everyN, out var everyNPayload))
                     {
-                        var maxUses = ulSlot.InitialInt is null ? "1" : FmtInt(ulSlot.InitialInt, eventExprs, chinese);
-                        var limitZh = maxUses == "1" ? "本回合首次" : $"你每回合前{maxUses}次";
-                        var limitEn = maxUses == "1" ? "The first time each turn" : $"For the first {maxUses} times each turn";
-                        head = chinese
-                            ? head.Replace("每当你", limitZh, StringComparison.Ordinal)
-                            : $"{limitEn}, {LowerFirst(head)}";
-                        bodyRegion = ulIf.Then with { Operations = [.. ulIf.Then.Operations.Skip(2)] };
+                        var innerEn = JoinClauses(RenderRegion(everyNPayload, eventExprs, chinese, highlightKeywords), chinese);
+                        var evCoreZh = head.StartsWith("每当", StringComparison.Ordinal) ? head[2..].TrimEnd('时') : head;
+                        var evCoreEn = head.StartsWith("Whenever ", StringComparison.Ordinal) ? head["Whenever ".Length..] : LowerFirst(head);
+                        sentences.Add(chinese
+                            ? $"每触发{everyN}次（{evCoreZh}），{innerEn}"
+                            : $"Every {everyN} times {evCoreEn}, {LowerFirst(innerEn)}");
+                        break;
+                    }
+
+                    // Collapse per-turn uses_left cap into natural "first N times each turn"
+                    if (SsaEventTriggerComposer.TryMatchUsesLeftGuard(ev, bodyRegion, out var maxUsesVal, out var ulPayload))
+                    {
+                        var maxUses = maxUsesVal.ToString(CultureInfo.InvariantCulture);
+                        var limitZh = maxUsesVal == 1 ? "每回合首次" : $"每回合前{maxUses}次";
+                        var limitEn = maxUsesVal == 1 ? "The first time each turn" : $"For the first {maxUses} times each turn";
+                        if (chinese)
+                        {
+                            head = head.Contains("每当你", StringComparison.Ordinal)
+                                ? head.Replace("每当你", maxUsesVal == 1 ? "本回合首次" : $"你每回合前{maxUses}次", StringComparison.Ordinal)
+                                : (head.Contains("每当", StringComparison.Ordinal)
+                                    ? head.Replace("每当", limitZh, StringComparison.Ordinal)
+                                    : $"{limitZh}{head}");
+                        }
+                        else
+                        {
+                            head = $"{limitEn}, {LowerFirst(head)}";
+                        }
+                        bodyRegion = ulPayload;
                     }
 
                     var body = JoinClauses(RenderRegion(bodyRegion, eventExprs, chinese, highlightKeywords), chinese);

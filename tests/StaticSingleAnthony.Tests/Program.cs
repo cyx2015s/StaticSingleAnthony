@@ -3815,6 +3815,156 @@ Console.WriteLine("\n=== 10.13 Invincible Punching-Bag Dummy Full-Card Gauntlet 
     Assert(gauntletFailures.Count == 0, $"Punching-Bag Gauntlet encountered {gauntletFailures.Count} runtime error(s).");
 }
 
+Console.WriteLine("\n=== 11. Decomposed Event Guards, Multi-Trigger Powers, Generalized Composers & FreeChaos Diversity ===");
+{
+    var dReg = SsaExtensionRegistry.CreateWithBuiltIns();
+    var dCost = new SsaCostModel(dReg);
+    var dPrint = new SsaPrettyPrinter(dReg);
+    var dUpg = new SsaUpgradeRewriter(dReg, dCost);
+    var dInterp = new SsaInterpreter(dReg);
+    var vIdx = 0;
+    string FreshVar(string pfx) => $"%{pfx}_{vIdx++}";
+
+    // 11.1 EveryNTimes(3) + CardPredicate("attack") on card_played: validation, rendering, pricing, upgrading, and exact runtime cadence
+    var playEvDesc = dReg.Events["card_played"];
+    var every3Op = SsaEventTriggerComposer.BuildGuardedEventOp(
+        playEvDesc,
+        EventLifetime.Combat,
+        [new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(6), DamageProps.Unpowered)],
+        FreshVar,
+        cardPredicateId: "attack",
+        cadence: EventCadenceKind.EveryNTimes,
+        cadenceCount: 3);
+    var every3Shell = new CardShell("test_every3_atk", "三连架势", "Tri-Attack Stance", 1, CardType.Power, TargetMode.Other, CardRarity.Uncommon, [], []);
+    var every3Card = new SsaCard(every3Shell, SsaCard.DefaultEnvironment(TargetMode.Other), SsaRegion.FromOps(every3Op));
+    Assert(SsaValidator.Validate(every3Card).IsValid, "EveryNTimes(3)+CardPredicate Power must validate cleanly.");
+    var every3Zh = dPrint.RenderChinese(every3Card);
+    var every3En = dPrint.RenderEnglish(every3Card);
+    Assert(every3Zh.Contains("每触发3次", StringComparison.Ordinal) && every3Zh.Contains("攻击", StringComparison.Ordinal),
+        $"EveryNTimes ZH rendering mismatch: {every3Zh}");
+    Assert(every3En.Contains("Every 3 times", StringComparison.Ordinal) && every3En.Contains("Attack", StringComparison.Ordinal),
+        $"EveryNTimes EN rendering mismatch: {every3En}");
+
+    var every3Upgrades = dUpg.GenerateCandidates(every3Card);
+    Assert(every3Upgrades.Any(u => u.RewriteKind == "ReduceEveryNThreshold"),
+        "EveryNTimes(3) Power must generate a ReduceEveryNThreshold (3 -> 2) upgrade candidate.");
+
+    // Runtime verification: play 3 Attacks -> fires once (6 Block), 4th/5th -> no fire, 6th -> fires again (12 Block total)
+    var st = new MockCombatState { Enemies = { new MockActor("Dummy", 100, 100) } };
+    var pwrInst = new MockCardInstance(every3Card);
+    st.Player.Hand.Add(pwrInst);
+    dInterp.PlayCard(st, pwrInst, st.Enemies[0]);
+    var dummyAtkShell = new CardShell("dummy_atk", "打击", "Strike", 0, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Basic, [], []);
+    var dummyAtk = new SsaCard(dummyAtkShell, SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+        SsaRegion.FromOps(new DealDamageOp(new TargetExpr.SelectedEnemy(new("%target", SsaType.Actor)), new IntExpr.Const(1), new IntExpr.Const(1), DamageProps.Powered)));
+    var dummySklShell = new CardShell("dummy_skl", "防御", "Defend", 0, CardType.Skill, TargetMode.Other, CardRarity.Basic, [], []);
+    var dummySkl = new SsaCard(dummySklShell, SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(new GainResourceOp("energy", new IntExpr.Const(0, false))));
+
+    for (var k = 0; k < 2; k++)
+    {
+        var a = new MockCardInstance(dummyAtk);
+        st.Player.Hand.Add(a);
+        dInterp.PlayCard(st, a, st.Enemies[0]);
+    }
+    var s0 = new MockCardInstance(dummySkl);
+    st.Player.Hand.Add(s0);
+    dInterp.PlayCard(st, s0, st.Enemies[0]);
+    Assert(st.Player.Actor.Block == 0, $"EveryNTimes(3) must not fire before 3rd Attack (Block={st.Player.Actor.Block}).");
+
+    var a3 = new MockCardInstance(dummyAtk);
+    st.Player.Hand.Add(a3);
+    dInterp.PlayCard(st, a3, st.Enemies[0]);
+    Assert(st.Player.Actor.Block == 6, $"EveryNTimes(3) must fire on 3rd Attack (Block={st.Player.Actor.Block}).");
+
+    for (var k = 0; k < 3; k++)
+    {
+        var a = new MockCardInstance(dummyAtk);
+        st.Player.Hand.Add(a);
+        dInterp.PlayCard(st, a, st.Enemies[0]);
+    }
+    Assert(st.Player.Actor.Block == 12, $"EveryNTimes(3) must reset and fire again on 6th Attack (Block={st.Player.Actor.Block}).");
+
+    // 11.2 FirstNTimesPerTurn(2) on card_exhausted: verifies uses_left resets to InitialInt (2), not hardcoded 1
+    var exhEvDesc = dReg.Events["card_exhausted"];
+    var first2Op = SsaEventTriggerComposer.BuildGuardedEventOp(
+        exhEvDesc,
+        EventLifetime.Combat,
+        [new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(4), DamageProps.Unpowered)],
+        FreshVar,
+        cadence: EventCadenceKind.FirstNTimesPerTurn,
+        cadenceCount: 2);
+    var first2Shell = new CardShell("test_first2_exh", "双燃屏障", "Twin Ash Ward", 1, CardType.Power, TargetMode.Other, CardRarity.Uncommon, [], []);
+    var first2Card = new SsaCard(first2Shell, SsaCard.DefaultEnvironment(TargetMode.Other), SsaRegion.FromOps(first2Op));
+    Assert(SsaValidator.Validate(first2Card).IsValid, "FirstNTimesPerTurn(2) on card_exhausted must validate.");
+    var first2Zh = dPrint.RenderChinese(first2Card);
+    Assert(first2Zh.Contains("每回合前2次", StringComparison.Ordinal), $"FirstNTimesPerTurn(2) ZH mismatch: {first2Zh}");
+
+    var st2 = new MockCombatState { Enemies = { new MockActor("Dummy", 100, 100) } };
+    var p2 = new MockCardInstance(first2Card);
+    st2.Player.Hand.Add(p2);
+    dInterp.PlayCard(st2, p2, st2.Enemies[0]);
+    var exhCardShell = new CardShell("exh_skl", "燃料", "Fuel", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [CardKeyword.Exhaust], []);
+    var exhCard = new SsaCard(exhCardShell, SsaCard.DefaultEnvironment(TargetMode.Other), SsaRegion.FromOps(new GainResourceOp("energy", new IntExpr.Const(0, false))));
+    for (var k = 0; k < 3; k++)
+    {
+        var ec = new MockCardInstance(exhCard);
+        st2.Player.Hand.Add(ec);
+        dInterp.PlayCard(st2, ec, st2.Enemies[0]);
+    }
+    Assert(st2.Player.Actor.Block == 8, $"FirstNTimesPerTurn(2) must fire twice then cap (Block={st2.Player.Actor.Block}).");
+    dInterp.FireTurnStart(st2);
+    for (var k = 0; k < 2; k++)
+    {
+        var ec = new MockCardInstance(exhCard);
+        st2.Player.Hand.Add(ec);
+        dInterp.PlayCard(st2, ec, st2.Enemies[0]);
+    }
+    Assert(st2.Player.Actor.Block == 8, $"FirstNTimesPerTurn(2) must reset to InitialInt=2 on BeginTurn (Block={st2.Player.Actor.Block}).");
+
+    // 11.3 Multi-Trigger Tradeoff Power (negative turn_start HP loss + positive owner_hp_lost_during_turn AoE)
+    var negTrg = SsaDownsideComposer.BuildNegativePowerTrigger(dReg,
+        new SsaFrequencyTracker(SsaFrequencyTracker.BuildDefaultSeedCorpus(), dReg, "ironclad"), new Random(7), FreshVar, new TargetExpr.PlayerSelf());
+    var posTrg = SsaEventTriggerComposer.BuildGuardedEventOp(
+        dReg.Events["owner_hp_lost_during_turn"],
+        EventLifetime.Combat,
+        [new DealDamageOp(new TargetExpr.AllEnemies(new("%all_enemies", SsaType.EnemyGroup)), new IntExpr.Const(6), new IntExpr.Const(1), DamageProps.Unpowered)],
+        FreshVar);
+    var multiShell = new CardShell("test_multi_inferno", "双触发炼狱", "Dual Trigger Inferno", 1, CardType.Power, TargetMode.Other, CardRarity.Rare, [], []);
+    var multiCard = new SsaCard(multiShell, SsaCard.DefaultEnvironment(TargetMode.Other), SsaRegion.FromOps(negTrg, posTrg));
+    Assert(SsaValidator.Validate(multiCard).IsValid, "Multi-trigger tradeoff Power must validate cleanly.");
+    Assert(dCost.Evaluate(multiCard).NormalizedValue > 0, "Multi-trigger tradeoff Power must evaluate cleanly with net positive value.");
+
+    // 11.4 FreeChaos Diversity Audit: multi-trigger Powers, decomposed cadence guards (every_n/uses_left), and diverse downsides
+    var chaosProfile = CharacterPoolProfile.Ironclad with { Frequency = CharacterPoolProfile.Ironclad.Frequency! with { FreedomMode = SynthesisFreedomMode.FreeChaos } };
+    var chaosSynth = new SsaSynthesizer(dReg, dCost, seed: 20261127, characterId: "ironclad", frequency: chaosProfile.Frequency);
+    var chaosReport = chaosSynth.GenerateCharacterPool(chaosProfile);
+    var multiTriggerPowers = chaosReport.Entries.Count(e => e.BaseCard.Body.Operations.OfType<OnEventOp>().Count() >= 2);
+    var cadenceGuardedCards = chaosReport.Entries.Count(e => e.BaseCard.Body.Operations.OfType<OnEventOp>()
+        .Any(ev => ev.StateSlots is [{ Name: "every_n" or "uses_left" }]));
+    Assert(chaosReport.Entries.Count == 82, $"FreeChaos pool should have 82 cards, got {chaosReport.Entries.Count}.");
+    Assert(multiTriggerPowers >= 1, $"FreeChaos pool should synthesize at least 1 multi-trigger card/Power, got {multiTriggerPowers}.");
+    Assert(cadenceGuardedCards >= 2, $"FreeChaos pool should synthesize at least 2 cadence-guarded (every_n/uses_left) triggers, got {cadenceGuardedCards}.");
+    Console.WriteLine($"FreeChaos Diversity Audit: 82/82 valid | MultiTrigger={multiTriggerPowers} | CadenceGuarded(every_n/uses_left)={cadenceGuardedCards}");
+
+    // 11.5 Temporary Negative Focus (focus_this_turn)
+    var focShell = new CardShell("test_neg_focus", "临时失焦", "Temp Focus Down", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []);
+    var focCard = new SsaCard(focShell, SsaCard.DefaultEnvironment(TargetMode.Other), SsaRegion.FromOps(
+        new ModifyPowerOp(new TargetExpr.PlayerSelf(), "focus_this_turn", new IntExpr.Const(-2))));
+    Assert(SsaValidator.Validate(focCard).IsValid, "Negative focus_this_turn card must validate.");
+    var focZh = dPrint.RenderChinese(focCard);
+    var focEn = dPrint.RenderEnglish(focCard);
+    Assert(focZh.Contains("失去2") && focZh.Contains("本回合集中"), $"Unexpected ZH for negative focus_this_turn: {focZh}");
+    Assert(focEn.Contains("Lose 2") && focEn.Contains("Focus this turn"), $"Unexpected EN for negative focus_this_turn: {focEn}");
+    var stFoc = new MockCombatState { Enemies = { new MockActor("Dummy", 100, 100) } };
+    var fi = new MockCardInstance(focCard);
+    stFoc.Player.Hand.Add(fi);
+    dInterp.PlayCard(stFoc, fi, stFoc.Enemies[0]);
+    Assert(stFoc.Player.Actor.Powers.GetValueOrDefault("focus_this_turn") == -2, $"Expected focus_this_turn == -2, got {stFoc.Player.Actor.Powers.GetValueOrDefault("focus_this_turn")}");
+    dInterp.FireTurnEnd(stFoc);
+    Assert(stFoc.Player.Actor.Powers.GetValueOrDefault("focus_this_turn") == 0, $"Expected focus_this_turn cleared on FireTurnEnd, got {stFoc.Player.Actor.Powers.GetValueOrDefault("focus_this_turn")}");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 if (args.Contains("--dump-pool"))
 {

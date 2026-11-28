@@ -146,7 +146,7 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
                 d with { Amount = a with { Value = ScaleConst(a.Value, 2, 45) } },
             GainBlockOp { Amount: IntExpr.Const { Upgradable: true } b } g =>
                 g with { Amount = b with { Value = ScaleConst(b.Value, 2, 45) } },
-            ModifyPowerOp { Amount: IntExpr.Const { Upgradable: true } p, PowerId: not "strength_loss_this_turn" } m =>
+            ModifyPowerOp { Amount: IntExpr.Const { Upgradable: true, Value: > 0 } p, PowerId: not "strength_loss_this_turn" } m =>
                 m with
                 {
                     Amount = p with

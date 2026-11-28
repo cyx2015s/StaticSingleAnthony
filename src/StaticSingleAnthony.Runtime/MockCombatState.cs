@@ -182,6 +182,7 @@ public sealed class ArmedEventListener(
     public PowerAlgebraKind Algebra { get; } = algebra;
     public string GroupKey { get; } = groupKey;
     public Dictionary<string, int> InstanceState { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, int> InitialState { get; } = new(StringComparer.Ordinal);
 }
 
 public sealed class ActiveCardCostRule(

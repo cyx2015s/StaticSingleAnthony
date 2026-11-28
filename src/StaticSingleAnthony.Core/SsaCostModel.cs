@@ -851,6 +851,34 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 if (ev.StateSlots is not { Count: > 0 } slots)
                     return cadence * EvaluateRegionWithEnv(ev.Body, bodyEnv);
 
+                // Unwrap optional outer CheckCardOp predicate so cadence guards (uses_left / every_n)
+                // price their inner payload at the exact effective trigger rate without double-discounting.
+                var evalRegion = ev.Body;
+                var predProb = 1.0;
+                if (evalRegion.Operations is [CheckCardOp predChk, IfOp { Else: null } predIf]
+                    && predIf.Condition.Name == predChk.Result.Name)
+                {
+                    predProb = registry.Predicates.TryGetValue(predChk.PredicateId, out var cpd)
+                        ? Math.Clamp(cpd.ExpectedZoneFraction, 0.10, 1.0)
+                        : 0.45;
+                    evalRegion = predIf.Then;
+                }
+
+                if (SsaEventTriggerComposer.TryMatchUsesLeftGuard(ev, evalRegion, out var maxUsesPerTurn, out var ulPayload))
+                {
+                    var expectedMatched = cadence * predProb;
+                    var turnCap = ev.Lifetime == EventLifetime.ThisTurn ? maxUsesPerTurn : maxUsesPerTurn * 3.0;
+                    var effectiveCadence = Math.Min(expectedMatched, turnCap);
+                    return effectiveCadence * EvaluateRegionWithEnv(ulPayload, bodyEnv);
+                }
+
+                if (SsaEventTriggerComposer.TryMatchEveryNGuard(ev, evalRegion, out var periodN, out var enPayload))
+                {
+                    var expectedMatched = cadence * predProb;
+                    var effectiveCadence = Math.Max(0.25, expectedMatched / Math.Max(2, periodN));
+                    return effectiveCadence * EvaluateRegionWithEnv(enPayload, bodyEnv);
+                }
+
                 foreach (var slot in slots)
                 {
                     var initVal = slot.InitialInt is null ? 0.0 : EvalInt(slot.InitialInt, bodyEnv);

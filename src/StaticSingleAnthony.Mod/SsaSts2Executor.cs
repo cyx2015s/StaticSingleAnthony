@@ -2441,7 +2441,10 @@ internal static class SsaSts2Executor
                     await PowerCmd.Apply<StarNextTurnPower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
                 case "focus_this_turn":
-                    await PowerCmd.Apply<SynchronizePower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    if (amt > 0)
+                        await PowerCmd.Apply<SynchronizePower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    else if (amt < 0)
+                        await PowerCmd.Apply<HyperbeamFocusDownPower>(choiceContext, target, Math.Abs(amt), owner.Creature, sourceCard);
                     break;
                 case "stretch":
                     await PowerCmd.Apply<StretchPower>(choiceContext, target, amt, owner.Creature, sourceCard);
@@ -2810,7 +2813,7 @@ internal static class SsaSts2Executor
         "draw_next_turn" => actor.GetPowerAmount<DrawCardsNextTurnPower>(),
         "block_next_turn" => actor.GetPowerAmount<BlockNextTurnPower>(),
         "star_next_turn" => actor.GetPowerAmount<StarNextTurnPower>(),
-        "focus_this_turn" => actor.GetPowerAmount<TemporaryFocusPower>(),
+        "focus_this_turn" => actor.Powers.OfType<TemporaryFocusPower>().Sum(p => p is HyperbeamFocusDownPower ? -p.Amount : p.Amount),
         "stretch" => actor.GetPowerAmount<StretchPower>(),
         "aim" => actor.GetPowerAmount<AimPower>(),
         "focus" => actor.GetPowerAmount<FocusPower>(),
