@@ -211,8 +211,14 @@ public static class RegentCatalog
                 new ModifyPowerOp(Player, "draw_next_turn", C(2))), starCost: 1),
 
             Atk("HeavenlyDrill", "天际钻头", "Heavenly Drill", 0, CardRarity.Rare, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
-                new DealDamageOp(tgt, C(8), new IntExpr.XParam("energy"), DamageProps.Powered),
-                VanillaOp("double_x_at_threshold", 4)), hasCostX: true),
+                new CompareIntOp(V(SsaPrelude.EnergyXValue), CompareOp.GreaterOrEqual, C(4, false), cond),
+                new IfOp(cond,
+                    Then: SsaRegion.FromOps(
+                        new RatioScaleOp(SsaPrelude.EnergyXValue, 2, 1, scaled, UpgradableMultiplier: false, UpgradableDivisor: false),
+                        new YieldOp(scaled)),
+                    Else: SsaRegion.FromOps(new YieldOp(SsaPrelude.EnergyXValue)),
+                    Result: sum),
+                new DealDamageOp(tgt, C(8), V(sum), DamageProps.Powered)), hasCostX: true),
 
             Atk("Hegemony", "霸权", "Hegemony", 2, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(15), C(1, false), DamageProps.Powered),

@@ -411,8 +411,25 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 && mvFill.Cards.Name == tkFill.Result.Name
                 && mvFill.Destination == ZoneId.Hand)
             {
-                // Matches AA FillHandWithDebris downside calibration (3.00x multiplier).
-                downsideMult *= 3.00;
+                var fillDesc = registry.Tokens.GetValueOrDefault(tkFill.TokenId);
+                var isNegativeFill = fillDesc is null
+                    || fillDesc.BaseValue <= 0
+                    || fillDesc.Category is DerivedCardCategory.Status or DerivedCardCategory.Curse;
+                if (isNegativeFill)
+                {
+                    // Negative Fill-Hand (e.g. Crash Landing Debris / Burn / Dazed):
+                    // 3.00x downside multiplier + Order-2 deck-pollution penalty.
+                    downsideMult *= 3.00;
+                    o2Neg += 550.0;
+                }
+                else
+                {
+                    // Positive Fill-Hand (e.g. Shivs / Souls / Miracles / The Shot):
+                    // Genuine Order-1 burst value proportional to expected hand space (~5 cards).
+                    var fillVal = 5.0 * fillDesc!.BaseValue * (tkFill.Upgraded ? 1.25 : 1.0) * 0.78;
+                    immediatePositive += fillVal;
+                    o1Pos += fillVal;
+                }
                 i++;
                 continue;
             }
@@ -1278,6 +1295,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
         ZoneId.Hand => ExpectedHandSize,
         ZoneId.Discard or ZoneId.Draw => ExpectedPileSize,
         ZoneId.Exhaust => 2.5,
+        ZoneId.AllCombatPiles => ExpectedHandSize + ExpectedPileSize * 2.0,
         _ => 1.0
     };
 

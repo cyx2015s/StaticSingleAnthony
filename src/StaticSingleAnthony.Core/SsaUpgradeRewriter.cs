@@ -376,6 +376,18 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     break;
                 }
 
+                case AutoPlayOp au:
+                    if (au.CardOrBag.Type == SsaType.CardBag
+                        && region.Operations.Take(i).Any(o => o is FilterZoneOp fz && fz.Result.Name == au.CardOrBag.Name)
+                        && !region.Operations.Take(i).Any(o => o is UpgradeCardsOp upg && upg.Cards.Name == au.CardOrBag.Name))
+                    {
+                        var nextOps = region.Operations.ToList();
+                        nextOps.Insert(i, new UpgradeCardsOp(au.CardOrBag));
+                        TryAdd("UpgradeBeforeAutoPlay", "Upgrade cards before auto-playing",
+                            rebuildCard(region with { Operations = nextOps }), baseScore, candidates);
+                    }
+                    break;
+
                 case TransformCardsOp trc:
                     if (!region.Operations.Any(o => o is UpgradeCardsOp upg && upg.Cards.Name == trc.TransformedResult?.Name))
                     {

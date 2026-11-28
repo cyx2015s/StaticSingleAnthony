@@ -72,17 +72,19 @@ public static partial class SsaCardDescriptionFormatter
         bool includeBuiltInKeywords = false,
         SsaCard? baseCardForUpgradeDiff = null,
         bool highlightChanges = false,
-        bool formatEnergyIcons = true)
+        bool formatEnergyIcons = true,
+        SsaCardPreviewMap? previewMap = null,
+        SsaCardPreviewMap? basePreviewMap = null)
     {
         var text = chinese
-            ? printer.RenderChinese(card, includeBuiltInKeywords, highlightKeywords: true)
-            : printer.RenderEnglish(card, includeBuiltInKeywords, highlightKeywords: true);
+            ? printer.RenderChinese(card, includeBuiltInKeywords, highlightKeywords: true, previewMap: previewMap)
+            : printer.RenderEnglish(card, includeBuiltInKeywords, highlightKeywords: true, previewMap: previewMap);
 
         if (highlightChanges && baseCardForUpgradeDiff is not null)
         {
             var baseText = chinese
-                ? printer.RenderChinese(baseCardForUpgradeDiff, includeBuiltInKeywords, highlightKeywords: true)
-                : printer.RenderEnglish(baseCardForUpgradeDiff, includeBuiltInKeywords, highlightKeywords: true);
+                ? printer.RenderChinese(baseCardForUpgradeDiff, includeBuiltInKeywords, highlightKeywords: true, previewMap: basePreviewMap)
+                : printer.RenderEnglish(baseCardForUpgradeDiff, includeBuiltInKeywords, highlightKeywords: true, previewMap: basePreviewMap);
             if (!string.Equals(text, baseText, StringComparison.Ordinal))
                 text = ApplyUpgradeDiffHighlight(baseText, text, chinese);
         }

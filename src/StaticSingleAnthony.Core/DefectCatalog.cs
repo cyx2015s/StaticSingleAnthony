@@ -183,7 +183,7 @@ public static class DefectCatalog
                 new MoveCardsOp(toks, ZoneId.Discard))),
 
             Atk("FlakCannon", "散射炮", "Flak Cannon", 2, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
-                new SelectCardsOp(ZoneId.Hand, SelectionMode.All, C(1, false), "status", bag),
+                new SelectCardsOp(ZoneId.AllCombatPiles, SelectionMode.All, C(1, false), "status", bag),
                 new ExhaustCardsOp(bag, exh),
                 new ForEachOp(exh, SsaRegion.WithParams([it],
                     new DealDamageOp(RandomEnemy, C(8), C(1, false), DamageProps.Powered))))),

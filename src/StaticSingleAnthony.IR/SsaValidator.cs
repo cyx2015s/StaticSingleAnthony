@@ -200,6 +200,9 @@ public static class SsaValidator
             case MoveCardsOp move when move.Cards.Type is not (SsaType.CardRef or SsaType.CardBag):
                 errors.Add($"MoveCardsOp cards must be CardRef or CardBag, got {move.Cards.Type}.");
                 break;
+            case MoveCardsOp move when move.Destination == ZoneId.AllCombatPiles:
+                errors.Add("MoveCardsOp.Destination cannot be ZoneId.AllCombatPiles (read-only union zone).");
+                break;
             case UpgradeCardsOp upg when upg.Cards.Type is not (SsaType.CardRef or SsaType.CardBag):
                 errors.Add($"UpgradeCardsOp cards must be CardRef or CardBag, got {upg.Cards.Type}.");
                 break;

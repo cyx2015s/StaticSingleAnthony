@@ -819,7 +819,9 @@ public static class SsaRunManager
         SsaCard card,
         bool chinese,
         SsaCard? baseCardForUpgradeDiff = null,
-        bool highlightChanges = false) =>
+        bool highlightChanges = false,
+        SsaCardPreviewMap? previewMap = null,
+        SsaCardPreviewMap? basePreviewMap = null) =>
         SsaCardDescriptionFormatter.FormatForSts2(
             card,
             PrettyPrinter,
@@ -828,7 +830,9 @@ public static class SsaRunManager
             includeBuiltInKeywords: false,
             baseCardForUpgradeDiff: baseCardForUpgradeDiff,
             highlightChanges: highlightChanges,
-            formatEnergyIcons: true);
+            formatEnergyIcons: true,
+            previewMap: previewMap,
+            basePreviewMap: basePreviewMap);
 
     private static NCardPoolFilter? GetLibraryFilter(NCardLibrary library, string fieldName) =>
         HarmonyLib.AccessTools.Field(typeof(NCardLibrary), fieldName)?.GetValue(library) as NCardPoolFilter;

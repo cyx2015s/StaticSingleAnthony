@@ -176,7 +176,7 @@ public abstract class SsaCardModel : CardModel
 
     public override IEnumerable<string> AllPortraitPaths => [PortraitPath];
 
-    public override bool GainsBlock => SsaSts2Executor.ContainsOp<GainBlockOp>(CurrentSsaCard.Body);
+    public override bool GainsBlock => SsaSts2Executor.ContainsDirectOp<GainBlockOp>(CurrentSsaCard.Body);
 
     public override bool HasTurnEndInHandEffect =>
         CurrentSsaCard.Passives.Operations.OfType<OnEventOp>()
@@ -590,11 +590,16 @@ public abstract class SsaCardModel : CardModel
         var cardsTable = LocManager.Instance?.GetTable("cards");
         if (cardsTable is not null)
         {
-            var preview = SsaNativeDescriptionController.IsUpgradePreview;
+            var renderCtx = SsaCardRenderContext.Current;
+            var preview = SsaNativeDescriptionController.IsUpgradePreview || renderCtx.IsUpgradePreview;
             var targetCard = preview && !IsUpgraded
                 ? (ResolveUpgradedSsaCard() ?? CurrentSsaCard)
                 : CurrentSsaCard;
             var baseDiff = preview ? BaseSsaCard : null;
+            var previewMap = SsaSts2Executor.BuildCardPreviewMap(this, targetCard, renderCtx);
+            var basePreviewMap = baseDiff is not null
+                ? SsaSts2Executor.BuildCardPreviewMap(this, baseDiff, renderCtx)
+                : null;
             cardsTable.MergeWith(new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 [Id.Entry + ".title"] = Title,
@@ -602,7 +607,9 @@ public abstract class SsaCardModel : CardModel
                     targetCard,
                     chinese,
                     baseCardForUpgradeDiff: baseDiff,
-                    highlightChanges: preview)
+                    highlightChanges: preview,
+                    previewMap: previewMap,
+                    basePreviewMap: basePreviewMap)
             });
         }
         description.Add("energyPrefix", Pool.EnergyColorName);

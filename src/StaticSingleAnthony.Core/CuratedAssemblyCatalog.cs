@@ -1785,7 +1785,7 @@ public static class CuratedAssemblyCatalog
                     StateSlots: [new PowerStateSlot("uses_left", SsaType.Int, new IntExpr.Const(1, false), ExposedAsAmount: true)])], []);
             }));
 
-        list.Add(new("cur_pwr_threshold_accum", CardType.Power, CardRarity.Uncommon, 1, 2, 2.0, 2,
+        list.Add(new("cur_pwr_threshold_accum", CardType.Power, CardRarity.Uncommon, 1, 2, 2.5, 2,
             c => c.IsChar("regent") || c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos,
             c =>
             {
@@ -1799,10 +1799,11 @@ public static class CuratedAssemblyCatalog
                 var step = c.Rng.Next(3, 6);
                 var useStar = c.IsChar("regent") && c.Rng.Next(2) == 0;
                 var evId = useStar ? "star_gained_or_spent" : "energy_spent";
-                SsaOp payoff = c.Rng.Next(3) switch
+                SsaOp payoff = c.Rng.Next(4) switch
                 {
                     0 => new GainResourceOp("energy", new IntExpr.Var(gain)),
                     1 => new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(5, 9)), DamageProps.Unpowered),
+                    2 => new DealDamageOp(c.AllEnemies, new IntExpr.Const(c.Rng.Next(5, 9)), new IntExpr.Const(1, false), DamageProps.Unpowered),
                     _ => new DrawCardsOp(new IntExpr.Const(1))
                 };
                 var body = SsaRegion.FromOps(
@@ -1822,6 +1823,26 @@ public static class CuratedAssemblyCatalog
                         new PowerStateSlot("spent", SsaType.Int, new IntExpr.Const(0, false)),
                         new PowerStateSlot("amt", SsaType.Int, new IntExpr.Const(1, false), ExposedAsAmount: true)
                     ])], []);
+            }));
+
+        list.Add(new("cur_pwr_on_power_played", CardType.Power, CardRarity.Uncommon, 0, 2, 2.8, 2,
+            c => c.IsChar("defect") || c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos,
+            c =>
+            {
+                var evCard = new SsaValue(c.Fresh("pwc"), SsaType.CardRef);
+                var chk = new SsaValue(c.Fresh("pwk"), SsaType.Bool);
+                SsaOp[] payoffs = c.Rng.Next(4) switch
+                {
+                    0 => [new DrawCardsOp(new IntExpr.Const(2))],
+                    1 => [new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(8, 12)), DamageProps.Unpowered)],
+                    2 => [new DealDamageOp(c.AllEnemies, new IntExpr.Const(c.Rng.Next(8, 12)), new IntExpr.Const(1, false), DamageProps.Unpowered)],
+                    _ => [new GainResourceOp("energy", new IntExpr.Const(1)), new DrawCardsOp(new IntExpr.Const(1))]
+                };
+                return new([new OnEventOp("card_played", EventLifetime.Combat,
+                    new SsaRegion([evCard], [
+                        new CheckCardOp(evCard, "power", chk),
+                        new IfOp(chk, SsaRegion.FromOps(payoffs))
+                    ]))], []);
             }));
 
         // ── DECOMPOSED VANILLA CLASSIC COMBINATIONS (preserved curated recipes on orthogonal IR) ──
@@ -1939,6 +1960,92 @@ public static class CuratedAssemblyCatalog
                     new ModifyCardOp(bag, CardModKind.SetCost, new IntExpr.Const(0, false), CardModLifetime.ThisTurn),
                     new MoveCardsOp(bag, ZoneId.Hand)
                 ], [], ForceExhaust: true);
+            }));
+
+        list.Add(new("cur_atk_thrash_absorb", CardType.Attack, CardRarity.Rare, 1, 2, 1.5, 1,
+            c => c.IsChar("ironclad") || c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos,
+            c =>
+            {
+                var rnd = new SsaValue(c.Fresh("thr_r"), SsaType.CardBag);
+                var exh = new SsaValue(c.Fresh("thr_e"), SsaType.CardBag);
+                var item = new SsaValue(c.Fresh("thr_i"), SsaType.CardRef);
+                var baseDmg = new SsaValue(c.Fresh("thr_d"), SsaType.Int);
+                var selfRef = c.SelfRef;
+                return new([
+                    new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(4, 7)), new IntExpr.Const(2, false), DamageProps.Powered),
+                    new SampleZoneOp(ZoneId.Hand, new IntExpr.Const(1, false), "attack", rnd),
+                    new ExhaustCardsOp(rnd, exh),
+                    new ForEachOp(exh, SsaRegion.WithParams([item],
+                        new QueryStatOp(new TargetExpr.BoundCard(item), "base_damage", baseDmg),
+                        new ModifyCardOp(selfRef, CardModKind.DamageDelta, new IntExpr.Var(baseDmg), CardModLifetime.Combat)))
+                ], []);
+            }));
+
+        list.Add(new("cur_atk_uproar_random_draw", CardType.Attack, CardRarity.Common, 1, 2, 1.6, 2,
+            c => c.IsChar("defect") || c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos,
+            c =>
+            {
+                var bag = new SsaValue(c.Fresh("upr"), SsaType.CardBag);
+                return new([
+                    new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(5, 8)), new IntExpr.Const(2, false), DamageProps.Powered),
+                    new SampleZoneOp(ZoneId.Draw, new IntExpr.Const(1, false), "attack", bag),
+                    new AutoPlayOp(bag)
+                ], []);
+            }));
+
+        list.Add(new("cur_atk_all_for_one", CardType.Attack, CardRarity.Rare, 2, 2, 1.5, 1,
+            c => c.IsChar("defect") || c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos,
+            c =>
+            {
+                var bag = new SsaValue(c.Fresh("afo"), SsaType.CardBag);
+                return new([
+                    new DealDamageOp(c.EnemyTarget, new IntExpr.Const(c.Rng.Next(9, 13)), new IntExpr.Const(1, false), DamageProps.Powered),
+                    new FilterZoneOp(ZoneId.Discard, "zero_cost", bag),
+                    new MoveCardsOp(bag, ZoneId.Hand, ZoneId.Discard)
+                ], []);
+            }));
+
+        list.Add(new("cur_sk_decisions_replay", CardType.Skill, CardRarity.Rare, 2, 3, 1.3, 1,
+            c => c.IsChar("regent") || c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos,
+            c =>
+            {
+                var sel = new SsaValue(c.Fresh("dec_s"), SsaType.CardBag);
+                var times = c.Rng.Next(2, 4);
+                return new([
+                    new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, new IntExpr.Const(1, false), "skill", sel),
+                    new RepeatOp(new IntExpr.Const(times, false), SsaRegion.FromOps(new AutoPlayOp(sel)))
+                ], [], ForceExhaust: true);
+            }));
+
+        list.Add(new("cur_sk_fill_hand_positive", CardType.Skill, CardRarity.Rare, 1, 2, 1.4, 1,
+            c => (c.IsChar("silent") && c.HasToken("shiv"))
+                || (c.IsChar("necrobinder") && c.HasToken("soul"))
+                || (c.IsChar("fool") && c.HasToken("the_shot"))
+                || c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos,
+            c =>
+            {
+                var tokId = c.IsChar("silent") ? "shiv"
+                    : c.IsChar("necrobinder") ? "soul"
+                    : c.IsChar("fool") ? "the_shot"
+                    : "shiv";
+                var hs = new SsaValue(c.Fresh("fhp_n"), SsaType.Int);
+                var bag = new SsaValue(c.Fresh("fhp_b"), SsaType.CardBag);
+                return new([
+                    new QueryStatOp(c.Player, "hand_space", hs),
+                    new InstantiateTokenOp(tokId, null, false, new IntExpr.Var(hs), bag),
+                    new MoveCardsOp(bag, ZoneId.Hand)
+                ], [], ForceExhaust: true);
+            }));
+
+        list.Add(new("cur_sk_tarot_pool", CardType.Skill, CardRarity.Uncommon, 1, 2, 1.6, 2,
+            c => c.IsChar("fool") || c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos,
+            c =>
+            {
+                var bag = new SsaValue(c.Fresh("tar_b"), SsaType.CardBag);
+                return new([
+                    new SamplePoolOp("tarot_pool", new IntExpr.Const(c.Rng.Next(1, 3)), "any", bag),
+                    new MoveCardsOp(bag, ZoneId.Hand)
+                ], [], ForceExhaust: c.Rng.Next(2) == 0);
             }));
 
         list.Add(new("cur_sk_exhausted_shivs", CardType.Skill, CardRarity.Rare, 1, 2, 1.4, 1,

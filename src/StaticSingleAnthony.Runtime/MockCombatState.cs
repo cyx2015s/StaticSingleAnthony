@@ -89,6 +89,7 @@ public sealed class MockPlayer
         ZoneId.Draw => Draw,
         ZoneId.Discard => Discard,
         ZoneId.Exhaust => Exhaust,
+        ZoneId.AllCombatPiles => [.. Draw, .. Hand, .. Discard],
         _ => throw new ArgumentOutOfRangeException(nameof(zone))
     };
 

@@ -1,13 +1,70 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes.Cards;
 using StaticSingleAnthony.Core;
 using StaticSingleAnthony.IR;
 
 namespace StaticSingleAnthony.Mod;
+
+internal static class SsaCardRenderContext
+{
+    internal readonly record struct Snapshot(
+        CardModel? Card,
+        Creature? Target,
+        PileType PileType,
+        CardPreviewMode PreviewMode,
+        bool ForceUnpoweredPreview,
+        bool IsUpgradePreview)
+    {
+        internal static Snapshot Empty => new(null, null, PileType.None, CardPreviewMode.Normal, false, false);
+    }
+
+    [ThreadStatic] private static Stack<Snapshot>? _visualStack;
+    [ThreadStatic] private static Stack<Snapshot>? _descStack;
+
+    internal static Snapshot Current =>
+        (_descStack is { Count: > 0 } ? _descStack.Peek()
+        : (_visualStack is { Count: > 0 } ? _visualStack.Peek() : Snapshot.Empty));
+
+    internal static void PushVisual(CardModel? card, Creature? target, PileType pileType, CardPreviewMode previewMode, bool forceUnpowered)
+    {
+        _visualStack ??= new Stack<Snapshot>();
+        _visualStack.Push(new Snapshot(card, target, pileType, previewMode, forceUnpowered, previewMode == CardPreviewMode.Upgrade));
+    }
+
+    internal static void PopVisual()
+    {
+        if (_visualStack is { Count: > 0 })
+            _visualStack.Pop();
+    }
+
+    internal static void PushDescription(CardModel card, PileType pileType, Creature? target, bool isUpgradePreview)
+    {
+        _descStack ??= new Stack<Snapshot>();
+        var vis = _visualStack is { Count: > 0 } && _visualStack.Peek().Card == card
+            ? _visualStack.Peek()
+            : (Snapshot?)null;
+        _descStack.Push(new Snapshot(
+            card,
+            target ?? vis?.Target ?? card.CurrentTarget,
+            pileType != PileType.None ? pileType : (vis?.PileType ?? PileType.None),
+            vis?.PreviewMode ?? (isUpgradePreview ? CardPreviewMode.Upgrade : CardPreviewMode.Normal),
+            vis?.ForceUnpoweredPreview ?? false,
+            isUpgradePreview));
+    }
+
+    internal static void PopDescription()
+    {
+        if (_descStack is { Count: > 0 })
+            _descStack.Pop();
+    }
+}
 
 /// <summary>
 /// Visual-only patch that rewrites vanilla cards' LocTable descriptions using StaticSingleAnthony SSA IR
@@ -107,6 +164,26 @@ internal static class SsaNativeDescriptionController
     }
 }
 
+[HarmonyPatch(typeof(NCard), nameof(NCard.UpdateVisuals))]
+internal static class SsaNCardUpdateVisualsPatch
+{
+    private static readonly FieldInfo? PreviewTargetField = AccessTools.Field(typeof(NCard), "_previewTarget");
+    private static readonly FieldInfo? ForceUnpoweredField = AccessTools.Field(typeof(NCard), "_forceUnpoweredPreview");
+
+    private static void Prefix(NCard __instance, PileType pileType, CardPreviewMode previewMode)
+    {
+        var model = __instance.Model;
+        var previewTarget = PreviewTargetField?.GetValue(__instance) as Creature;
+        var forceUnpowered = ForceUnpoweredField?.GetValue(__instance) is true;
+        SsaCardRenderContext.PushVisual(model, previewTarget ?? model?.CurrentTarget, pileType, previewMode, forceUnpowered);
+    }
+
+    private static void Finalizer()
+    {
+        SsaCardRenderContext.PopVisual();
+    }
+}
+
 [HarmonyPatch]
 internal static class SsaNativePrivateDescriptionPatch
 {
@@ -115,15 +192,18 @@ internal static class SsaNativePrivateDescriptionPatch
     private static MethodBase TargetMethod() => AccessTools.GetDeclaredMethods(typeof(CardModel))
         .Single(m => m.Name == "GetDescriptionForPile" && m.IsPrivate && m.GetParameters().Length == 3);
 
-    private static void Prefix(CardModel __instance, object previewType)
+    private static void Prefix(CardModel __instance, PileType pileType, object previewType, Creature? target)
     {
-        if (Convert.ToInt32(previewType) == DescriptionPreviewTypeUpgrade)
+        var isUpgrade = Convert.ToInt32(previewType) == DescriptionPreviewTypeUpgrade;
+        if (isUpgrade)
             SsaNativeDescriptionController.EnterUpgradePreview();
+        SsaCardRenderContext.PushDescription(__instance, pileType, target, isUpgrade);
         SsaNativeDescriptionController.Prepare(__instance);
     }
 
     private static void Finalizer(object previewType)
     {
+        SsaCardRenderContext.PopDescription();
         if (Convert.ToInt32(previewType) == DescriptionPreviewTypeUpgrade)
             SsaNativeDescriptionController.ExitUpgradePreview();
     }

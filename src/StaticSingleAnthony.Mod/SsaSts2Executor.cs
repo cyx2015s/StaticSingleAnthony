@@ -340,6 +340,23 @@ internal static class SsaSts2Executor
     public static bool ContainsOp<TOp>(SsaRegion region) where TOp : SsaOp =>
         EnumerateAllOps(region).OfType<TOp>().Any();
 
+    public static bool ContainsDirectOp<TOp>(SsaRegion region) where TOp : SsaOp
+    {
+        foreach (var op in region.Operations)
+        {
+            if (op is TOp)
+                return true;
+            if (op is OnEventOp)
+                continue;
+            foreach (var (_, child) in op.ChildRegions())
+            {
+                if (ContainsDirectOp<TOp>(child))
+                    return true;
+            }
+        }
+        return false;
+    }
+
     public static bool UsesSelectedEnemy(SsaRegion region) =>
         EnumerateAllOps(region).Any(op => op.ReferencedValues().Any(v => v.Name == "%target"));
 
@@ -451,16 +468,28 @@ internal static class SsaSts2Executor
     {
         var known = CreateBaseFrameValues(owner, cardModel, selectedTarget: null);
         known.Remove("%target");
+        PopulatePreviewResourceValues(owner, combatState, cardModel, ssaCard, known, applySts2Hook: true);
+        var virtualSpent = new Dictionary<string, int>(StringComparer.Ordinal);
+        return EvaluateGlowRegion(owner, combatState, cardModel, ssaCard.Body, known, virtualSpent, out _);
+    }
 
+    private static void PopulatePreviewResourceValues(
+        Player owner,
+        ICombatState combatState,
+        SsaCardModel cardModel,
+        SsaCard ssaCard,
+        Dictionary<string, object?> known,
+        bool applySts2Hook)
+    {
         if (SsaPrelude.HasEnergyCostX(ssaCard.Prelude))
         {
             var rawEnergy = Math.Max(0, owner.PlayerCombatState?.Energy ?? 0);
-            known[SsaPrelude.EnergyXValue.Name] = ApplyResourceXModifiers(owner, combatState, cardModel, "energy", rawEnergy, applySts2Hook: true);
+            known[SsaPrelude.EnergyXValue.Name] = ApplyResourceXModifiers(owner, combatState, cardModel, "energy", rawEnergy, applySts2Hook);
         }
         if (SsaPrelude.HasStarCostX(ssaCard.Prelude))
         {
             var rawStars = Math.Max(0, owner.PlayerCombatState?.Stars ?? 0);
-            known[SsaPrelude.StarXValue.Name] = ApplyResourceXModifiers(owner, combatState, cardModel, "star", rawStars, applySts2Hook: true);
+            known[SsaPrelude.StarXValue.Name] = ApplyResourceXModifiers(owner, combatState, cardModel, "star", rawStars, applySts2Hook);
         }
 
         if (ssaCard.Shell.PrePlayCosts is { Count: > 0 } specs)
@@ -478,7 +507,7 @@ internal static class SsaSts2Executor
                 else if (spec.Kind == PrePlayCostKind.SpendAllX)
                 {
                     var avail = QueryResource(owner, spec.ResourceId);
-                    var xVal = ApplyResourceXModifiers(owner, combatState, cardModel, spec.ResourceId, avail, applySts2Hook: true);
+                    var xVal = ApplyResourceXModifiers(owner, combatState, cardModel, spec.ResourceId, avail, applySts2Hook);
                     if (!string.IsNullOrEmpty(spec.BoundActivatedVar))
                         known[spec.BoundActivatedVar] = true;
                     if (!string.IsNullOrEmpty(spec.BoundAmountVar))
@@ -486,9 +515,6 @@ internal static class SsaSts2Executor
                 }
             }
         }
-
-        var virtualSpent = new Dictionary<string, int>(StringComparer.Ordinal);
-        return EvaluateGlowRegion(owner, combatState, cardModel, ssaCard.Body, known, virtualSpent, out _);
     }
 
     private static bool EvaluateGlowRegion(
@@ -2491,13 +2517,16 @@ internal static class SsaSts2Executor
                     await PowerCmd.Apply<DexterityPower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
                 case "dexterity_this_turn":
-                    await PowerCmd.Apply<TemporaryDexterityPower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    if (amt > 0)
+                        await PowerCmd.Apply<AnticipatePower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    else if (amt < 0)
+                        await PowerCmd.Apply<DexterityPower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
                 case "thorns":
                     await PowerCmd.Apply<ThornsPower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
                 case "thorns_this_turn":
-                    await PowerCmd.Apply<TemporaryThornsPower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    await PowerCmd.Apply<ChoBarbsPower>(choiceContext, target, amt, owner.Creature, sourceCard);
                     break;
                 case "plating":
                     await PowerCmd.Apply<PlatingPower>(choiceContext, target, amt, owner.Creature, sourceCard);
@@ -2882,8 +2911,9 @@ internal static class SsaSts2Executor
         "strength_this_turn" => actor.Powers.OfType<TemporaryStrengthPower>().Sum(p => p.Amount),
         "vigor" => actor.GetPowerAmount<VigorPower>(),
         "dexterity" => actor.GetPowerAmount<DexterityPower>(),
-        "dexterity_this_turn" => actor.GetPowerAmount<TemporaryDexterityPower>(),
-        "thorns" or "thorns_this_turn" => actor.GetPowerAmount<ThornsPower>(),
+        "dexterity_this_turn" => actor.Powers.OfType<TemporaryDexterityPower>().Sum(p => p.Amount),
+        "thorns" => actor.GetPowerAmount<ThornsPower>(),
+        "thorns_this_turn" => actor.Powers.OfType<TemporaryThornsPower>().Sum(p => p.Amount),
         "plating" => actor.GetPowerAmount<PlatingPower>(),
         "intangible" => actor.GetPowerAmount<IntangiblePower>(),
         "energy_next_turn" => actor.GetPowerAmount<EnergyNextTurnPower>(),
@@ -3033,8 +3063,15 @@ internal static class SsaSts2Executor
         };
     }
 
-    private static IReadOnlyList<CardModel> GetPileCards(Player owner, ZoneId zone) =>
-        CardPile.Get(ToStsPileType(zone), owner)?.Cards ?? Array.Empty<CardModel>();
+    private static IReadOnlyList<CardModel> GetPileCards(Player owner, ZoneId zone) => zone switch
+    {
+        ZoneId.AllCombatPiles =>
+            (CardPile.Get(PileType.Draw, owner)?.Cards ?? Array.Empty<CardModel>())
+            .Concat(CardPile.Get(PileType.Hand, owner)?.Cards ?? Array.Empty<CardModel>())
+            .Concat(CardPile.Get(PileType.Discard, owner)?.Cards ?? Array.Empty<CardModel>())
+            .ToList(),
+        _ => CardPile.Get(ToStsPileType(zone), owner)?.Cards ?? Array.Empty<CardModel>()
+    };
 
     internal static PileType ToStsPileType(ZoneId zone) => zone switch
     {
@@ -3085,4 +3122,459 @@ internal static class SsaSts2Executor
         TargetExpr.BoundActor ba => values.GetValueOrDefault(ba.ActorVar.Name) is Creature b ? [b] : [],
         _ => []
     };
+
+    /// <summary>
+    /// Computes Enchantment + live Combat/Target preview values for an <see cref="SsaCardModel"/> description,
+    /// mirroring STS2's DamageVar / BlockVar / CalculatedDamageVar preview semantics.
+    /// </summary>
+    public static SsaCardPreviewMap? BuildCardPreviewMap(
+        SsaCardModel cardModel,
+        SsaCard ssaCard,
+        SsaCardRenderContext.Snapshot ctx)
+    {
+        var hasEnchantment = cardModel.Enchantment is not null;
+        var owner = cardModel.Owner;
+        var combatState = cardModel.CombatState ?? owner?.Creature?.CombatState;
+        var effectivePile = cardModel.Pile?.Type ?? ctx.PileType;
+        var inCombat = combatState is not null
+            && CombatManager.Instance.IsInProgress
+            && !ctx.IsUpgradePreview
+            && (effectivePile is PileType.Hand or PileType.Play || cardModel.UpgradePreviewType == CardUpgradePreviewType.Combat);
+        var runGlobalHooks = inCombat && !ctx.ForceUnpoweredPreview && owner is not null;
+
+        if (!hasEnchantment && !runGlobalHooks)
+            return null;
+
+        var known = owner is not null
+            ? CreateBaseFrameValues(owner, cardModel, ctx.Target)
+            : new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (ctx.Target is null)
+            known.Remove("%target");
+
+        if (runGlobalHooks && owner is not null && combatState is not null)
+            PopulatePreviewResourceValues(owner, combatState, cardModel, ssaCard, known, applySts2Hook: true);
+
+        var ops = new Dictionary<SsaOp, SsaOpPreview>(ReferenceEqualityComparer.Instance);
+        PopulatePreviewRegion(cardModel, owner, combatState, ssaCard.Body, known, ctx, runGlobalHooks, ops, depth: 0);
+        if (ops.Count == 0)
+            return null;
+
+        var highlightCombatDiff = runGlobalHooks || (hasEnchantment && cardModel.IsEnchantmentPreview && !ctx.IsUpgradePreview);
+        return new SsaCardPreviewMap(ops, inCombat: runGlobalHooks, highlightCombatDiff: highlightCombatDiff);
+    }
+
+    private static void PopulatePreviewRegion(
+        SsaCardModel cardModel,
+        Player? owner,
+        ICombatState? combatState,
+        SsaRegion region,
+        Dictionary<string, object?> known,
+        SsaCardRenderContext.Snapshot ctx,
+        bool runGlobalHooks,
+        Dictionary<SsaOp, SsaOpPreview> ops,
+        int depth)
+    {
+        if (depth > 8) return;
+
+        foreach (var op in region.Operations)
+        {
+            switch (op)
+            {
+                case OnEventOp:
+                    // Enchantment and Hand/Combat buffs do not rewrite deferred event triggers.
+                    continue;
+
+                case IfOp ifOp:
+                    PopulatePreviewRegion(cardModel, owner, combatState, ifOp.Then,
+                        new Dictionary<string, object?>(known, StringComparer.Ordinal), ctx, runGlobalHooks, ops, depth + 1);
+                    if (ifOp.Else is not null)
+                    {
+                        PopulatePreviewRegion(cardModel, owner, combatState, ifOp.Else,
+                            new Dictionary<string, object?>(known, StringComparer.Ordinal), ctx, runGlobalHooks, ops, depth + 1);
+                    }
+                    continue;
+
+                case RepeatOp rep:
+                    PopulatePreviewRegion(cardModel, owner, combatState, rep.Body,
+                        new Dictionary<string, object?>(known, StringComparer.Ordinal), ctx, runGlobalHooks, ops, depth + 1);
+                    continue;
+
+                case ForEachOp fe:
+                    PopulatePreviewRegion(cardModel, owner, combatState, fe.Body,
+                        new Dictionary<string, object?>(known, StringComparer.Ordinal), ctx, runGlobalHooks, ops, depth + 1);
+                    continue;
+
+                case QueryResourceOp qr when runGlobalHooks && owner is not null:
+                    known[qr.Result.Name] = QueryResource(owner, qr.ResourceId);
+                    break;
+
+                case QueryCounterOp qc when runGlobalHooks && owner is not null && combatState is not null:
+                    known[qc.Result.Name] = QueryCounter(owner, combatState, qc.CounterId);
+                    break;
+
+                case QueryStatOp qs when runGlobalHooks && owner is not null && combatState is not null:
+                    if (TryResolvePreviewStat(owner, combatState, qs, known, ctx.Target, out var statVal))
+                        known[qs.Result.Name] = statVal;
+                    break;
+
+                case QueryPowerOp qp when runGlobalHooks && owner is not null && combatState is not null:
+                    if (TryResolvePreviewActor(qp.Target, owner, combatState, known, ctx.Target, out var powActor))
+                        known[qp.Result.Name] = powActor is not null ? QueryPowerAmount(powActor, qp.PowerId) : 0;
+                    break;
+
+                case HasOrbOp ho when runGlobalHooks && owner is not null:
+                    known[ho.Result.Name] = HasOrb(owner, ho.OrbId);
+                    break;
+
+                case FilterZoneOp fz when runGlobalHooks && owner is not null:
+                    known[fz.Result.Name] = GetPileCards(owner, fz.Zone).Where(c => MatchesPredicate(c, fz.PredicateId)).ToList();
+                    break;
+
+                case PeekZoneOp pz when runGlobalHooks && owner is not null:
+                    if (TryEvalReadOnlyInt(pz.Count, known, out var peekCnt))
+                    {
+                        var zoneCards = GetPileCards(owner, pz.Zone);
+                        var cnt = Math.Min(zoneCards.Count, Math.Max(0, peekCnt));
+                        known[pz.Result.Name] = pz.Edge == ZoneEdge.Bottom ? zoneCards.TakeLast(cnt).ToList() : zoneCards.Take(cnt).ToList();
+                    }
+                    break;
+
+                case CountBagOp cb when runGlobalHooks && known.TryGetValue(cb.Bag.Name, out var bagObj) && bagObj is not null:
+                    known[cb.Result.Name] = AsCardList(bagObj).Count;
+                    break;
+
+                case CheckCardOp chk when runGlobalHooks && known.TryGetValue(chk.Card.Name, out var cObj) && cObj is CardModel cm:
+                    known[chk.Result.Name] = MatchesPredicate(cm, chk.PredicateId);
+                    break;
+
+                case AddIntOp ai when TryEvalReadOnlyInt(ai.Left, known, out var addL) && TryEvalReadOnlyInt(ai.Right, known, out var addR):
+                    known[ai.Result.Name] = addL + addR;
+                    break;
+
+                case SubIntOp si when TryEvalReadOnlyInt(si.Left, known, out var subL) && TryEvalReadOnlyInt(si.Right, known, out var subR):
+                    known[si.Result.Name] = subL - subR;
+                    break;
+
+                case RatioScaleOp rs when known.TryGetValue(rs.Input.Name, out var rsObj) && rsObj is not null:
+                {
+                    var inp = Convert.ToInt32(rsObj);
+                    known[rs.Result.Name] = rs.Divisor == 0 ? 0 : (inp * rs.Multiplier) / rs.Divisor;
+                    break;
+                }
+
+                case CompareIntOp ci when TryEvalReadOnlyInt(ci.Left, known, out var cmpL) && TryEvalReadOnlyInt(ci.Right, known, out var cmpR):
+                    known[ci.Result.Name] = EvaluateComparison(cmpL, ci.Op, cmpR);
+                    break;
+
+                case DealDamageOp d:
+                {
+                    var preview = BuildDamageOpPreview(cardModel, owner, combatState, region, d.Target, d.Amount, d.Hits, d.Props, known, ctx, runGlobalHooks, bonusFlat: 0, dealerOverride: null);
+                    if (preview is not null)
+                        ops[d] = preview;
+                    if (d.DealtResult is not null && preview is not null)
+                    {
+                        var perHit = preview.CalculatedPreviewAmount ?? preview.PreviewAmount;
+                        var hCount = preview.DynamicHits ?? (d.Hits is IntExpr.Const hc ? Math.Max(1, hc.Value) : 1);
+                        known[d.DealtResult.Name] = Math.Max(0, perHit) * Math.Max(0, hCount);
+                    }
+                    break;
+                }
+
+                case GainBlockOp b:
+                {
+                    var preview = BuildBlockOpPreview(cardModel, owner, combatState, region, b, known, ctx, runGlobalHooks);
+                    if (preview is not null)
+                        ops[b] = preview;
+                    if (b.GainedResult is not null && preview is not null)
+                        known[b.GainedResult.Name] = Math.Max(0, preview.CalculatedPreviewAmount ?? preview.PreviewAmount);
+                    break;
+                }
+
+                case CustomOp { Namespace: "sts2", Opcode: "vanilla_dmg_op" or "vanilla_op" } cu:
+                {
+                    var vid = cu.SymbolArgs.GetValueOrDefault("id");
+                    if (vid is "osty_damage" or "osty_all_damage" or "osty_damage_bonus_hp" or "osty_damage_bonus_max_hp"
+                        && cu.IntArgs.TryGetValue("amount", out var ostyAmt))
+                    {
+                        var bonusHp = vid == "osty_damage_bonus_hp"
+                            ? (owner?.IsOstyAlive == true && owner.Osty is not null ? owner.Osty.CurrentHp : 0)
+                            : vid == "osty_damage_bonus_max_hp"
+                                ? (owner?.IsOstyAlive == true && owner.Osty is not null ? owner.Osty.MaxHp : 0)
+                                : 0;
+                        var tgtExpr = vid == "osty_all_damage" ? (TargetExpr)new TargetExpr.AllEnemies(new("%all_enemies", SsaType.EnemyGroup)) : new TargetExpr.SelectedEnemy(new("%target", SsaType.Actor));
+                        var dealer = owner?.IsOstyAlive == true ? owner.Osty : null;
+                        var preview = BuildDamageOpPreview(cardModel, owner, combatState, region, tgtExpr, ostyAmt, new IntExpr.Const(1, false), SsaDamageProps.Powered, known, ctx, runGlobalHooks, bonusHp, dealer);
+                        if (preview is not null)
+                            ops[cu] = preview;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    private static bool TryResolvePreviewActor(
+        TargetExpr target,
+        Player owner,
+        ICombatState combatState,
+        Dictionary<string, object?> known,
+        Creature? selectedTarget,
+        out Creature? actor)
+    {
+        if (target is TargetExpr.SelectedEnemy)
+        {
+            actor = selectedTarget;
+            return true;
+        }
+        if (target is TargetExpr.LowestHpEnemy)
+        {
+            actor = combatState.HittableEnemies.Where(e => e.IsAlive).OrderBy(e => e.CurrentHp).FirstOrDefault();
+            return true;
+        }
+        if (TryResolveKnownActor(target, owner, combatState, known, out var resolved))
+        {
+            actor = resolved;
+            return true;
+        }
+        actor = null;
+        return false;
+    }
+
+    private static bool TryResolvePreviewStat(
+        Player owner,
+        ICombatState combatState,
+        QueryStatOp q,
+        Dictionary<string, object?> known,
+        Creature? selectedTarget,
+        out int value)
+    {
+        if (q.Target is TargetExpr.SelectedEnemy)
+        {
+            if (selectedTarget is null)
+            {
+                value = 0;
+                return true;
+            }
+            if (StatQueries.TryGetValue(q.StatId, out var customStat))
+            {
+                value = customStat(owner, combatState, selectedTarget, null);
+                return true;
+            }
+            value = q.StatId switch
+            {
+                "block" => selectedTarget.Block,
+                "hp" => selectedTarget.CurrentHp,
+                "max_hp" => selectedTarget.MaxHp,
+                "target_unique_debuffs" => selectedTarget.Powers.Count(p => p.Type == PowerType.Debuff && p.Amount > 0),
+                _ => 0
+            };
+            return true;
+        }
+        return TryEvaluateReadOnlyQueryStat(owner, combatState, q, known, out value);
+    }
+
+    private static SsaOpPreview? BuildDamageOpPreview(
+        SsaCardModel cardModel,
+        Player? owner,
+        ICombatState? combatState,
+        SsaRegion region,
+        TargetExpr targetExpr,
+        IntExpr amountExpr,
+        IntExpr hitsExpr,
+        SsaDamageProps ssaProps,
+        Dictionary<string, object?> known,
+        SsaCardRenderContext.Snapshot ctx,
+        bool runGlobalHooks,
+        int bonusFlat,
+        Creature? dealerOverride)
+    {
+        int? dynHits = null;
+        if (runGlobalHooks && hitsExpr is not IntExpr.Const && TryEvalReadOnlyInt(hitsExpr, known, out var hv))
+            dynHits = Math.Max(0, hv);
+
+        if (ssaProps == SsaDamageProps.Unblockable)
+        {
+            if (runGlobalHooks && amountExpr is not IntExpr.Const && TryEvalReadOnlyInt(amountExpr, known, out var unbAmt))
+            {
+                var cVal = Math.Max(0, unbAmt);
+                return new SsaOpPreview(cVal, cVal, CalculatedBaseAmount: cVal, CalculatedPreviewAmount: cVal, DynamicHits: dynHits);
+            }
+            return null;
+        }
+
+        var props = ssaProps == SsaDamageProps.Powered ? ValueProp.Move : ValueProp.Unpowered;
+        var effTarget = runGlobalHooks && combatState is not null ? ResolvePreviewTarget(targetExpr, ctx.Target, combatState) : null;
+        var dealer = dealerOverride ?? owner?.Creature;
+
+        if (amountExpr is IntExpr.Const dc)
+        {
+            var rawAmt = Math.Max(0, dc.Value);
+            var enchanted = ApplyEnchantmentDamage(cardModel, rawAmt, props);
+            var preview = runGlobalHooks && owner is not null && combatState is not null
+                ? ComputeLiveDamagePreview(cardModel, owner, combatState, effTarget, dealer, rawAmt + bonusFlat, props, ctx.PreviewMode)
+                : enchanted;
+            var baseForColor = !runGlobalHooks && cardModel.IsEnchantmentPreview && !ctx.IsUpgradePreview ? rawAmt : enchanted;
+            return new SsaOpPreview(baseForColor, preview, DynamicHits: dynHits);
+        }
+
+        if (TryExtractConstBaseFromScaledVar(region, amountExpr, out var baseConst))
+        {
+            var enchantedBaseOnly = ApplyEnchantmentDamage(cardModel, baseConst, props);
+            var baseForColor = !runGlobalHooks && cardModel.IsEnchantmentPreview && !ctx.IsUpgradePreview ? baseConst : enchantedBaseOnly;
+            if (runGlobalHooks && owner is not null && combatState is not null && TryEvalReadOnlyInt(amountExpr, known, out var fullAmt))
+            {
+                var clamped = Math.Max(0, fullAmt + bonusFlat);
+                var enchTotal = ApplyEnchantmentDamage(cardModel, clamped, props);
+                var liveTotal = ComputeLiveDamagePreview(cardModel, owner, combatState, effTarget, dealer, clamped, props, ctx.PreviewMode);
+                return new SsaOpPreview(enchantedBaseOnly, enchantedBaseOnly, CalculatedBaseAmount: enchTotal, CalculatedPreviewAmount: liveTotal, DynamicHits: dynHits);
+            }
+            if (enchantedBaseOnly != baseConst)
+                return new SsaOpPreview(baseForColor, enchantedBaseOnly);
+            return null;
+        }
+
+        var outsideBonus = Math.Max(0, ApplyEnchantmentDamage(cardModel, 0, props));
+        if (runGlobalHooks && owner is not null && combatState is not null && TryEvalReadOnlyInt(amountExpr, known, out var dynRaw))
+        {
+            var clamped = Math.Max(0, dynRaw + bonusFlat);
+            var enchTotal = ApplyEnchantmentDamage(cardModel, clamped, props);
+            var liveTotal = ComputeLiveDamagePreview(cardModel, owner, combatState, effTarget, dealer, clamped, props, ctx.PreviewMode);
+            return new SsaOpPreview(clamped, clamped, CalculatedBaseAmount: enchTotal, CalculatedPreviewAmount: liveTotal, DynamicHits: dynHits, EnchantedBonusOutsideCombat: outsideBonus);
+        }
+        return outsideBonus > 0 ? new SsaOpPreview(0, 0, EnchantedBonusOutsideCombat: outsideBonus) : null;
+    }
+
+    private static SsaOpPreview? BuildBlockOpPreview(
+        SsaCardModel cardModel,
+        Player? owner,
+        ICombatState? combatState,
+        SsaRegion region,
+        GainBlockOp b,
+        Dictionary<string, object?> known,
+        SsaCardRenderContext.Snapshot ctx,
+        bool runGlobalHooks)
+    {
+        var props = b.Props == SsaDamageProps.Powered ? ValueProp.Move : ValueProp.Unpowered;
+
+        if (b.Amount is IntExpr.Const bc)
+        {
+            var rawAmt = Math.Max(0, bc.Value);
+            var enchanted = ApplyEnchantmentBlock(cardModel, rawAmt);
+            var preview = runGlobalHooks && owner is not null && combatState is not null
+                ? ComputeLiveBlockPreview(cardModel, owner, combatState, rawAmt, props)
+                : enchanted;
+            var baseForColor = !runGlobalHooks && cardModel.IsEnchantmentPreview && !ctx.IsUpgradePreview ? rawAmt : enchanted;
+            return new SsaOpPreview(baseForColor, preview);
+        }
+
+        if (TryExtractConstBaseFromScaledVar(region, b.Amount, out var baseConst))
+        {
+            var enchantedBaseOnly = ApplyEnchantmentBlock(cardModel, baseConst);
+            var baseForColor = !runGlobalHooks && cardModel.IsEnchantmentPreview && !ctx.IsUpgradePreview ? baseConst : enchantedBaseOnly;
+            if (runGlobalHooks && owner is not null && combatState is not null && TryEvalReadOnlyInt(b.Amount, known, out var fullAmt))
+            {
+                var clamped = Math.Max(0, fullAmt);
+                var enchTotal = ApplyEnchantmentBlock(cardModel, clamped);
+                var liveTotal = ComputeLiveBlockPreview(cardModel, owner, combatState, clamped, props);
+                return new SsaOpPreview(enchantedBaseOnly, enchantedBaseOnly, CalculatedBaseAmount: enchTotal, CalculatedPreviewAmount: liveTotal);
+            }
+            if (enchantedBaseOnly != baseConst)
+                return new SsaOpPreview(baseForColor, enchantedBaseOnly);
+            return null;
+        }
+
+        var outsideBonus = Math.Max(0, ApplyEnchantmentBlock(cardModel, 0));
+        if (runGlobalHooks && owner is not null && combatState is not null && TryEvalReadOnlyInt(b.Amount, known, out var dynRaw))
+        {
+            var clamped = Math.Max(0, dynRaw);
+            var enchTotal = ApplyEnchantmentBlock(cardModel, clamped);
+            var liveTotal = ComputeLiveBlockPreview(cardModel, owner, combatState, clamped, props);
+            return new SsaOpPreview(clamped, clamped, CalculatedBaseAmount: enchTotal, CalculatedPreviewAmount: liveTotal, EnchantedBonusOutsideCombat: outsideBonus);
+        }
+        return outsideBonus > 0 ? new SsaOpPreview(0, 0, EnchantedBonusOutsideCombat: outsideBonus) : null;
+    }
+
+    private static bool TryExtractConstBaseFromScaledVar(SsaRegion region, IntExpr expr, out int baseConst)
+    {
+        if (expr is IntExpr.Var v)
+        {
+            var op = region.Operations.FirstOrDefault(o => o.Output?.Name == v.Value.Name);
+            if (op is AddIntOp { Left: IntExpr.Const lc, Right: IntExpr.Var rhs }
+                && region.Operations.Any(o => o.Output?.Name == rhs.Value.Name && o is RatioScaleOp or QueryStatOp))
+            {
+                baseConst = lc.Value;
+                return true;
+            }
+            if (op is SubIntOp { Left: IntExpr.Const sc, Right: IntExpr.Var srhs }
+                && region.Operations.Any(o => o.Output?.Name == srhs.Value.Name && o is RatioScaleOp))
+            {
+                baseConst = sc.Value;
+                return true;
+            }
+        }
+        baseConst = 0;
+        return false;
+    }
+
+    private static Creature? ResolvePreviewTarget(TargetExpr targetExpr, Creature? hoveredTarget, ICombatState combatState) => targetExpr switch
+    {
+        TargetExpr.SelectedEnemy => hoveredTarget,
+        TargetExpr.LowestHpEnemy => combatState.HittableEnemies.Where(e => e.IsAlive).OrderBy(e => e.CurrentHp).FirstOrDefault(),
+        _ => null
+    };
+
+    private static int ApplyEnchantmentDamage(SsaCardModel card, decimal baseDamage, ValueProp props)
+    {
+        var num = baseDamage;
+        if (card.Enchantment is { } ench)
+        {
+            num += ench.EnchantDamageAdditive(num, props);
+            num *= ench.EnchantDamageMultiplicative(num, props);
+        }
+        return (int)Math.Max(0m, num);
+    }
+
+    private static int ApplyEnchantmentBlock(SsaCardModel card, decimal baseBlock)
+    {
+        var num = baseBlock;
+        if (card.Enchantment is { } ench)
+        {
+            num += ench.EnchantBlockAdditive(num);
+            num *= ench.EnchantBlockMultiplicative(num);
+        }
+        return (int)Math.Max(0m, num);
+    }
+
+    private static int ComputeLiveDamagePreview(
+        SsaCardModel cardModel,
+        Player owner,
+        ICombatState combatState,
+        Creature? target,
+        Creature? dealer,
+        decimal rawDamage,
+        ValueProp props,
+        CardPreviewMode previewMode)
+    {
+        var num = Hook.ModifyDamage(
+            owner.RunState, combatState, target, dealer, rawDamage, props,
+            cardModel, null, ModifyDamageHookType.All, previewMode, out _);
+        if (target is not null)
+        {
+            var results = CreatureCmd.GetDamageResultsPreview(
+                owner.RunState, combatState, target, num, props, dealer ?? owner.Creature, cardModel);
+            num = results.Sum(d => d.TotalDamage + d.OverkillDamage);
+        }
+        return (int)Math.Max(0m, num);
+    }
+
+    private static int ComputeLiveBlockPreview(
+        SsaCardModel cardModel,
+        Player owner,
+        ICombatState combatState,
+        decimal rawBlock,
+        ValueProp props)
+    {
+        var num = Hook.ModifyBlock(combatState, owner.Creature, rawBlock, props, cardModel, null, out _);
+        return (int)Math.Max(0m, num);
+    }
 }

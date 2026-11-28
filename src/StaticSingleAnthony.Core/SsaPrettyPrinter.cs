@@ -3,6 +3,42 @@ using StaticSingleAnthony.IR;
 
 namespace StaticSingleAnthony.Core;
 
+public sealed record SsaOpPreview(
+    int EnchantedAmount,
+    int PreviewAmount,
+    int? CalculatedBaseAmount = null,
+    int? CalculatedPreviewAmount = null,
+    int? DynamicHits = null,
+    int EnchantedBonusOutsideCombat = 0)
+{
+    public string FormatConstValue(bool highlightCombatDiff) =>
+        highlightCombatDiff && PreviewAmount != EnchantedAmount
+            ? $"[{(PreviewAmount > EnchantedAmount ? "green" : "red")}]{PreviewAmount}[/{(PreviewAmount > EnchantedAmount ? "green" : "red")}]"
+            : EnchantedAmount.ToString(CultureInfo.InvariantCulture);
+
+    public string FormatCalculatedValue(bool highlightCombatDiff)
+    {
+        if (CalculatedPreviewAmount is not { } calcPreview)
+            return "";
+        var calcBase = CalculatedBaseAmount ?? calcPreview;
+        return highlightCombatDiff && calcPreview != calcBase
+            ? $"[{(calcPreview > calcBase ? "green" : "red")}]{calcPreview}[/{(calcPreview > calcBase ? "green" : "red")}]"
+            : calcPreview.ToString(CultureInfo.InvariantCulture);
+    }
+}
+
+public sealed class SsaCardPreviewMap(
+    IReadOnlyDictionary<SsaOp, SsaOpPreview> ops,
+    bool inCombat,
+    bool highlightCombatDiff)
+{
+    public IReadOnlyDictionary<SsaOp, SsaOpPreview> Ops { get; } = ops;
+    public bool InCombat { get; } = inCombat;
+    public bool HighlightCombatDiff { get; } = highlightCombatDiff;
+
+    public bool TryGet(SsaOp op, out SsaOpPreview preview) => Ops.TryGetValue(op, out preview!);
+}
+
 /// <summary>
 /// AST/SSA pretty-printer with pure-expression inlining.
 /// Eliminates legacy dummy-0-damage anchors and post-hoc regex sentence rewriting.
@@ -11,18 +47,31 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 {
     private sealed record ExprText(string Zh, string En, bool IsPlural = false);
 
-    public string RenderChinese(SsaCard card, bool includeBuiltInKeywords = true, bool highlightKeywords = false) =>
-        RenderCard(card, chinese: true, includeBuiltInKeywords, highlightKeywords);
+    public string RenderChinese(
+        SsaCard card,
+        bool includeBuiltInKeywords = true,
+        bool highlightKeywords = false,
+        SsaCardPreviewMap? previewMap = null) =>
+        RenderCard(card, chinese: true, includeBuiltInKeywords, highlightKeywords, previewMap);
 
-    public string RenderEnglish(SsaCard card, bool includeBuiltInKeywords = true, bool highlightKeywords = false) =>
-        RenderCard(card, chinese: false, includeBuiltInKeywords, highlightKeywords);
+    public string RenderEnglish(
+        SsaCard card,
+        bool includeBuiltInKeywords = true,
+        bool highlightKeywords = false,
+        SsaCardPreviewMap? previewMap = null) =>
+        RenderCard(card, chinese: false, includeBuiltInKeywords, highlightKeywords, previewMap);
 
     private static string Gold(string text, bool highlight) =>
         !highlight || string.IsNullOrEmpty(text) || text.StartsWith("[gold]", StringComparison.Ordinal)
             ? text
             : $"[gold]{text}[/gold]";
 
-    private string RenderCard(SsaCard card, bool chinese, bool includeBuiltInKeywords = true, bool highlightKeywords = false)
+    private string RenderCard(
+        SsaCard card,
+        bool chinese,
+        bool includeBuiltInKeywords = true,
+        bool highlightKeywords = false,
+        SsaCardPreviewMap? previewMap = null)
     {
         var env = new Dictionary<string, ExprText>(StringComparer.Ordinal)
         {
@@ -72,7 +121,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
         lines.AddRange(RenderPreludeExtraGuards(card.Prelude, env, chinese, highlightKeywords));
         if (card.Passives.Operations.Count > 0)
             lines.AddRange(RenderRegion(card.Passives, env, chinese, highlightKeywords));
-        lines.AddRange(RenderRegion(card.Body, env, chinese, highlightKeywords));
+        lines.AddRange(RenderRegion(card.Body, env, chinese, highlightKeywords, previewMap));
 
         if (includeBuiltInKeywords)
         {
@@ -150,7 +199,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
         SsaRegion region,
         IReadOnlyDictionary<string, ExprText> outerExprs,
         bool chinese,
-        bool highlightKeywords = false)
+        bool highlightKeywords = false,
+        SsaCardPreviewMap? previewMap = null)
     {
         string G(string? text) => Gold(text ?? "", highlightKeywords);
         var exprs = new Dictionary<string, ExprText>(outerExprs, StringComparer.Ordinal);
@@ -530,6 +580,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 
                 case DealDamageOp d:
                 {
+                    var dPrev = previewMap is not null && previewMap.TryGet(d, out var dp) ? dp : null;
                     var tgtZh = d.Target switch
                     {
                         TargetExpr.AllEnemies => "对所有敌人",
@@ -550,8 +601,10 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     if (d.Props == DamageProps.Unblockable)
                     {
                         var evStat = d.Amount is IntExpr.Var uev && FindOpByResult(region, uev.Value.Name) is QueryStatOp { StatId: "event_amount" };
-                        var uAmt = FmtInt(d.Amount, exprs, chinese);
-                        sentences.Add(d.Target switch
+                        var uAmt = d.Amount is IntExpr.Const && dPrev is not null
+                            ? dPrev.FormatConstValue(previewMap!.HighlightCombatDiff)
+                            : FmtInt(d.Amount, exprs, chinese);
+                        var line = d.Target switch
                         {
                             TargetExpr.AllEnemies when evStat => chinese ? "所有敌人失去等量生命。" : "ALL enemies lose that much HP.",
                             TargetExpr.AllEnemies => chinese ? $"所有敌人失去{uAmt}点生命。" : $"ALL enemies lose {uAmt} HP.",
@@ -561,7 +614,10 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                             TargetExpr.AllOtherEnemies => chinese ? $"所有其他敌人失去{uAmt}点生命。" : $"ALL other enemies lose {uAmt} HP.",
                             _ when evStat => chinese ? "该敌人失去等量生命。" : "The enemy loses that much HP.",
                             _ => chinese ? $"该敌人失去{uAmt}点生命。" : $"The enemy loses {uAmt} HP."
-                        });
+                        };
+                        if (d.Amount is not IntExpr.Const)
+                            line = AppendDamagePreviewSuffix(line, dPrev, previewMap, chinese, hpLossOnly: true);
+                        sentences.Add(line);
                         if (d.DealtResult is { } drUnb) exprs[drUnb.Name] = new("所造成伤害", "damage dealt");
                         break;
                     }
@@ -571,9 +627,10 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     {
                         var inp = exprs.GetValueOrDefault(rScale.Input.Name, new(rScale.Input.Name, rScale.Input.Name));
                         var basis = FormatScaleBasis(region, rScale.Input, inp, rScale.Divisor, chinese);
-                        sentences.Add(chinese
+                        var line = chinese
                             ? $"{basis}，{tgtZh}造成{rScale.Multiplier}点伤害。"
-                            : $"Deal {rScale.Multiplier} damage{tgtEn} {basis}.");
+                            : $"Deal {rScale.Multiplier} damage{tgtEn} {basis}.";
+                        sentences.Add(AppendDamagePreviewSuffix(line, dPrev, previewMap, chinese));
                         break;
                     }
 
@@ -586,9 +643,13 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         var basis = FormatScaleBasis(region, addScale.Input, inp, addScale.Divisor, chinese);
                         var hitsTxtZh = d.Hits is IntExpr.Const { Value: > 1 } hc ? $"{hc.Value}次" : "";
                         var hitsTxtEn = d.Hits is IntExpr.Const { Value: > 1 } hce ? $" {hce.Value} times" : "";
-                        sentences.Add(chinese
-                            ? $"{tgtZh}造成{baseAmt.Value}点伤害{hitsTxtZh}。\n{basis}，额外造成{addScale.Multiplier}点伤害。"
-                            : $"Deal {baseAmt.Value} damage{tgtEn}{hitsTxtEn}.\nDeals {addScale.Multiplier} additional damage {basis}.");
+                        var baseStr = dPrev is not null
+                            ? dPrev.FormatConstValue(previewMap!.HighlightCombatDiff && previewMap is { InCombat: false })
+                            : baseAmt.Value.ToString(CultureInfo.InvariantCulture);
+                        var line = chinese
+                            ? $"{tgtZh}造成{baseStr}点伤害{hitsTxtZh}。\n{basis}，额外造成{addScale.Multiplier}点伤害。"
+                            : $"Deal {baseStr} damage{tgtEn}{hitsTxtEn}.\nDeals {addScale.Multiplier} additional damage {basis}.";
+                        sentences.Add(AppendDamagePreviewSuffix(line, dPrev, previewMap, chinese));
                         break;
                     }
                     if (d.Amount is IntExpr.Var dvs
@@ -597,13 +658,19 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     {
                         var inp = exprs.GetValueOrDefault(subScale.Input.Name, new(subScale.Input.Name, subScale.Input.Name));
                         var basis = FormatScaleBasis(region, subScale.Input, inp, subScale.Divisor, chinese);
-                        sentences.Add(chinese
-                            ? $"{tgtZh}造成{subBaseAmt.Value}点伤害。\n{basis}，这张牌的伤害降低{subScale.Multiplier}点。"
-                            : $"Deal {subBaseAmt.Value} damage{tgtEn}.\nDeal {subScale.Multiplier} less damage {basis}.");
+                        var baseStr = dPrev is not null
+                            ? dPrev.FormatConstValue(previewMap!.HighlightCombatDiff && previewMap is { InCombat: false })
+                            : subBaseAmt.Value.ToString(CultureInfo.InvariantCulture);
+                        var line = chinese
+                            ? $"{tgtZh}造成{baseStr}点伤害。\n{basis}，这张牌的伤害降低{subScale.Multiplier}点。"
+                            : $"Deal {baseStr} damage{tgtEn}.\nDeal {subScale.Multiplier} less damage {basis}.";
+                        sentences.Add(AppendDamagePreviewSuffix(line, dPrev, previewMap, chinese));
                         break;
                     }
 
-                    var amtStr = FmtInt(d.Amount, exprs, chinese);
+                    var amtStr = d.Amount is IntExpr.Const && dPrev is not null
+                        ? dPrev.FormatConstValue(previewMap!.HighlightCombatDiff)
+                        : FmtInt(d.Amount, exprs, chinese);
 
                     // Clean multi-hit collapse: AddIntOp(1, Counter | YieldIf) -> "Deal A damage. Attack K additional time(s) ..."
                     if (d.Hits is IntExpr.Var hvAdd
@@ -616,17 +683,23 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                             var extraCount = int.TryParse(extraTxt.Zh, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ec) && ec > 1
                                 ? (chinese ? $"{ec}次" : $"{ec} additional times")
                                 : (chinese ? "1次" : "1 additional time");
-                            sentences.Add(chinese
+                            var line = chinese
                                 ? $"{tgtZh}造成{amtStr}点伤害。\n如果{cy.Zh}，则再造成{extraCount}伤害。"
-                                : $"Deal {amtStr} damage{tgtEn}.\nIf {cy.En}, attack {extraCount}.");
+                                : $"Deal {amtStr} damage{tgtEn}.\nIf {cy.En}, attack {extraCount}.";
+                            if (dPrev?.DynamicHits is { } ch1 && previewMap is { InCombat: true })
+                                line = AppendHitsPreviewSuffix(line, ch1, chinese);
+                            sentences.Add(line);
                             if (d.DealtResult is { } dr1) exprs[dr1.Name] = new("所造成伤害", "damage dealt");
                             break;
                         }
                         var inp = exprs.GetValueOrDefault(ctrVar.Value.Name, new(ctrVar.Value.Name, ctrVar.Value.Name));
                         var basis = FormatScaleBasis(region, ctrVar.Value, inp, 1, chinese);
-                        sentences.Add(chinese
+                        var line2 = chinese
                             ? $"{tgtZh}造成{amtStr}点伤害。\n{basis}，再造成1次伤害。"
-                            : $"Deal {amtStr} damage{tgtEn}.\nAttack 1 additional time {basis}.");
+                            : $"Deal {amtStr} damage{tgtEn}.\nAttack 1 additional time {basis}.";
+                        if (dPrev?.DynamicHits is { } ch2 && previewMap is { InCombat: true })
+                            line2 = AppendHitsPreviewSuffix(line2, ch2, chinese);
+                        sentences.Add(line2);
                         if (d.DealtResult is { } dr2) exprs[dr2.Name] = new("所造成伤害", "damage dealt");
                         break;
                     }
@@ -637,9 +710,12 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     {
                         var inp = exprs.GetValueOrDefault(hvDirect.Value.Name, new(hvDirect.Value.Name, hvDirect.Value.Name));
                         var basis = FormatScaleBasis(region, hvDirect.Value, inp, 1, chinese);
-                        sentences.Add(chinese
+                        var line = chinese
                             ? $"{basis}，{tgtZh}造成{amtStr}点伤害。"
-                            : $"Deal {amtStr} damage{tgtEn} {basis}.");
+                            : $"Deal {amtStr} damage{tgtEn} {basis}.";
+                        if (dPrev?.DynamicHits is { } dh && previewMap is { InCombat: true })
+                            line = AppendHitsPreviewSuffix(line, dh, chinese);
+                        sentences.Add(line);
                         if (d.DealtResult is { } dr3) exprs[dr3.Name] = new("所造成伤害", "damage dealt");
                         break;
                     }
@@ -648,25 +724,32 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     if (d.Amount is IntExpr.Var dvEq && (FindOpByResult(region, dvEq.Value.Name) is DealDamageOp or CustomOp { Namespace: "sts2", Opcode: "shoot_arrow" }
                         || (exprs.TryGetValue(dvEq.Value.Name, out var dvTxt) && dvTxt.Zh == "所造成伤害")))
                     {
-                        sentences.Add(chinese
+                        var eqLine = chinese
                             ? $"{tgtZh}造成等量伤害。"
-                            : $"Deal that much damage{tgtEn}.");
+                            : $"Deal that much damage{tgtEn}.";
+                        sentences.Add(AppendDamagePreviewSuffix(eqLine, dPrev, previewMap, chinese));
                         if (d.DealtResult is { } drEq) exprs[drEq.Name] = new("所造成伤害", "damage dealt");
                         break;
                     }
                     var isExprAmt = d.Amount is IntExpr.Var v && FindOpByResult(region, v.Value.Name) is QueryStatOp or QueryCounterOp or QueryPowerOp;
+                    string dmgLine;
                     if (chinese)
                     {
                         var valZh = isExprAmt ? $"等同于{amtStr}的" : $"{amtStr}点";
                         var hitZh = string.IsNullOrEmpty(hitsStr) ? "" : $"{hitsStr}次";
-                        sentences.Add($"{tgtZh}造成{valZh}伤害{hitZh}。");
+                        dmgLine = $"{tgtZh}造成{valZh}伤害{hitZh}。";
                     }
                     else
                     {
                         var valEn = isExprAmt ? $"damage equal to {amtStr}" : $"{amtStr} damage";
                         var hitEn = string.IsNullOrEmpty(hitsStr) ? "" : $" {hitsStr} times";
-                        sentences.Add($"Deal {valEn}{tgtEn}{hitEn}.");
+                        dmgLine = $"Deal {valEn}{tgtEn}{hitEn}.";
                     }
+                    if (d.Amount is not IntExpr.Const)
+                        dmgLine = AppendDamagePreviewSuffix(dmgLine, dPrev, previewMap, chinese);
+                    else if (d.Hits is not IntExpr.Const && dPrev?.DynamicHits is { } dynH && previewMap is { InCombat: true })
+                        dmgLine = AppendHitsPreviewSuffix(dmgLine, dynH, chinese);
+                    sentences.Add(dmgLine);
                     if (d.DealtResult is { } dealtRes)
                         exprs[dealtRes.Name] = new("所造成伤害", "damage dealt");
                     break;
@@ -674,23 +757,26 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 
                 case GainBlockOp b:
                 {
+                    var bPrev = previewMap is not null && previewMap.TryGet(b, out var bp) ? bp : null;
                     var blkZh = G("格挡");
                     var blkEn = G("Block");
                     if (b.Amount is IntExpr.Var bv && FindOpByResult(region, bv.Value.Name) is RatioScaleOp rScale)
                     {
                         if (rScale.Divisor == 1 && FindOpByResult(region, rScale.Input.Name) is QueryStatOp { StatId: "osty_max_hp" })
                         {
-                            sentences.Add(chinese
+                            var oLine = chinese
                                 ? $"获得等同于{G("奥斯提")}最大生命值{rScale.Multiplier}倍的{blkZh}。"
-                                : $"Gain {blkEn} equal to {rScale.Multiplier} times {G("Osty")}'s Max HP.");
+                                : $"Gain {blkEn} equal to {rScale.Multiplier} times {G("Osty")}'s Max HP.";
+                            sentences.Add(AppendBlockPreviewSuffix(oLine, bPrev, previewMap, chinese, G));
                             break;
                         }
                         var inp = exprs.GetValueOrDefault(rScale.Input.Name, new(rScale.Input.Name, rScale.Input.Name));
                         var basis = FormatScaleBasis(region, rScale.Input, inp, rScale.Divisor, chinese, highlightKeywords);
                         var multTxt = FmtInt(new IntExpr.Const(rScale.Multiplier), exprs, chinese);
-                        sentences.Add(chinese
+                        var rLine = chinese
                             ? $"{basis}，获得{multTxt}点{blkZh}。"
-                            : $"Gain {multTxt} {blkEn} {basis}.");
+                            : $"Gain {multTxt} {blkEn} {basis}.";
+                        sentences.Add(AppendBlockPreviewSuffix(rLine, bPrev, previewMap, chinese, G));
                         break;
                     }
                     if (b.Amount is IntExpr.Var bva
@@ -699,12 +785,18 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     {
                         var inp = exprs.GetValueOrDefault(bAddScale.Input.Name, new(bAddScale.Input.Name, bAddScale.Input.Name));
                         var basis = FormatScaleBasis(region, bAddScale.Input, inp, bAddScale.Divisor, chinese, highlightKeywords);
-                        sentences.Add(chinese
-                            ? $"获得{baseBlk.Value}点{blkZh}。\n{basis}，额外获得{bAddScale.Multiplier}点{blkZh}。"
-                            : $"Gain {baseBlk.Value} {blkEn}.\nGain {bAddScale.Multiplier} additional {blkEn} {basis}.");
+                        var baseStr = bPrev is not null
+                            ? bPrev.FormatConstValue(previewMap!.HighlightCombatDiff && previewMap is { InCombat: false })
+                            : baseBlk.Value.ToString(CultureInfo.InvariantCulture);
+                        var bAddLine = chinese
+                            ? $"获得{baseStr}点{blkZh}。\n{basis}，额外获得{bAddScale.Multiplier}点{blkZh}。"
+                            : $"Gain {baseStr} {blkEn}.\nGain {bAddScale.Multiplier} additional {blkEn} {basis}.";
+                        sentences.Add(AppendBlockPreviewSuffix(bAddLine, bPrev, previewMap, chinese, G));
                         break;
                     }
-                    var amt = FmtInt(b.Amount, exprs, chinese);
+                    var amt = b.Amount is IntExpr.Const && bPrev is not null
+                        ? bPrev.FormatConstValue(previewMap!.HighlightCombatDiff)
+                        : FmtInt(b.Amount, exprs, chinese);
                     if (b.Amount is IntExpr.Var bvEv
                         && FindOpByResult(region, bvEv.Value.Name) is QueryStatOp { StatId: "event_amount" })
                     {
@@ -712,9 +804,12 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         break;
                     }
                     var isStatBlk = b.Amount is IntExpr.Var bvs && FindOpByResult(region, bvs.Value.Name) is QueryStatOp or DealDamageOp or QueryCounterOp;
-                    sentences.Add(isStatBlk
+                    var blkLine = isStatBlk
                         ? (chinese ? $"获得等同于{amt}的{blkZh}。" : $"Gain {blkEn} equal to {amt}.")
-                        : (chinese ? $"获得{amt}点{blkZh}。" : $"Gain {amt} {blkEn}."));
+                        : (chinese ? $"获得{amt}点{blkZh}。" : $"Gain {amt} {blkEn}.");
+                    if (b.Amount is not IntExpr.Const)
+                        blkLine = AppendBlockPreviewSuffix(blkLine, bPrev, previewMap, chinese, G);
+                    sentences.Add(blkLine);
                     break;
                 }
 
@@ -821,6 +916,17 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                 case UpgradeCardsOp up:
                 {
                     var card = ConsumeBagText(up.Cards.Name);
+                    if (i + 1 < region.Operations.Count
+                        && region.Operations[i + 1] is AutoPlayOp nextAuto
+                        && nextAuto.CardOrBag.Name == up.Cards.Name)
+                    {
+                        if (nextAuto.Target is TargetExpr.SelectedEnemy)
+                            sentences.Add(chinese ? $"升级{card.Zh}，并将其对该敌人打出。" : $"Upgrade {card.En}, then play them against that enemy.");
+                        else
+                            sentences.Add(chinese ? $"升级{card.Zh}，并将其打出。" : $"Upgrade {card.En}, then play them.");
+                        i++;
+                        break;
+                    }
                     sentences.Add(chinese ? $"升级{card.Zh}。" : $"Upgrade {card.En}.");
                     break;
                 }
@@ -1333,6 +1439,19 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     var cond = exprs.GetValueOrDefault(ifOp.Condition.Name, new(ifOp.Condition.Name, ifOp.Condition.Name));
                     if (ifOp.Result is { } res)
                     {
+                        if (res.Type == SsaType.Int
+                            && ifOp.Then.Operations is [RatioScaleOp { Multiplier: 2, Divisor: 1 } dblScale, YieldOp dblYield]
+                            && dblYield.Value.Name == dblScale.Result.Name
+                            && ifOp.Else?.Operations is [YieldOp origYield]
+                            && origYield.Value.Name == dblScale.Input.Name)
+                        {
+                            var origText = exprs.GetValueOrDefault(origYield.Value.Name, new("X", "X"));
+                            exprs[res.Name] = origText;
+                            sentences.Add(chinese
+                                ? $"如果{cond.Zh}，则{origText.Zh}翻倍。"
+                                : $"If {cond.En}, double {origText.En}.");
+                            break;
+                        }
                         var thenInner = EvaluateYieldExpr(ifOp.Then, exprs, chinese);
                         var elseInner = ifOp.Else is null ? cond : EvaluateYieldExpr(ifOp.Else, exprs, chinese);
                         exprs[res.Name] = new(
@@ -1340,10 +1459,10 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                             $"({elseInner.En}, or automatically if {cond.En})");
                         break;
                     }
-                    var thenStr = JoinClauses(RenderRegion(ifOp.Then, exprs, chinese, highlightKeywords), chinese);
+                    var thenStr = JoinClauses(RenderRegion(ifOp.Then, exprs, chinese, highlightKeywords, previewMap), chinese);
                     if (ifOp.Else is { Operations.Count: > 0 })
                     {
-                        var elseStr = JoinClauses(RenderRegion(ifOp.Else, exprs, chinese, highlightKeywords), chinese);
+                        var elseStr = JoinClauses(RenderRegion(ifOp.Else, exprs, chinese, highlightKeywords, previewMap), chinese);
                         sentences.Add(chinese
                             ? $"如果{cond.Zh}，则{thenStr}反之，{elseStr}"
                             : $"If {cond.En}, {LowerFirst(thenStr)} Otherwise, {LowerFirst(elseStr)}");
@@ -1366,8 +1485,11 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         && FindOpByResult(region, rhsCond.Value.Name) is IfOp { Result: not null } repCond
                         && rep.Body.Operations is [GainBlockOp rBlk])
                     {
+                        var rPrev = previewMap is not null && previewMap.TryGet(rBlk, out var rp) ? rp : null;
                         var cy = exprs.GetValueOrDefault(repCond.Condition.Name, new(repCond.Condition.Name, repCond.Condition.Name));
-                        var blkAmt = FmtInt(rBlk.Amount, exprs, chinese);
+                        var blkAmt = rBlk.Amount is IntExpr.Const && rPrev is not null
+                            ? rPrev.FormatConstValue(previewMap!.HighlightCombatDiff)
+                            : FmtInt(rBlk.Amount, exprs, chinese);
                         var extraTxt = EvaluateYieldExpr(repCond.Then, exprs, chinese);
                         var extraN = int.TryParse(extraTxt.Zh, NumberStyles.Integer, CultureInfo.InvariantCulture, out var en) ? en : 1;
                         sentences.Add(chinese
@@ -1385,12 +1507,18 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         && rep.Body.Operations is [CustomOp { Namespace: "sts2", Opcode: "vanilla_dmg_op" } ostyVop]
                         && ostyVop.SymbolArgs.GetValueOrDefault("id") == "osty_damage")
                     {
-                        var ostyAmt = ostyVop.IntArgs.TryGetValue("amount", out var oa) ? FmtInt(oa, exprs, chinese) : "0";
+                        var oPrev = previewMap is not null && previewMap.TryGet(ostyVop, out var opv) ? opv : null;
+                        var ostyAmt = ostyVop.IntArgs.TryGetValue("amount", out var oa)
+                            ? (oa is IntExpr.Const && oPrev is not null ? oPrev.FormatConstValue(previewMap!.HighlightCombatDiff) : FmtInt(oa, exprs, chinese))
+                            : "0";
                         var inp = exprs.GetValueOrDefault(rhsCtr.Value.Name, new(rhsCtr.Value.Name, rhsCtr.Value.Name));
                         var basis = FormatScaleBasis(region, rhsCtr.Value, inp, 1, chinese, highlightKeywords);
-                        sentences.Add(chinese
+                        var oLine = chinese
                             ? $"{G("奥斯提")}造成{ostyAmt}点伤害。\n{basis}，额外攻击1次。"
-                            : $"{G("Osty")} deals {ostyAmt} damage.\nAttack 1 additional time {basis}.");
+                            : $"{G("Osty")} deals {ostyAmt} damage.\nAttack 1 additional time {basis}.";
+                        if (oPrev?.DynamicHits is { } oh && previewMap is { InCombat: true })
+                            oLine = AppendHitsPreviewSuffix(oLine, oh, chinese);
+                        sentences.Add(oLine);
                         break;
                     }
                     // Collapse AutoPlay N times cleanly
@@ -1410,7 +1538,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     }
                     else
                     {
-                        var inner = JoinClauses(RenderRegion(rep.Body, exprs, chinese, highlightKeywords), chinese);
+                        var inner = JoinClauses(RenderRegion(rep.Body, exprs, chinese, highlightKeywords, previewMap), chinese);
                         sentences.Add(chinese
                             ? $"重复{times}次：{inner}"
                             : $"Repeat {times} times: {LowerFirst(inner)}");
@@ -1425,7 +1553,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     {
                         [fe.Body.Parameters[0].Name] = new("该牌", "that card")
                     };
-                    var inner = JoinClauses(RenderRegion(fe.Body, innerEnv, chinese, highlightKeywords), chinese);
+                    var inner = JoinClauses(RenderRegion(fe.Body, innerEnv, chinese, highlightKeywords, previewMap), chinese);
                     sentences.Add(chinese
                         ? $"对于{items.Zh}中的每张牌，{inner}"
                         : $"For each card in {items.En}, {LowerFirst(inner)}");
@@ -1662,11 +1790,16 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         && FindOpByResult(region, ova.Value.Name) is AddIntOp { Left: IntExpr.Const ostyBase, Right: IntExpr.Var oRhs }
                         && FindOpByResult(region, oRhs.Value.Name) is RatioScaleOp ostyScale:
                 {
+                    var oPrev = previewMap is not null && previewMap.TryGet(ostyScaled, out var opv) ? opv : null;
                     var inp = exprs.GetValueOrDefault(ostyScale.Input.Name, new(ostyScale.Input.Name, ostyScale.Input.Name));
                     var basis = FormatScaleBasis(region, ostyScale.Input, inp, ostyScale.Divisor, chinese, highlightKeywords);
-                    sentences.Add(chinese
-                        ? $"{G("奥斯提")}造成{ostyBase.Value}点伤害。\n{basis}，额外造成{ostyScale.Multiplier}点伤害。"
-                        : $"{G("Osty")} deals {ostyBase.Value} damage.\nDeals {ostyScale.Multiplier} additional damage {basis}.");
+                    var baseStr = oPrev is not null
+                        ? oPrev.FormatConstValue(previewMap!.HighlightCombatDiff && previewMap is { InCombat: false })
+                        : ostyBase.Value.ToString(CultureInfo.InvariantCulture);
+                    var line = chinese
+                        ? $"{G("奥斯提")}造成{baseStr}点伤害。\n{basis}，额外造成{ostyScale.Multiplier}点伤害。"
+                        : $"{G("Osty")} deals {baseStr} damage.\nDeals {ostyScale.Multiplier} additional damage {basis}.";
+                    sentences.Add(AppendDamagePreviewSuffix(line, oPrev, previewMap, chinese));
                     break;
                 }
 
@@ -1677,24 +1810,81 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         && FindOpByResult(region, osva.Value.Name) is AddIntOp { Left: IntExpr.Const ostyStatBase, Right: IntExpr.Var oStatRhs }
                         && FindOpByResult(region, oStatRhs.Value.Name) is QueryStatOp qsOsty:
                 {
+                    var oPrev = previewMap is not null && previewMap.TryGet(ostyStatScaled, out var opv) ? opv : null;
                     var statTxt = exprs.GetValueOrDefault(qsOsty.Result.Name, new(qsOsty.StatId, qsOsty.StatId));
-                    sentences.Add(chinese
-                        ? $"{G("奥斯提")}造成{ostyStatBase.Value}点伤害（额外附加{statTxt.Zh}）。"
-                        : $"{G("Osty")} deals {ostyStatBase.Value} damage plus {statTxt.En}.");
+                    var baseStr = oPrev is not null
+                        ? oPrev.FormatConstValue(previewMap!.HighlightCombatDiff && previewMap is { InCombat: false })
+                        : ostyStatBase.Value.ToString(CultureInfo.InvariantCulture);
+                    var line = chinese
+                        ? $"{G("奥斯提")}造成{baseStr}点伤害（额外附加{statTxt.Zh}）。"
+                        : $"{G("Osty")} deals {baseStr} damage plus {statTxt.En}.";
+                    sentences.Add(AppendDamagePreviewSuffix(line, oPrev, previewMap, chinese));
                     break;
                 }
 
                 case CustomOp cu when registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var chHandler):
+                {
                     if (cu.Result is { } cuRes)
                         exprs[cuRes.Name] = new("所造成伤害", "damage dealt");
-                    sentences.Add(chinese
-                        ? chHandler.RenderChinese(cu, e => FmtInt(e, exprs, true), r => JoinClauses(RenderRegion(r, exprs, true, highlightKeywords), true))
-                        : chHandler.RenderEnglish(cu, e => FmtInt(e, exprs, false), r => JoinClauses(RenderRegion(r, exprs, false, highlightKeywords), false)));
+                    var cPrev = previewMap is not null && previewMap.TryGet(cu, out var cpv) ? cpv : null;
+                    var cuConstExpr = cu.IntArgs.TryGetValue("amount", out var cua) && cua is IntExpr.Const ? cua : null;
+                    string FmtCuInt(IntExpr e, bool zh) =>
+                        cPrev is not null && ReferenceEquals(e, cuConstExpr)
+                            ? cPrev.FormatConstValue(previewMap!.HighlightCombatDiff)
+                            : FmtInt(e, exprs, zh);
+                    var cuLine = chinese
+                        ? chHandler.RenderChinese(cu, e => FmtCuInt(e, true), r => JoinClauses(RenderRegion(r, exprs, true, highlightKeywords, previewMap), true))
+                        : chHandler.RenderEnglish(cu, e => FmtCuInt(e, false), r => JoinClauses(RenderRegion(r, exprs, false, highlightKeywords, previewMap), false));
+                    if (cuConstExpr is null)
+                        cuLine = AppendDamagePreviewSuffix(cuLine, cPrev, previewMap, chinese);
+                    sentences.Add(cuLine);
                     break;
+                }
             }
         }
         return sentences;
     }
+
+    private static string AppendDamagePreviewSuffix(
+        string text,
+        SsaOpPreview? prev,
+        SsaCardPreviewMap? map,
+        bool chinese,
+        bool hpLossOnly = false)
+    {
+        if (map is { InCombat: true } && prev?.CalculatedPreviewAmount is not null)
+        {
+            var calc = prev.FormatCalculatedValue(map.HighlightCombatDiff);
+            if (hpLossOnly)
+                return chinese ? $"{text}\n（失去{calc}点生命。）" : $"{text}\n(Loses {calc} HP.)";
+            if (prev.DynamicHits is { } dynHits)
+                return chinese ? $"{text}\n（造成{calc}点伤害 × {dynHits}。）" : $"{text}\n(Deals {calc} damage × {dynHits}.)";
+            return chinese ? $"{text}\n（造成{calc}点伤害。）" : $"{text}\n(Deals {calc} damage.)";
+        }
+        if (map is { InCombat: false } && prev is { EnchantedBonusOutsideCombat: > 0 })
+            return chinese ? $"{text}（附魔 +{prev.EnchantedBonusOutsideCombat}）" : $"{text} (+{prev.EnchantedBonusOutsideCombat} enchanted)";
+        return text;
+    }
+
+    private static string AppendBlockPreviewSuffix(
+        string text,
+        SsaOpPreview? prev,
+        SsaCardPreviewMap? map,
+        bool chinese,
+        Func<string?, string> gold)
+    {
+        if (map is { InCombat: true } && prev?.CalculatedPreviewAmount is not null)
+        {
+            var calc = prev.FormatCalculatedValue(map.HighlightCombatDiff);
+            return chinese ? $"{text}\n（获得{calc}点{gold("格挡")}。）" : $"{text}\n(Gains {calc} {gold("Block")}.)";
+        }
+        if (map is { InCombat: false } && prev is { EnchantedBonusOutsideCombat: > 0 })
+            return chinese ? $"{text}（附魔 +{prev.EnchantedBonusOutsideCombat}）" : $"{text} (+{prev.EnchantedBonusOutsideCombat} enchanted)";
+        return text;
+    }
+
+    private static string AppendHitsPreviewSuffix(string text, int hits, bool chinese) =>
+        chinese ? $"{text}\n（攻击{hits}次。）" : $"{text}\n(Hits {hits} times.)";
 
     private ExprText EvaluateYieldExpr(SsaRegion region, IReadOnlyDictionary<string, ExprText> outerExprs, bool chinese)
     {
@@ -1910,6 +2100,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
         (ZoneId.Discard, false) => "Discard Pile",
         (ZoneId.Exhaust, true) => "消耗牌堆",
         (ZoneId.Exhaust, false) => "Exhaust Pile",
+        (ZoneId.AllCombatPiles, true) => "抽牌堆、手牌和弃牌堆",
+        (ZoneId.AllCombatPiles, false) => "Draw Pile, Hand, and Discard Pile",
         _ => zone.ToString()
     };
 

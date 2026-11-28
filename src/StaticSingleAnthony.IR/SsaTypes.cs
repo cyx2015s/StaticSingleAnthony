@@ -54,7 +54,8 @@ public enum ZoneId
     Draw,
     Discard,
     Exhaust,
-    Play
+    Play,
+    AllCombatPiles
 }
 
 public enum DamageProps

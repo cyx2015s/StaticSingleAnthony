@@ -4362,6 +4362,357 @@ Console.WriteLine("\n=== 14. Multi-Order (0-3 + Meta) & 3-Horizon Cost Model Cal
     Console.WriteLine($"[Section 14] ArbBurst raw S/M/L = {arbBd.Horizons!.Value.ShortScore:F0}/{arbBd.Horizons!.Value.MidScore:F0}/{arbBd.Horizons!.Value.LongScore:F0} -> reconciled S/M/L = {recArbBd.Horizons!.Value.ShortScore:F0}/{recArbBd.Horizons!.Value.MidScore:F0}/{recArbBd.Horizons!.Value.LongScore:F0}");
 }
 
+
+// =========================================================================
+// 15. EveryNAmount (Spend N Energy) & Power-Played Trigger (FreeChaos Global vs Vanilla Class-Scoped)
+// =========================================================================
+Console.WriteLine("\n=== 15. Spend-N-Energy & Power-Played Triggers (FreeChaos vs VanillaCurated) ===");
+{
+    var s15Reg = SsaExtensionRegistry.CreateWithBuiltIns();
+    var s15Cost = new SsaCostModel(s15Reg);
+    var s15Print = new SsaPrettyPrinter(s15Reg);
+    var s15Interp = new SsaInterpreter(s15Reg);
+    var pSelf = new TargetExpr.PlayerSelf();
+
+    // 15.1 EventCadenceKind.EveryNAmount: build, validate, render ZH/EN, and execute cumulative carry-over
+    var spend4Op = SsaEventTriggerComposer.BuildGuardedEventOp(
+        s15Reg.Events["energy_spent"],
+        EventLifetime.Combat,
+        [new GainBlockOp(pSelf, new IntExpr.Const(6), DamageProps.Unpowered)],
+        p => $"%{p}",
+        cadence: EventCadenceKind.EveryNAmount,
+        cadenceCount: 4);
+    var spend4Card = new SsaCard(
+        new CardShell("test_spend4", "能量节拍", "Energy Cadence", 1, CardType.Power, TargetMode.Other, CardRarity.Uncommon, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(spend4Op));
+    Assert(SsaValidator.Validate(spend4Card).IsValid, "EveryNAmount spend-4-energy Power must validate.");
+    var sp4Zh = s15Print.RenderChinese(spend4Card);
+    var sp4En = s15Print.RenderEnglish(spend4Card);
+    Assert(sp4Zh.Contains("每花费4点能量", StringComparison.Ordinal) && sp4En.Contains("spend 4 Energy", StringComparison.Ordinal),
+        $"EveryNAmount rendering mismatch: ZH={sp4Zh} | EN={sp4En}");
+
+    var spState = new MockCombatState { Enemies = { new MockActor("Dummy", 80, 80) } };
+    spState.Player.AddResource("energy", 10);
+    var spInst = new MockCardInstance(spend4Card) { CurrentZone = ZoneId.Hand };
+    spState.Player.Hand.Add(spInst);
+    s15Interp.PlayCard(spState, spInst, null);
+    s15Interp.DispatchEvent(spState, "energy_spent", null, spState.Player.Actor, sourcePlayId: 10, eventAmount: 2);
+    Assert(spState.Player.Actor.Block == 0, $"After spending 2/4 Energy, expected 0 block (got {spState.Player.Actor.Block}).");
+    s15Interp.DispatchEvent(spState, "energy_spent", null, spState.Player.Actor, sourcePlayId: 11, eventAmount: 2);
+    Assert(spState.Player.Actor.Block == 6, $"After spending 4/4 Energy, expected 6 block (got {spState.Player.Actor.Block}).");
+    s15Interp.DispatchEvent(spState, "energy_spent", null, spState.Player.Actor, sourcePlayId: 12, eventAmount: 5);
+    Assert(spState.Player.Actor.Block == 12, $"After spending +5 Energy (1 trigger, 1 remainder), expected 12 block (got {spState.Player.Actor.Block}).");
+
+    // 15.2 VanillaCurated isolation: Ironclad must NOT get energy_spent or power-played triggers
+    var vanillaIron = new SsaSynthesizer(s15Reg, s15Cost, seed: 777).GenerateCharacterPool(CharacterPoolProfile.Ironclad);
+    var ironEnergySpent = vanillaIron.Entries.Count(e =>
+        e.BaseCard.Body.Operations.OfType<OnEventOp>().Any(ev => ev.EventId == "energy_spent"));
+    var ironPowerPred = vanillaIron.Entries.Count(e =>
+        e.BaseCard.Body.Operations.OfType<OnEventOp>().Any(ev =>
+            ev.EventId == "card_played" && ev.Body.Operations.OfType<CheckCardOp>().Any(c => c.PredicateId == "power")));
+    Assert(ironEnergySpent == 0 && ironPowerPred == 0,
+        $"VanillaCurated Ironclad must keep energy_spent & power-played class-scoped (got energy_spent={ironEnergySpent}, power_played={ironPowerPred}).");
+
+    // 15.3 FreeChaos unlock across non-Regent / non-Defect characters (Ironclad across 6 seeds)
+    var chaosEnergyHits = 0;
+    var chaosPowerHits = 0;
+    foreach (var seed in new[] { 11, 22, 33, 44, 55, 66 })
+    {
+        var chaosProf = CharacterPoolProfile.Ironclad with
+        {
+            Frequency = CharacterFrequencyConfig.Default with { FreedomMode = SynthesisFreedomMode.FreeChaos, StrictAllowlists = false }
+        };
+        var gen = new SsaSynthesizer(s15Reg, s15Cost, seed: seed).GenerateCharacterPool(chaosProf);
+        foreach (var e in gen.Entries)
+        {
+            if (e.BaseCard.Body.Operations.OfType<OnEventOp>().Any(ev => ev.EventId == "energy_spent"))
+                chaosEnergyHits++;
+            if (e.BaseCard.Body.Operations.OfType<OnEventOp>().Any(ev =>
+                ev.EventId == "card_played" && ev.Body.Operations.OfType<CheckCardOp>().Any(c => c.PredicateId == "power")))
+                chaosPowerHits++;
+        }
+    }
+    Assert(chaosEnergyHits > 0 && chaosPowerHits > 0,
+        $"FreeChaos Ironclad must synthesize both energy_spent and power-played triggers across 6 seeds (energy={chaosEnergyHits}, power={chaosPowerHits}).");
+    Console.WriteLine($"[Section 15] Spend4 ZH: {sp4Zh} | EN: {sp4En}");
+    Console.WriteLine($"[Section 15] 6-seed FreeChaos Ironclad hits: energy_spent={chaosEnergyHits}, power_played={chaosPowerHits}");
+}
+
+
+// =========================================================================
+// 16. AllCombatPiles Status Exhaust (Flak Cannon), Exhaust AutoPlay (Eidolon/KnifeTrap) & UpgradeBeforeAutoPlay
+// =========================================================================
+Console.WriteLine("\n=== 16. AllCombatPiles Exhaust, Exhaust AutoPlay & KnifeTrap+ Upgrade ===");
+{
+    var s16Reg = SsaExtensionRegistry.CreateWithBuiltIns();
+    var s16Cost = new SsaCostModel(s16Reg);
+    var s16Print = new SsaPrettyPrinter(s16Reg);
+    var s16Interp = new SsaInterpreter(s16Reg);
+    var s16Upg = new SsaUpgradeRewriter(s16Reg, s16Cost);
+
+    var defectByEn = DefectCatalog.BuildAll().ToDictionary(c => c.Shell.EnglishTitle, c => c, StringComparer.Ordinal);
+    var silentByEn = SilentCatalog.BuildAll().ToDictionary(c => c.Shell.EnglishTitle, c => c, StringComparer.Ordinal);
+    var necroByEn = NecrobinderCatalog.BuildAll().ToDictionary(c => c.Shell.EnglishTitle, c => c, StringComparer.Ordinal);
+
+    // 16.1 Flak Cannon: exhausts Status cards from Draw + Hand + Discard (AllCombatPiles)
+    var flak = defectByEn["Flak Cannon"];
+    Assert(SsaValidator.Validate(flak).IsValid, "Flak Cannon with AllCombatPiles must validate.");
+    var flakZh = s16Print.RenderChinese(flak);
+    var flakEn = s16Print.RenderEnglish(flak);
+    Assert(flakZh.Contains("抽牌堆、手牌和弃牌堆", StringComparison.Ordinal) && flakEn.Contains("Draw Pile, Hand, and Discard Pile", StringComparison.Ordinal),
+        $"Flak Cannon AllCombatPiles rendering mismatch: ZH={flakZh} | EN={flakEn}");
+
+    var burnCard = new SsaCard(
+        new CardShell("status_burn", "灼伤", "Burn", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [CardKeyword.Unplayable], ["status"]),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps());
+    var flakState = new MockCombatState { Enemies = { new MockActor("Dummy", 100, 100) } };
+    flakState.Player.AddResource("energy", 5);
+    var flakInst = new MockCardInstance(flak) { CurrentZone = ZoneId.Hand };
+    flakState.Player.Hand.Add(flakInst);
+    flakState.Player.Draw.Add(new MockCardInstance(burnCard) { CurrentZone = ZoneId.Draw });
+    flakState.Player.Hand.Add(new MockCardInstance(burnCard) { CurrentZone = ZoneId.Hand });
+    flakState.Player.Discard.Add(new MockCardInstance(burnCard) { CurrentZone = ZoneId.Discard });
+    s16Interp.PlayCard(flakState, flakInst, null);
+    Assert(flakState.Player.Exhaust.Count == 3 && flakState.Enemies[0].Hp == 76,
+        $"Flak Cannon must exhaust all 3 Status cards across Draw/Hand/Discard and deal 3*8=24 dmg (exhaust={flakState.Player.Exhaust.Count}, hp={flakState.Enemies[0].Hp}).");
+
+    // 16.2 Knife Trap -> Knife Trap+ (UpgradeBeforeAutoPlay: Upgrade all Shivs in Exhaust Pile, then play them)
+    var knifeTrap = silentByEn["Knife Trap"];
+    var ktUpgs = s16Upg.GenerateCandidates(knifeTrap);
+    var ktPlus = ktUpgs.FirstOrDefault(u => u.RewriteKind == "UpgradeBeforeAutoPlay");
+    Assert(ktPlus is not null, "Knife Trap must generate UpgradeBeforeAutoPlay candidate (Knife Trap+).");
+    var ktPlusZh = s16Print.RenderChinese(ktPlus!.UpgradedCard);
+    var ktPlusEn = s16Print.RenderEnglish(ktPlus.UpgradedCard);
+    Assert(ktPlusZh.Contains("升级", StringComparison.Ordinal) && ktPlusZh.Contains("消耗牌堆", StringComparison.Ordinal) && ktPlusZh.Contains("小刀", StringComparison.Ordinal),
+        $"Knife Trap+ ZH mismatch: {ktPlusZh}");
+    Assert(ktPlusEn.Contains("Upgrade", StringComparison.Ordinal) && ktPlusEn.Contains("Exhaust Pile", StringComparison.Ordinal) && ktPlusEn.Contains("Shiv", StringComparison.Ordinal),
+        $"Knife Trap+ EN mismatch: {ktPlusEn}");
+
+    // Verify Eidolon renders cleanly
+    var eidolon = necroByEn["Eidolon"];
+    var eidZh = s16Print.RenderChinese(eidolon);
+    Assert(eidZh.Contains("消耗牌堆", StringComparison.Ordinal) && eidZh.Contains("虚无", StringComparison.Ordinal),
+        $"Eidolon ZH mismatch: {eidZh}");
+
+    // 16.3 Validator rejects MoveCardsOp targeting AllCombatPiles
+    var badMoveCard = new SsaCard(
+        new CardShell("test_bad_mv", "非法移动", "Bad Move", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new FilterZoneOp(ZoneId.Hand, "any", new SsaValue("%b", SsaType.CardBag)),
+            new MoveCardsOp(new SsaValue("%b", SsaType.CardBag), ZoneId.AllCombatPiles)));
+    Assert(!SsaValidator.Validate(badMoveCard).IsValid, "MoveCardsOp to ZoneId.AllCombatPiles must fail validation.");
+
+    // 16.4 FreeChaos synthesis across non-Defect/non-Silent/non-Necrobinder (Ironclad) hits both new patterns
+    var fcAllPilesHits = 0;
+    var fcExhAutoHits = 0;
+    foreach (var seed in new[] { 101, 202, 303, 404, 505, 606, 707, 808 })
+    {
+        var chaosProf = CharacterPoolProfile.Ironclad with
+        {
+            Frequency = CharacterFrequencyConfig.Default with { FreedomMode = SynthesisFreedomMode.FreeChaos, StrictAllowlists = false }
+        };
+        var gen = new SsaSynthesizer(s16Reg, s16Cost, seed: seed).GenerateCharacterPool(chaosProf);
+        foreach (var e in gen.Entries)
+        {
+            if (e.BaseCard.Body.Operations.OfType<FilterZoneOp>().Any(f => f.Zone == ZoneId.AllCombatPiles)
+                || e.BaseCard.Body.Operations.OfType<SelectCardsOp>().Any(sc => sc.Zone == ZoneId.AllCombatPiles))
+                fcAllPilesHits++;
+            if (e.BaseCard.Body.Operations.OfType<FilterZoneOp>().Any(f => f.Zone == ZoneId.Exhaust)
+                && e.BaseCard.Body.Operations.OfType<AutoPlayOp>().Any())
+                fcExhAutoHits++;
+        }
+    }
+    Assert(fcAllPilesHits > 0 && fcExhAutoHits > 0,
+        $"FreeChaos Ironclad must synthesize both AllCombatPiles exhaust and Exhaust-pile AutoPlay across 8 seeds (allPiles={fcAllPilesHits}, exhAuto={fcExhAutoHits}).");
+    Console.WriteLine($"[Section 16] FlakCannon ZH: {flakZh}");
+    Console.WriteLine($"[Section 16] KnifeTrap+ ZH: {ktPlusZh} | EN: {ktPlusEn}");
+    Console.WriteLine($"[Section 16] 8-seed FreeChaos Ironclad hits: AllCombatPiles={fcAllPilesHits}, ExhaustAutoPlay={fcExhAutoHits}");
+}
+
+
+// =========================================================================
+// 17. 9 Decomposed Vanilla Mechanics, Pure SSA HeavenlyDrill & Positive/Negative Fill-Hand Valuation
+// =========================================================================
+Console.WriteLine("\n=== 17. 9 Decomposed Mechanics, HeavenlyDrill Pure SSA & Positive/Negative Fill-Hand ===");
+{
+    var s17Reg = SsaExtensionRegistry.CreateWithBuiltIns();
+    var s17Cost = new SsaCostModel(s17Reg);
+    var s17Print = new SsaPrettyPrinter(s17Reg);
+    var s17Interp = new SsaInterpreter(s17Reg);
+    var pSelf = new TargetExpr.PlayerSelf();
+
+    // 17.1 Positive vs Negative Fill-Hand valuation
+    var hsPos = new SsaValue("%hs_p", SsaType.Int);
+    var bPos = new SsaValue("%fb_p", SsaType.CardBag);
+    var fillShiv = new SsaCard(
+        new CardShell("test_fill_shiv", "满手飞刀", "Fill Shivs", 2, CardType.Skill, TargetMode.Other, CardRarity.Rare, [CardKeyword.Exhaust], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new QueryStatOp(pSelf, "hand_space", hsPos),
+            new InstantiateTokenOp("shiv", null, false, new IntExpr.Var(hsPos), bPos),
+            new MoveCardsOp(bPos, ZoneId.Hand)));
+    var fillDebris = new SsaCard(
+        new CardShell("test_fill_debris", "满手碎片", "Fill Debris", 1, CardType.Skill, TargetMode.Other, CardRarity.Rare, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new GainBlockOp(pSelf, new IntExpr.Const(24), DamageProps.Powered),
+            new QueryStatOp(pSelf, "hand_space", hsPos),
+            new InstantiateTokenOp("debris", null, false, new IntExpr.Var(hsPos), bPos),
+            new MoveCardsOp(bPos, ZoneId.Hand)));
+    var shivBd = s17Cost.EvaluateDetailed(fillShiv);
+    var debrisBd = s17Cost.EvaluateDetailed(fillDebris);
+    Assert(shivBd.Orders is { Order1Positive: > 1000.0 } && shivBd.NormalizedValue > 600.0,
+        $"Positive Fill-Hand (Shivs) must have positive Order-1 value (O1+={shivBd.Orders?.Order1Positive:F1}, norm={shivBd.NormalizedValue:F1}).");
+    Assert(debrisBd.Orders is { Order2Negative: > 400.0 } && debrisBd.DownsideMultiplier >= 2.9,
+        $"Negative Fill-Hand (Debris) must carry 3x downside + Order-2 negative (O2-={debrisBd.Orders?.Order2Negative:F1}, mult={debrisBd.DownsideMultiplier:F2}).");
+
+    // 17.2 Heavenly Drill pure SSA: X=3 -> 3 hits (24 dmg); X=4 -> doubled to 8 hits (64 dmg)!
+    var regentByEn = RegentCatalog.BuildAll().ToDictionary(c => c.Shell.EnglishTitle, c => c, StringComparer.Ordinal);
+    var hd = regentByEn["Heavenly Drill"];
+    Assert(SsaValidator.Validate(hd).IsValid, "Pure SSA Heavenly Drill must validate cleanly.");
+    var hdZh = s17Print.RenderChinese(hd);
+    var hdEn = s17Print.RenderEnglish(hd);
+    Assert(hdZh.Contains("翻倍", StringComparison.Ordinal) && hdEn.Contains("double", StringComparison.OrdinalIgnoreCase),
+        $"Heavenly Drill pure SSA rendering mismatch: ZH={hdZh} | EN={hdEn}");
+
+    var hdState3 = new MockCombatState { Enemies = { new MockActor("Dummy", 100, 100) } };
+    // MockCombatState starts with Energy == 3
+    var hdInst3 = new MockCardInstance(hd) { CurrentZone = ZoneId.Hand };
+    hdState3.Player.Hand.Add(hdInst3);
+    s17Interp.PlayCard(hdState3, hdInst3, hdState3.Enemies[0]);
+    Assert(hdState3.Enemies[0].Hp == 76, $"Heavenly Drill at X=3 must deal 8*3=24 dmg (hp={hdState3.Enemies[0].Hp}).");
+
+    var hdState4 = new MockCombatState { Enemies = { new MockActor("Dummy", 100, 100) } };
+    hdState4.Player.AddResource("energy", 1); // 3 + 1 == 4
+    var hdInst4 = new MockCardInstance(hd) { CurrentZone = ZoneId.Hand };
+    hdState4.Player.Hand.Add(hdInst4);
+    s17Interp.PlayCard(hdState4, hdInst4, hdState4.Enemies[0]);
+    Assert(hdState4.Enemies[0].Hp == 36, $"Heavenly Drill at X=4 must double to 8*8=64 dmg (hp={hdState4.Enemies[0].Hp}).");
+
+    // 17.3 FreeChaos synthesis coverage across 8 seeds for the newly added primitives
+    int hitsUproar = 0, hitsAllForOne = 0, hitsThrash = 0, hitsNightmare = 0, hitsDecisions = 0, hitsNoReplay = 0, hitsPosFill = 0, hitsTarot = 0;
+    foreach (var seed in new[] { 11, 22, 33, 44, 55, 66, 77, 88 })
+    {
+        var chaosProf = CharacterPoolProfile.Ironclad with
+        {
+            Frequency = CharacterFrequencyConfig.Default with { FreedomMode = SynthesisFreedomMode.FreeChaos, StrictAllowlists = false }
+        };
+        var gen = new SsaSynthesizer(s17Reg, s17Cost, seed: seed).GenerateCharacterPool(chaosProf);
+        foreach (var e in gen.Entries)
+        {
+            var ops = e.BaseCard.Body.Operations;
+            if (ops.OfType<SampleZoneOp>().Any(o => o.Zone == ZoneId.Draw) && ops.OfType<AutoPlayOp>().Any()) hitsUproar++;
+            if (ops.OfType<FilterZoneOp>().Any(o => o.Zone == ZoneId.Discard && o.PredicateId == "zero_cost")) hitsAllForOne++;
+            if (ops.OfType<ForEachOp>().Any(f => f.Body.Operations.OfType<QueryStatOp>().Any(q => q.StatId == "base_damage"))) hitsThrash++;
+            if (ops.OfType<CloneCardOp>().Any() || ops.OfType<OnEventOp>().Any(ev => ev.Body.Operations.OfType<CloneCardOp>().Any())) hitsNightmare++;
+            if (ops.OfType<RepeatOp>().Any(r => r.Body.Operations.OfType<AutoPlayOp>().Any())) hitsDecisions++;
+            if (ops.OfType<SampleZoneOp>().Any(o => o.PredicateId == "no_replay") && ops.OfType<ModifyCardOp>().Any(m => m.Kind == CardModKind.AddReplay)) hitsNoReplay++;
+            if (ops.OfType<QueryStatOp>().Any(q => q.StatId == "hand_space") && ops.OfType<InstantiateTokenOp>().Any(t => s17Reg.Tokens.TryGetValue(t.TokenId, out var td) && td.BaseValue > 0)) hitsPosFill++;
+            if (ops.OfType<SamplePoolOp>().Any(sp => sp.PoolId == "tarot_pool")) hitsTarot++;
+        }
+    }
+    Assert(hitsUproar > 0 && hitsAllForOne > 0 && hitsThrash > 0 && hitsNightmare > 0 && hitsNoReplay > 0 && hitsPosFill > 0 && hitsTarot > 0,
+        $"FreeChaos 8-seed synthesis missing mechanics: Uproar={hitsUproar}, AllForOne={hitsAllForOne}, Thrash={hitsThrash}, Nightmare={hitsNightmare}, Decisions={hitsDecisions}, NoReplay={hitsNoReplay}, PosFill={hitsPosFill}, Tarot={hitsTarot}");
+    Console.WriteLine($"[Section 17] HeavenlyDrill ZH: {hdZh} | EN: {hdEn}");
+    Console.WriteLine($"[Section 17] FillShiv norm={shivBd.NormalizedValue:F0} vs FillDebris mult={debrisBd.DownsideMultiplier:F2}");
+    Console.WriteLine($"[Section 17] 8-seed FreeChaos hits: Uproar={hitsUproar}, AllForOne={hitsAllForOne}, Thrash={hitsThrash}, Nightmare={hitsNightmare}, Decisions={hitsDecisions}, NoReplay={hitsNoReplay}, PosFill={hitsPosFill}, Tarot={hitsTarot}");
+}
+
+// =========================================================================
+// 18. Enchantment Value Resolution & Live Dynamic Damage/Block Preview Overlay
+// =========================================================================
+Console.WriteLine("\n=== 18. Enchantment Preview & Dynamic Expression Result Rendering ===");
+{
+    var s18Reg = SsaExtensionRegistry.CreateWithBuiltIns();
+    var s18Print = new SsaPrettyPrinter(s18Reg);
+
+    // 18.1 Constant Block card with Nimble (+2) outside combat (enchanted white) vs enchantment preview (green)
+    var defOp = new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(5), DamageProps.Powered);
+    var defCard = new SsaCard(
+        new CardShell("test_def", "防御测试", "Defend Test", 1, CardType.Skill, TargetMode.Other, CardRarity.Basic, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(defOp));
+    var nimbleMap = new SsaCardPreviewMap(
+        new Dictionary<SsaOp, SsaOpPreview>(ReferenceEqualityComparer.Instance) { [defOp] = new(7, 7) },
+        inCombat: false,
+        highlightCombatDiff: false);
+    var nimbleTextZh = SsaCardDescriptionFormatter.FormatForSts2(defCard, s18Print, s18Reg, chinese: true, previewMap: nimbleMap);
+    Assert(nimbleTextZh.Contains("获得7点[gold]格挡[/gold]", StringComparison.Ordinal) && !nimbleTextZh.Contains("[green]7", StringComparison.Ordinal),
+        $"Enchanted outside combat must show plain 7 Block: {nimbleTextZh}");
+
+    var nimblePreviewMap = new SsaCardPreviewMap(
+        new Dictionary<SsaOp, SsaOpPreview>(ReferenceEqualityComparer.Instance) { [defOp] = new(5, 7) },
+        inCombat: false,
+        highlightCombatDiff: true);
+    var nimblePrevEn = SsaCardDescriptionFormatter.FormatForSts2(defCard, s18Print, s18Reg, chinese: false, previewMap: nimblePreviewMap);
+    Assert(nimblePrevEn.Contains("Gain [green]7[/green] [gold]Block[/gold]", StringComparison.Ordinal),
+        $"Enchantment preview must highlight new Block value in green: {nimblePrevEn}");
+
+    // 18.2 Bully-style scaled attack: base 4 (+3 Sharp = 7), +2 per Vulnerable (target=3 -> 13 raw, 13+3=16 w/ Sharp -> 24 w/ Vuln -> [green]24[/green])
+    var pTgt = new TargetExpr.SelectedEnemy(new("%target", SsaType.Actor));
+    var pVuln = new SsaValue("%pvuln", SsaType.Int);
+    var pExtra = new SsaValue("%pextra", SsaType.Int);
+    var pTotal = new SsaValue("%ptotal", SsaType.Int);
+    var bullyDmgOp = new DealDamageOp(pTgt, new IntExpr.Var(pTotal), new IntExpr.Const(1, false), DamageProps.Powered);
+    var bullyCard = new SsaCard(
+        new CardShell("test_bully", "欺凌测试", "Bully Test", 0, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Uncommon, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+        SsaRegion.FromOps(
+            new QueryPowerOp(pTgt, "vulnerable", pVuln),
+            new RatioScaleOp(pVuln, 2, 1, pExtra),
+            new AddIntOp(new IntExpr.Const(4), new IntExpr.Var(pExtra), pTotal),
+            bullyDmgOp));
+    var bullyMap = new SsaCardPreviewMap(
+        new Dictionary<SsaOp, SsaOpPreview>(ReferenceEqualityComparer.Instance)
+        {
+            [bullyDmgOp] = new(7, 7, CalculatedBaseAmount: 13, CalculatedPreviewAmount: 24)
+        },
+        inCombat: true,
+        highlightCombatDiff: true);
+    var bullyZh = SsaCardDescriptionFormatter.FormatForSts2(bullyCard, s18Print, s18Reg, chinese: true, previewMap: bullyMap);
+    var bullyEn = SsaCardDescriptionFormatter.FormatForSts2(bullyCard, s18Print, s18Reg, chinese: false, previewMap: bullyMap);
+    Assert(bullyZh.Contains("造成7点伤害", StringComparison.Ordinal) && bullyZh.Contains("（造成[green]24[/green]点伤害。）", StringComparison.Ordinal),
+        $"Bully-style target preview ZH mismatch: {bullyZh}");
+    Assert(bullyEn.Contains("Deal 7 damage", StringComparison.Ordinal) && bullyEn.Contains("(Deals [green]24[/green] damage.)", StringComparison.Ordinal),
+        $"Bully-style target preview EN mismatch: {bullyEn}");
+
+    // 18.3 BodySlam-style expression preview in combat (red when weakened below enchanted base) + Enchanted upgrade diff preservation
+    var blkVar = new SsaValue("%blk", SsaType.Int);
+    var slamDmgOp = new DealDamageOp(pTgt, new IntExpr.Var(blkVar), new IntExpr.Const(1, false), DamageProps.Powered);
+    var slamCard = new SsaCard(
+        new CardShell("test_slam", "冲撞测试", "Slam Test", 1, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+        SsaRegion.FromOps(new QueryStatOp(new TargetExpr.PlayerSelf(), "block", blkVar), slamDmgOp));
+    var slamMap = new SsaCardPreviewMap(
+        new Dictionary<SsaOp, SsaOpPreview>(ReferenceEqualityComparer.Instance)
+        {
+            [slamDmgOp] = new(16, 16, CalculatedBaseAmount: 16, CalculatedPreviewAmount: 12)
+        },
+        inCombat: true,
+        highlightCombatDiff: true);
+    var slamZh = SsaCardDescriptionFormatter.FormatForSts2(slamCard, s18Print, s18Reg, chinese: true, previewMap: slamMap);
+    Assert(slamZh.Contains("（造成[red]12[/red]点伤害。）", StringComparison.Ordinal),
+        $"Weakened dynamic preview must highlight red: {slamZh}");
+
+    var defUpOp = new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(8), DamageProps.Powered);
+    var defUpCard = defCard with { Body = SsaRegion.FromOps(defUpOp) };
+    var nimbleUpMap = new SsaCardPreviewMap(
+        new Dictionary<SsaOp, SsaOpPreview>(ReferenceEqualityComparer.Instance) { [defUpOp] = new(10, 10) },
+        inCombat: false,
+        highlightCombatDiff: false);
+    var enchUpgDiff = SsaCardDescriptionFormatter.FormatForSts2(
+        defUpCard, s18Print, s18Reg, chinese: true,
+        baseCardForUpgradeDiff: defCard, highlightChanges: true,
+        previewMap: nimbleUpMap, basePreviewMap: nimbleMap);
+    Assert(enchUpgDiff.Contains("获得[green]10[/green]点[gold]格挡[/gold]", StringComparison.Ordinal),
+        $"Upgrade preview on Nimble+2 card must diff 7 -> [green]10[/green]: {enchUpgDiff}");
+
+    Console.WriteLine($"[Section 18] Bully ZH: {bullyZh.Replace("\n", " / ")} | Enchanted Upgrade Diff: {enchUpgDiff}");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 if (args.Contains("--dump-pool"))
 {

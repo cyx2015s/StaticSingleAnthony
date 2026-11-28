@@ -13,6 +13,7 @@ public enum EventCadenceKind
     EveryNTimes,
     CountdownOneShot,
     NextNTurns,
+    EveryNAmount,
     GrowingCounter
 }
 
@@ -296,6 +297,8 @@ public static class SsaDownsideComposer
         if (allowDiscardHand) weighted.Add(("discard_hand", isSilent ? 2.0 : 0.9));
         if (allowNoDraw) weighted.Add(("no_draw", isIronclad ? 1.3 : 0.7));
         if (allowStatus) weighted.Add(("status_or_curse", isFreeChaos ? 1.8 : (isIronclad ? 0.6 : 1.6)));
+        if (allowStatus && rarity >= CardRarity.Rare && (isFreeChaos || isRegent) && statusTokens.Length > 0)
+            weighted.Add(("fill_hand_status", 0.7));
         if (isFreeChaos && allowStatusDownside && curseTokens.Length > 0) weighted.Add(("curse_token", 1.1));
         if (allowSelfDebuff) weighted.Add(("self_debuff", isFreeChaos ? 1.8 : ((isNecro || isDefect) ? 1.2 : 0.6)));
         if (allowEnemyBuff) weighted.Add(("enemy_strength", isFreeChaos ? 1.3 : (isIronclad ? 0.9 : 0.5)));
@@ -402,6 +405,17 @@ public static class SsaDownsideComposer
                     new Dictionary<string, SsaValue>(StringComparer.Ordinal),
                     new Dictionary<string, string>(StringComparer.Ordinal) { ["id"] = "end_turn" }));
                 return true;
+
+            case "fill_hand_status" when statusTokens.Length > 0:
+            {
+                var tok = statusTokens[rng.Next(statusTokens.Length)];
+                var hs = new SsaValue(fresh("fhs"), SsaType.Int);
+                var fbag = new SsaValue(fresh("fhbag"), SsaType.CardBag);
+                ops.Add(new QueryStatOp(player, "hand_space", hs));
+                ops.Add(new InstantiateTokenOp(tok.Id, null, false, new IntExpr.Var(hs), fbag));
+                ops.Add(new MoveCardsOp(fbag, ZoneId.Hand));
+                return true;
+            }
 
             case "curse_token":
             {
@@ -617,6 +631,29 @@ public static class SsaEventTriggerComposer
             seq.Add(new IfOp(done, SsaRegion.FromOps(new RemoveSelfPowerOp())));
             innerOps = seq;
             stateSlots = [new PowerStateSlot("turns_left", SsaType.Int, new IntExpr.Const(turns, Upgradable: turns is >= 2 and <= 3), ExposedAsAmount: true)];
+        }
+        else if (cadence == EventCadenceKind.EveryNAmount)
+        {
+            var step = Math.Max(2, cadenceCount);
+            var player = new TargetExpr.PlayerSelf();
+            var cur = new SsaValue(fresh("sp"), SsaType.Int);
+            var evAmt = new SsaValue(fresh("eva"), SsaType.Int);
+            var sum = new SsaValue(fresh("sum"), SsaType.Int);
+            var trig = new SsaValue(fresh("tr"), SsaType.Int);
+            var used = new SsaValue(fresh("usd"), SsaType.Int);
+            var rem = new SsaValue(fresh("rem"), SsaType.Int);
+            innerOps =
+            [
+                new ReadStateOp("spent", cur),
+                new QueryStatOp(player, "event_amount", evAmt),
+                new AddIntOp(new IntExpr.Var(cur), new IntExpr.Var(evAmt), sum),
+                new RatioScaleOp(sum, 1, step, trig, UpgradableMultiplier: false, UpgradableDivisor: false),
+                new RatioScaleOp(trig, step, 1, used, UpgradableMultiplier: false, UpgradableDivisor: false),
+                new SubIntOp(new IntExpr.Var(sum), new IntExpr.Var(used), rem),
+                new WriteStateOp("spent", new IntExpr.Var(rem)),
+                new RepeatOp(new IntExpr.Var(trig), SsaRegion.FromOps(innerOps.ToArray()))
+            ];
+            stateSlots = [new PowerStateSlot("spent", SsaType.Int, new IntExpr.Const(0, Upgradable: false), ExposedAsAmount: true)];
         }
 
         // Layer 1 (outermost): optional event-payload card predicate guard (works on ANY event carrying a CardRef!)
