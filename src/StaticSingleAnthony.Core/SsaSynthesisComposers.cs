@@ -268,36 +268,38 @@ public static class SsaDownsideComposer
             ? registry.Tokens.Values.Where(t => t.Category == DerivedCardCategory.Curse).ToArray()
             : [];
 
-        var allowHpLoss = isFreeChaos || string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase);
-        var allowExhaustHand = isFreeChaos || string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase);
-        var allowDiscardHand = isFreeChaos || string.Equals(characterId, "silent", StringComparison.OrdinalIgnoreCase);
-        var allowNoDraw = isFreeChaos || string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase);
-        var allowStatus = allowStatusDownside
-            && (statusTokens.Length > 0 || curseTokens.Length > 0)
-            && (isFreeChaos || !string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase));
-        var allowSelfDebuff = isFreeChaos
-            || characterId is "necrobinder" or "defect";
-        var allowEnemyBuff = isFreeChaos
-            || (string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase) && rarity >= CardRarity.Uncommon);
-        var allowLoseOrbSlot = (isFreeChaos || string.Equals(characterId, "defect", StringComparison.OrdinalIgnoreCase))
-            && rarity >= CardRarity.Uncommon;
-        var canEndTurn = allowEndTurn
-            && rarity >= CardRarity.Rare
-            && (isFreeChaos || string.Equals(characterId, "regent", StringComparison.OrdinalIgnoreCase));
+        // Relaxed downside gates: character-signature downsides keep higher weights in VanillaCurated,
+        // while cross-archetype downsides (HP loss, discard/exhaust, no-draw, self-debuff, enemy buff, permanent +cost)
+        // are allowed more broadly and naturally bounded by the 3-horizon cost envelope.
+        var isIronclad = string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase);
+        var isSilent = string.Equals(characterId, "silent", StringComparison.OrdinalIgnoreCase);
+        var isDefect = string.Equals(characterId, "defect", StringComparison.OrdinalIgnoreCase);
+        var isNecro = string.Equals(characterId, "necrobinder", StringComparison.OrdinalIgnoreCase);
+        var isRegent = string.Equals(characterId, "regent", StringComparison.OrdinalIgnoreCase);
+
+        var allowHpLoss = isFreeChaos || isIronclad || rarity >= CardRarity.Uncommon;
+        var allowExhaustHand = isFreeChaos || isIronclad || isNecro || rarity >= CardRarity.Uncommon;
+        var allowDiscardHand = isFreeChaos || isSilent || rarity >= CardRarity.Common;
+        var allowNoDraw = isFreeChaos || isIronclad || rarity >= CardRarity.Uncommon;
+        var allowStatus = allowStatusDownside && (statusTokens.Length > 0 || curseTokens.Length > 0);
+        var allowSelfDebuff = isFreeChaos || isNecro || isDefect || rarity >= CardRarity.Uncommon;
+        var allowEnemyBuff = isFreeChaos || rarity >= CardRarity.Uncommon;
+        var allowLoseOrbSlot = isDefect && rarity >= CardRarity.Uncommon;
+        var canEndTurn = allowEndTurn && rarity >= CardRarity.Rare && (isFreeChaos || isRegent);
 
         var weighted = new List<(string Kind, double Weight)>
         {
-            ("self_cost_up", 1.2)
+            ("self_cost_up", isFreeChaos ? 1.5 : 1.2)
         };
-        if (allowHpLoss) weighted.Add(("hp_loss", isFreeChaos ? 2.0 : 3.0));
-        if (allowExhaustHand) weighted.Add(("exhaust_hand", 1.6));
-        if (allowDiscardHand) weighted.Add(("discard_hand", 1.8));
-        if (allowNoDraw) weighted.Add(("no_draw", 1.2));
-        if (allowStatus) weighted.Add(("status_or_curse", 1.8));
-        if (isFreeChaos && allowStatusDownside && curseTokens.Length > 0) weighted.Add(("curse_token", 1.0));
-        if (allowSelfDebuff) weighted.Add(("self_debuff", isFreeChaos ? 1.8 : 1.0));
-        if (allowEnemyBuff) weighted.Add(("enemy_strength", isFreeChaos ? 1.2 : 0.7));
-        if (allowLoseOrbSlot) weighted.Add(("lose_orb_slot", isFreeChaos ? 0.8 : 0.7));
+        if (allowHpLoss) weighted.Add(("hp_loss", isFreeChaos ? 2.0 : (isIronclad ? 3.0 : 0.9)));
+        if (allowExhaustHand) weighted.Add(("exhaust_hand", isIronclad ? 1.8 : 0.8));
+        if (allowDiscardHand) weighted.Add(("discard_hand", isSilent ? 2.0 : 0.9));
+        if (allowNoDraw) weighted.Add(("no_draw", isIronclad ? 1.3 : 0.7));
+        if (allowStatus) weighted.Add(("status_or_curse", isFreeChaos ? 1.8 : (isIronclad ? 0.6 : 1.6)));
+        if (isFreeChaos && allowStatusDownside && curseTokens.Length > 0) weighted.Add(("curse_token", 1.1));
+        if (allowSelfDebuff) weighted.Add(("self_debuff", isFreeChaos ? 1.8 : ((isNecro || isDefect) ? 1.2 : 0.6)));
+        if (allowEnemyBuff) weighted.Add(("enemy_strength", isFreeChaos ? 1.3 : (isIronclad ? 0.9 : 0.5)));
+        if (allowLoseOrbSlot) weighted.Add(("lose_orb_slot", 0.7));
         if (canEndTurn) weighted.Add(("end_turn", 0.5));
 
         var totalW = weighted.Sum(w => w.Weight);

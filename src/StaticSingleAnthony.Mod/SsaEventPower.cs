@@ -202,10 +202,11 @@ public sealed class SsaEventPower : PowerModel
 
     public void SyncExposedAmount()
     {
+        if (Owner is null || !Owner.Powers.Contains(this)) return;
         if (ListenerOp?.StateSlots is not { Count: > 0 } slots) return;
         var exposed = slots.FirstOrDefault(s => s.ExposedAsAmount);
-        if (exposed is not null && InstanceState.TryGetValue(exposed.Name, out var val))
-            SetAmount(Math.Max(1, val), silent: true);
+        if (exposed is not null && InstanceState.TryGetValue(exposed.Name, out var val) && val >= 1)
+            SetAmount(val, silent: true);
     }
 
     public void ConfigureRule(
@@ -370,7 +371,18 @@ public sealed class SsaEventPower : PowerModel
     private SsaOp? ResolveSinglePowerOp()
     {
         if (ListenerOp is not null)
+        {
+            if (ListenerOp.StateSlots is [{ Name: "turns_left" } slot]
+                && InstanceState.TryGetValue("turns_left", out var remTurns)
+                && remTurns >= 1)
+            {
+                return ListenerOp with
+                {
+                    StateSlots = [slot with { InitialInt = new IntExpr.Const(remTurns, Upgradable: false) }]
+                };
+            }
             return ListenerOp;
+        }
         if (_dmgRuleSide is { } side)
             return new DamageMultiplierRuleOp(side, _dmgRuleActorConditionId ?? "any", new IntExpr.Const(RuleAmount, Upgradable: false), RuleLifetime);
         if (_costRulePredicateId is not null)
@@ -586,7 +598,14 @@ public sealed class SsaEventPower : PowerModel
             InstanceState["uses_left"] = slot.InitialInt is null ? 1 : SsaSts2Executor.EvalStaticInt(slot.InitialInt, CapturedValues);
             SyncExposedAmount();
         }
-        await TryFireAsync("turn_start", choiceContext);
+        if (!Owner.IsPlayer)
+            await TryFireAsync("turn_start", choiceContext);
+    }
+
+    public override async Task AfterPlayerTurnStart(PlayerChoiceContext choiceContext, Player player)
+    {
+        if (player == Owner.Player)
+            await TryFireAsync("turn_start", choiceContext);
     }
 
     public override async Task BeforeSideTurnEnd(PlayerChoiceContext choiceContext, CombatSide side, IEnumerable<Creature> participants)

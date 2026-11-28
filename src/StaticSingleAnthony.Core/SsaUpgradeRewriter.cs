@@ -17,16 +17,17 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
 {
     public IReadOnlyList<UpgradeCandidate> GenerateCandidates(SsaCard baseCard)
     {
-        var baseEval = costModel.Evaluate(baseCard);
+        var baseBd = costModel.EvaluateDetailed(baseCard);
+        var baseHorizonScore = (baseBd.Horizons?.WeightedScore ?? baseBd.NormalizedValue) - baseBd.PrintedCostUnits;
         var candidates = new List<UpgradeCandidate>();
 
         // 1. Local SSA operation rewrites inside Body & Passives
         CollectRegionRewrites(baseCard, baseCard.Body, rewrittenBody => baseCard with { Body = rewrittenBody },
-            baseEval.EfficiencyScore, candidates);
+            baseHorizonScore, candidates);
         if (baseCard.Passives.Operations.Count > 0)
         {
             CollectRegionRewrites(baseCard, baseCard.Passives, rewrittenPassives => baseCard with { Passives = rewrittenPassives },
-                baseEval.EfficiencyScore, candidates);
+                baseHorizonScore, candidates);
         }
 
         // 2. Pattern-matched Prelude cost reduction (naturally skips X-cost cards whose Prelude has SpendAllResourceOp)
@@ -38,19 +39,19 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
             && currentCost > 0
             && SsaPrelude.TryRewriteFixedEnergyCost(baseCard, c => c - 1, out var reduced))
         {
-            TryAdd("ReduceCost", $"Cost {currentCost} -> {currentCost - 1}", reduced, baseEval.EfficiencyScore, candidates);
+            TryAdd("ReduceCost", $"Cost {currentCost} -> {currentCost - 1}", reduced, baseHorizonScore, candidates);
         }
 
         // 3. Keyword additions/removals (Innate, Retain, Ethereal, Exhaust)
         var kws = baseCard.Shell.Keywords;
         if (!kws.Contains(CardKeyword.Innate))
-            TryAdd("AddKeyword", "+Innate", baseCard with { Shell = baseCard.Shell with { Keywords = [.. kws, CardKeyword.Innate] } }, baseEval.EfficiencyScore, candidates);
+            TryAdd("AddKeyword", "+Innate", baseCard with { Shell = baseCard.Shell with { Keywords = [.. kws, CardKeyword.Innate] } }, baseHorizonScore, candidates);
         if (!kws.Contains(CardKeyword.Retain) && !kws.Contains(CardKeyword.Ethereal))
-            TryAdd("AddKeyword", "+Retain", baseCard with { Shell = baseCard.Shell with { Keywords = [.. kws, CardKeyword.Retain] } }, baseEval.EfficiencyScore, candidates);
+            TryAdd("AddKeyword", "+Retain", baseCard with { Shell = baseCard.Shell with { Keywords = [.. kws, CardKeyword.Retain] } }, baseHorizonScore, candidates);
         if (kws.Contains(CardKeyword.Exhaust))
-            TryAdd("RemoveKeyword", "-Exhaust", baseCard with { Shell = baseCard.Shell with { Keywords = kws.Where(k => k != CardKeyword.Exhaust).ToArray() } }, baseEval.EfficiencyScore, candidates);
+            TryAdd("RemoveKeyword", "-Exhaust", baseCard with { Shell = baseCard.Shell with { Keywords = kws.Where(k => k != CardKeyword.Exhaust).ToArray() } }, baseHorizonScore, candidates);
         if (kws.Contains(CardKeyword.Ethereal))
-            TryAdd("RemoveKeyword", "-Ethereal", baseCard with { Shell = baseCard.Shell with { Keywords = kws.Where(k => k != CardKeyword.Ethereal).ToArray() } }, baseEval.EfficiencyScore, candidates);
+            TryAdd("RemoveKeyword", "-Ethereal", baseCard with { Shell = baseCard.Shell with { Keywords = kws.Where(k => k != CardKeyword.Ethereal).ToArray() } }, baseHorizonScore, candidates);
 
         return RankCandidatesForVariety(baseCard, currentCost, candidates);
     }
@@ -573,7 +574,8 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
     private void TryAdd(string kind, string desc, SsaCard candidate, double baseScore, List<UpgradeCandidate> list)
     {
         if (!SsaValidator.Validate(candidate).IsValid) return;
-        var score = costModel.Evaluate(candidate).EfficiencyScore;
+        var bd = costModel.EvaluateDetailed(candidate);
+        var score = (bd.Horizons?.WeightedScore ?? bd.NormalizedValue) - bd.PrintedCostUnits;
         if (score > baseScore + 1e-6)
             list.Add(new UpgradeCandidate(kind, desc, candidate, score - baseScore));
     }

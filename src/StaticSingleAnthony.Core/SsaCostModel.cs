@@ -23,6 +23,49 @@ public sealed record MultiDimCostVector(
         + (PersistentPositive * ReusableScalingMultiplier);
 }
 
+public readonly record struct OrderCostVector(
+    double Order1Positive,
+    double Order1Negative,
+    double Order2Positive,
+    double Order2Negative,
+    double Order3Positive,
+    double Order3Negative,
+    double MetaPositive,
+    double MetaNegative)
+{
+    public double TotalPositive => Order1Positive + Order2Positive + Order3Positive;
+    public double TotalNegative => Order1Negative + Order2Negative + Order3Negative;
+
+    public static OrderCostVector operator +(OrderCostVector a, OrderCostVector b) => new(
+        a.Order1Positive + b.Order1Positive,
+        a.Order1Negative + b.Order1Negative,
+        a.Order2Positive + b.Order2Positive,
+        a.Order2Negative + b.Order2Negative,
+        a.Order3Positive + b.Order3Positive,
+        a.Order3Negative + b.Order3Negative,
+        a.MetaPositive + b.MetaPositive,
+        a.MetaNegative + b.MetaNegative);
+
+    public OrderCostVector Scale(double factor) => new(
+        Order1Positive * factor,
+        Order1Negative * factor,
+        Order2Positive * factor,
+        Order2Negative * factor,
+        Order3Positive * factor,
+        Order3Negative * factor,
+        MetaPositive * factor,
+        MetaNegative * factor);
+}
+
+public readonly record struct HorizonCostProfile(
+    double ShortScore,
+    double MidScore,
+    double LongScore,
+    double WeightedScore,
+    double PeakScore,
+    string DominantHorizon,
+    double ZeroOrderSlotTax);
+
 public sealed record CostEvaluationBreakdown(
     double RawEffectValue,
     double PositiveValue,
@@ -32,7 +75,9 @@ public sealed record CostEvaluationBreakdown(
     double NormalizedValue,
     double PrintedCostUnits,
     double EfficiencyScore,
-    MultiDimCostVector? Dimensions = null);
+    MultiDimCostVector? Dimensions = null,
+    OrderCostVector? Orders = null,
+    HorizonCostProfile? Horizons = null);
 
 /// <summary>
 /// Abstract-interpretation cost model over the SSA IR.
@@ -142,6 +187,10 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
         var costUnits = EstimatePrintedCostUnits(card);
         var kwUtility = EstimateKeywordUtility(card);
 
+        var rawOrders = evalPassives.Orders + evalBody.Orders;
+        if (prePlayCostUnits > 0.0)
+            rawOrders = rawOrders with { Order1Negative = rawOrders.Order1Negative + prePlayCostUnits };
+
         // Multi-dimensional reusability vs one-shot matching + Inflame+/Demon Form+ ratio calibration:
         // - Persistent combat stats carry a 1.07x base permanent-value boost.
         // - Powers and Exhaust cards are single-use (1.0x persistent multiplier); Exhaust applies a stronger 1.55x
@@ -161,8 +210,31 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             reusableScalingMultiplier,
             riskMultiplier);
 
+        // Apply reusability / one-shot adjustments per order before 3-horizon discounted projection:
+        // Order 1 immediate bursts are divided by oneShotImmediateDivisor; Order 2/3 persistent scaling
+        // pays reusableScalingMultiplier when the card can cycle across reshuffles.
+        var effO1Pos = rawOrders.Order1Positive / Math.Max(0.01, oneShotImmediateDivisor);
+        var effO2Pos = rawOrders.Order2Positive * 1.07 * reusableScalingMultiplier;
+        var effO3Pos = rawOrders.Order3Positive * 1.07 * reusableScalingMultiplier;
+        var effOrders = new OrderCostVector(
+            effO1Pos,
+            rawOrders.Order1Negative,
+            effO2Pos,
+            rawOrders.Order2Negative,
+            effO3Pos,
+            rawOrders.Order3Negative,
+            rawOrders.MetaPositive,
+            rawOrders.MetaNegative);
+
+        var slotTax = EstimateZeroOrderSlotTax(card);
+        var horizons = ProjectThreeHorizons(effOrders, kwUtility, riskMultiplier, slotTax);
+
         var preMult = (dims.EffectivePositive - linearDownside) + kwUtility;
         var normalized = preMult > 0.0 ? preMult / riskMultiplier : preMult;
+        // Meta-progression combat tax: cards granting permanent cross-combat value (max HP, gold, rewards)
+        // must carry slightly leaner in-combat power unless already paid for in printed cost/rarity.
+        if (effOrders.MetaPositive > 0.0)
+            normalized += effOrders.MetaPositive * 0.35;
         var effectiveDownsideMult = oneShotImmediateDivisor * riskMultiplier;
         var efficiency = normalized - costUnits;
         return new CostEvaluationBreakdown(
@@ -174,16 +246,82 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             normalized,
             costUnits,
             efficiency,
-            dims);
+            dims,
+            effOrders,
+            horizons);
     }
 
     private readonly record struct RegionEvalParts(
         double ImmediatePositive,
         double PersistentPositive,
         double LinearDownside,
-        double DownsideMultiplier)
+        double DownsideMultiplier,
+        OrderCostVector Orders)
     {
         public double Positive => ImmediatePositive + PersistentPositive;
+    }
+
+    // 3-Horizon discounted integral multipliers (discount gamma = 0.88):
+    // Short (T=3 hallway), Mid (T=6 elite), Long (T=10 boss), weighted (0.35 / 0.40 / 0.25).
+    // Positive multipliers are normalized so 0.35*Short + 0.40*Mid + 0.25*Long == 1.000 per order.
+    // Negative Order 2/3 multipliers are discounted conservatively in Short (T=3) to prevent
+    // short-fight arbitrage ("huge 1st-order burst + slow 2nd/3rd-order downside").
+    private const double WeightShort = 0.35;
+    private const double WeightMid = 0.40;
+    private const double WeightLong = 0.25;
+
+    private const double O2PosShort = 0.629;
+    private const double O2PosMid = 1.058;
+    private const double O2PosLong = 1.426;
+
+    private const double O3PosShort = 0.239;
+    private const double O3PosMid = 0.936;
+    private const double O3PosLong = 2.167;
+
+    private const double O2NegShort = 0.420;
+    private const double O2NegMid = 1.000;
+    private const double O2NegLong = 1.426;
+
+    private const double O3NegShort = 0.160;
+    private const double O3NegMid = 0.936;
+    private const double O3NegLong = 2.167;
+
+    private static double EstimateZeroOrderSlotTax(SsaCard card) => card.Shell.Rarity switch
+    {
+        CardRarity.Basic => 410.0,
+        CardRarity.Common => 750.0,
+        CardRarity.Uncommon => 1000.0,
+        CardRarity.Rare => 1360.0,
+        CardRarity.Ancient => 1640.0,
+        _ => 1000.0
+    };
+
+    private static HorizonCostProfile ProjectThreeHorizons(
+        OrderCostVector orders,
+        double kwUtility,
+        double riskMultiplier,
+        double slotTax)
+    {
+        double EvalHorizon(double o2p, double o3p, double o2n, double o3n)
+        {
+            var pos = orders.Order1Positive + orders.Order2Positive * o2p + orders.Order3Positive * o3p;
+            var neg = orders.Order1Negative + orders.Order2Negative * o2n + orders.Order3Negative * o3n;
+            var net = (pos - neg) + kwUtility;
+            var scaled = net > 0.0 ? net / Math.Max(1.0, riskMultiplier) : net;
+            return scaled + orders.MetaPositive * 0.35 - orders.MetaNegative * 0.35;
+        }
+
+        var sShort = EvalHorizon(O2PosShort, O3PosShort, O2NegShort, O3NegShort);
+        var sMid = EvalHorizon(O2PosMid, O3PosMid, O2NegMid, O3NegMid);
+        var sLong = EvalHorizon(O2PosLong, O3PosLong, O2NegLong, O3NegLong);
+        var weighted = WeightShort * sShort + WeightMid * sMid + WeightLong * sLong;
+
+        var peak = sShort;
+        var dominant = "Short";
+        if (sMid > peak) { peak = sMid; dominant = "Mid"; }
+        if (sLong > peak) { peak = sLong; dominant = "Long"; }
+
+        return new HorizonCostProfile(sShort, sMid, sLong, weighted, peak, dominant, slotTax);
     }
 
     private double EvaluateRegion(SsaRegion region, SymbolicEnv outerEnv) =>
@@ -212,6 +350,14 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
         var persistentPositive = 0.0;
         var linearDownside = 0.0;
         var downsideMult = 1.0;
+        var o1Pos = 0.0;
+        var o1Neg = 0.0;
+        var o2Pos = 0.0;
+        var o2Neg = 0.0;
+        var o3Pos = 0.0;
+        var o3Neg = 0.0;
+        var metaPos = 0.0;
+        var metaNeg = 0.0;
 
         for (var i = 0; i < region.Operations.Count; i++)
         {
@@ -226,6 +372,16 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 var delta = EvalInt(mc.Amount, env);
                 if (delta > 0.0)
                 {
+                    if (mc.Lifetime == CardModLifetime.Combat)
+                    {
+                        // Permanent cost increase is a 2nd-order deck-pollution penalty across reshuffles
+                        // (eventually turning the card unplayable).
+                        o2Neg += delta * 280.0;
+                    }
+                    else
+                    {
+                        o1Neg += delta * 180.0;
+                    }
                     downsideMult *= delta <= 1.5 ? 1.24 : delta <= 2.5 ? 1.66 : 2.26;
                     continue;
                 }
@@ -285,30 +441,134 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                         env.IntExpectation[res.Name] = p * ti + (1.0 - p) * ei;
                     }
                 }
-                immediatePositive += p * (thenParts.ImmediatePositive / Math.Max(1.0, thenParts.DownsideMultiplier))
-                    + (1.0 - p) * (elseParts.ImmediatePositive / Math.Max(1.0, elseParts.DownsideMultiplier));
-                persistentPositive += p * (thenParts.PersistentPositive / Math.Max(1.0, thenParts.DownsideMultiplier))
-                    + (1.0 - p) * (elseParts.PersistentPositive / Math.Max(1.0, elseParts.DownsideMultiplier));
+                var tScale = 1.0 / Math.Max(1.0, thenParts.DownsideMultiplier);
+                var eScale = 1.0 / Math.Max(1.0, elseParts.DownsideMultiplier);
+                immediatePositive += p * (thenParts.ImmediatePositive * tScale)
+                    + (1.0 - p) * (elseParts.ImmediatePositive * eScale);
+                persistentPositive += p * (thenParts.PersistentPositive * tScale)
+                    + (1.0 - p) * (elseParts.PersistentPositive * eScale);
                 linearDownside += p * thenParts.LinearDownside + (1.0 - p) * elseParts.LinearDownside;
+                o1Pos += p * (thenParts.Orders.Order1Positive * tScale) + (1.0 - p) * (elseParts.Orders.Order1Positive * eScale);
+                o1Neg += p * thenParts.Orders.Order1Negative + (1.0 - p) * elseParts.Orders.Order1Negative;
+                o2Pos += p * (thenParts.Orders.Order2Positive * tScale) + (1.0 - p) * (elseParts.Orders.Order2Positive * eScale);
+                o2Neg += p * thenParts.Orders.Order2Negative + (1.0 - p) * elseParts.Orders.Order2Negative;
+                o3Pos += p * (thenParts.Orders.Order3Positive * tScale) + (1.0 - p) * (elseParts.Orders.Order3Positive * eScale);
+                o3Neg += p * thenParts.Orders.Order3Negative + (1.0 - p) * elseParts.Orders.Order3Negative;
+                metaPos += p * thenParts.Orders.MetaPositive + (1.0 - p) * elseParts.Orders.MetaPositive;
+                metaNeg += p * thenParts.Orders.MetaNegative + (1.0 - p) * elseParts.Orders.MetaNegative;
                 continue;
             }
 
             var val = EvaluateOp(op, env);
+            var order = ClassifyOpOrder(op, env);
             if (val >= 0.0)
             {
                 if (IsPersistentCombatOp(op))
                     persistentPositive += val;
                 else
                     immediatePositive += val;
+
+                switch (order)
+                {
+                    case 3: o3Pos += val; break;
+                    case 2: o2Pos += val; break;
+                    case 4: metaPos += val; break;
+                    default: o1Pos += val; break;
+                }
             }
             else
             {
-                linearDownside += -val;
+                var mag = -val;
+                linearDownside += mag;
+                switch (order)
+                {
+                    case 3: o3Neg += mag; break;
+                    case 2: o2Neg += mag; break;
+                    case 4: metaNeg += mag; break;
+                    default: o1Neg += mag; break;
+                }
             }
         }
 
-        return new RegionEvalParts(immediatePositive, persistentPositive, linearDownside, downsideMult);
+        var orders = new OrderCostVector(o1Pos, o1Neg, o2Pos, o2Neg, o3Pos, o3Neg, metaPos, metaNeg);
+        return new RegionEvalParts(immediatePositive, persistentPositive, linearDownside, downsideMult, orders);
     }
+
+    /// <summary>
+    /// Classifies an SSA op into its asymptotic time/cycle order:
+    /// 1 = O(1) immediate / single-turn flow,
+    /// 2 = O(T) combat-long linear / multiplicative / deck-topology,
+    /// 3 = O(T^2) quadratic / compounding (e.g. Demon Form, Rolling Boulder),
+    /// 4 = Meta cross-combat progression (e.g. max HP, gold, extra rewards).
+    /// </summary>
+    public int ClassifyOpOrder(SsaOp op) => ClassifyOpOrder(op, null);
+
+    private int ClassifyOpOrder(SsaOp op, SymbolicEnv? env)
+    {
+        switch (op)
+        {
+            case GainResourceOp gr when gr.ResourceId is "max_hp" or "gold":
+            case SpendResourceOp sr when sr.ResourceId is "max_hp" or "gold":
+                return 4;
+
+            case CustomOp cu when cu.Opcode is "gain_max_hp" or "gain_gold" or "extra_card_reward" or "upgrade_deck_card":
+                return 4;
+
+            case OnEventOp ev:
+                if (ev.Lifetime != EventLifetime.Combat)
+                    return 1;
+                // Bounded NextNTurns (turns_left <= 2) or one-shot countdown finishes within Short fights (Order 1/bounded)
+                if (ev.StateSlots is { Count: > 0 } evSlots)
+                {
+                    if (evSlots is [{ Name: "turns_left", InitialInt: IntExpr.Const { Value: <= 2 } }])
+                        return 1;
+                    if (ContainsOp<RemoveSelfPowerOp>(ev.Body) && !evSlots.Any(s => s.Name == "turns_left"))
+                        return 1;
+                    // Self-growing state counter (e.g. Rolling Boulder: deal X and increase X by +5 each turn) => O(T^2) Order 3
+                    if (env is not null && evSlots.Any(s => EstimateStateDeltaPerTrigger(ev.Body, s.Name, env) > 0.0))
+                        return 3;
+                }
+                // Combat event wrapping 2nd-order persistent combat effects (e.g. Demon Form: turn_start -> +Strength) => Order 3
+                if (HasPersistentCombatOps(ev.Body) || HasOrder2NegativeOps(ev.Body))
+                    return 3;
+                return 2;
+
+            case ModifyPowerOp mp:
+                if (!registry.Powers.TryGetValue(mp.PowerId, out var pd))
+                    return 1;
+                if (!pd.DiminishingDuration && (VanillaExtensionDefinitions.IsOngoingPowerBuff(pd) || pd.IsDebuff))
+                    return 2;
+                return 1;
+
+            case GainResourceOp gr when gr.ResourceId is "orb_slot" or "arrow_slot":
+            case SpendResourceOp sr when sr.ResourceId is "orb_slot" or "arrow_slot":
+            case ApplyRuleOp { RuleId: not "keep_block_next_turn" }:
+            case ModifyCardCostRuleOp { Lifetime: EventLifetime.Combat }:
+            case DamageMultiplierRuleOp { Lifetime: EventLifetime.Combat }:
+            case TurnCardMultiplierOp { Lifetime: EventLifetime.Combat }:
+            case ExhaustCardsOp:
+            case TransformCardsOp:
+            case UpgradeCardsOp:
+            case ModifyCardOp { Lifetime: CardModLifetime.Combat }:
+                return 2;
+
+            case MoveCardsOp mv when mv.Destination is ZoneId.Draw or ZoneId.Discard:
+                return 2;
+
+            case InstantiateTokenOp tk when registry.Tokens.TryGetValue(tk.TokenId, out var td)
+                && td.Category is DerivedCardCategory.Status or DerivedCardCategory.Curse:
+                return 2;
+
+            default:
+                return 1;
+        }
+    }
+
+    private bool HasOrder2NegativeOps(SsaRegion region) =>
+        region.Operations.Any(op =>
+            (op is ModifyPowerOp mp && registry.Powers.TryGetValue(mp.PowerId, out var pd) && !pd.DiminishingDuration && pd.IsDebuff)
+            || (op is SpendResourceOp sr && sr.ResourceId is "orb_slot" or "arrow_slot")
+            || op.ChildRegions().Any(c => HasOrder2NegativeOps(c.Region)));
 
     public bool IsPersistentCombatOp(SsaOp op) => op switch
     {

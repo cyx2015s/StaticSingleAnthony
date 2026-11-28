@@ -76,15 +76,33 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
             : 1.0 + stars;
     }
 
+    public static (double ShortCap, double MidCap, double LongCap) HorizonCapsFor(BudgetRange range, bool balanced) =>
+        balanced
+            ? (range.Max * 1.24, range.Max * 1.18, range.Max * 1.55)
+            : (range.Max * 1.55, range.Max * 1.50, range.Max * 2.05);
+
+    public static bool PassesHorizonEnvelope(CostEvaluationBreakdown bd, BudgetRange range, bool balanced, double slack = 1.0)
+    {
+        if (bd.Horizons is not { } h)
+            return true;
+        var (shortCap, midCap, longCap) = HorizonCapsFor(range, balanced);
+        return h.ShortScore <= shortCap * slack
+            && h.MidScore <= midCap * slack
+            && h.LongScore <= longCap * slack;
+    }
+
     public bool TryReconcile(SsaCard card, bool balanced, out SsaCard reconciled)
     {
         var range = RangeFor(card.Shell.Rarity, EffectiveBudgetCost(card, costModel), balanced);
+        var (shortCap, midCap, longCap) = HorizonCapsFor(range, balanced);
         var candidate = card;
 
         for (var pass = 0; pass < 4; pass++)
         {
             var current = costModel.EvaluateDetailed(candidate);
-            if (current.NormalizedValue >= range.Min && current.NormalizedValue <= range.Max)
+            var inWeightedRange = current.NormalizedValue >= range.Min && current.NormalizedValue <= range.Max;
+            var inHorizonEnvelope = PassesHorizonEnvelope(current, range, balanced);
+            if (inWeightedRange && inHorizonEnvelope)
             {
                 reconciled = candidate;
                 return true;
@@ -96,20 +114,57 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
                 return false;
             }
 
-            var riskMult = current.Dimensions is { } d ? d.RiskDownsideMultiplier : current.DownsideMultiplier;
-            var targetRaw = range.Center * riskMult - current.KeywordUtility;
-            var targetPositive = targetRaw + current.LinearDownside;
-            if (targetPositive <= 1.0)
+            // Order-aware horizon reconciliation:
+            // - If ShortScore violates shortCap (e.g. 1st-order burst paired with slow 2nd/3rd-order downside),
+            //   trim Order-1 immediate ops specifically rather than gutting Order-2/3 scaling.
+            // - If LongScore violates longCap (e.g. excessive Order-2/3 scaling), trim Order-2/3 ops specifically.
+            SsaRegion scaledBody;
+            SsaRegion scaledPassives;
+            if (inWeightedRange && current.Horizons is { } h && !inHorizonEnvelope)
             {
-                reconciled = card;
-                return false;
+                if (h.ShortScore > shortCap)
+                {
+                    var fShort = Math.Clamp((shortCap * 0.94) / Math.Max(1.0, h.ShortScore), 0.35, 0.92);
+                    scaledBody = ScaleRegionByOrder(candidate.Body, fShort, targetOrder: 1);
+                    scaledPassives = candidate.Passives.Operations.Count > 0
+                        ? ScaleRegionByOrder(candidate.Passives, fShort, targetOrder: 1)
+                        : candidate.Passives;
+                }
+                else if (h.LongScore > longCap)
+                {
+                    var fLong = Math.Clamp((longCap * 0.94) / Math.Max(1.0, h.LongScore), 0.35, 0.92);
+                    scaledBody = ScaleRegionByOrder(candidate.Body, fLong, targetOrder: 2);
+                    scaledPassives = candidate.Passives.Operations.Count > 0
+                        ? ScaleRegionByOrder(candidate.Passives, fLong, targetOrder: 2)
+                        : candidate.Passives;
+                }
+                else
+                {
+                    var fMid = Math.Clamp((midCap * 0.95) / Math.Max(1.0, h.MidScore), 0.40, 0.92);
+                    scaledBody = ScaleRegion(candidate.Body, fMid);
+                    scaledPassives = candidate.Passives.Operations.Count > 0
+                        ? ScaleRegion(candidate.Passives, fMid)
+                        : candidate.Passives;
+                }
+            }
+            else
+            {
+                var riskMult = current.Dimensions is { } d ? d.RiskDownsideMultiplier : current.DownsideMultiplier;
+                var targetRaw = range.Center * riskMult - current.KeywordUtility;
+                var targetPositive = targetRaw + current.LinearDownside;
+                if (targetPositive <= 1.0)
+                {
+                    reconciled = card;
+                    return false;
+                }
+
+                var factor = Math.Clamp(targetPositive / Math.Max(1.0, effPos), 0.25, 4.0);
+                scaledBody = ScaleRegion(candidate.Body, factor);
+                scaledPassives = candidate.Passives.Operations.Count > 0
+                    ? ScaleRegion(candidate.Passives, factor)
+                    : candidate.Passives;
             }
 
-            var factor = Math.Clamp(targetPositive / Math.Max(1.0, effPos), 0.25, 4.0);
-            var scaledBody = ScaleRegion(candidate.Body, factor);
-            var scaledPassives = candidate.Passives.Operations.Count > 0
-                ? ScaleRegion(candidate.Passives, factor)
-                : candidate.Passives;
             var next = candidate with { Body = scaledBody, Passives = scaledPassives };
             if (!SsaValidator.Validate(next).IsValid)
             {
@@ -123,7 +178,9 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
         }
 
         var after = costModel.EvaluateDetailed(candidate);
-        if (after.NormalizedValue >= range.Min * 0.90 && after.NormalizedValue <= range.Max * 1.10)
+        if (after.NormalizedValue >= range.Min * 0.90
+            && after.NormalizedValue <= range.Max * 1.10
+            && PassesHorizonEnvelope(after, range, balanced, slack: 1.08))
         {
             reconciled = candidate;
             return true;
@@ -135,6 +192,17 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
 
     private SsaRegion ScaleRegion(SsaRegion region, double factor) =>
         region with { Operations = region.Operations.Select(op => ScaleOp(op, factor)).ToArray() };
+
+    private SsaRegion ScaleRegionByOrder(SsaRegion region, double factor, int targetOrder) =>
+        region with
+        {
+            Operations = region.Operations.Select(op =>
+            {
+                var ord = costModel.ClassifyOpOrder(op);
+                var matches = targetOrder == 1 ? ord == 1 : ord >= 2;
+                return matches ? ScaleOp(op, factor) : op;
+            }).ToArray()
+        };
 
     private SsaOp ScaleOp(SsaOp op, double factor)
     {

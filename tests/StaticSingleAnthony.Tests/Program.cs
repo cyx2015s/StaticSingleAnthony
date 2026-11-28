@@ -4254,6 +4254,114 @@ Console.WriteLine("\n=== 13. Combat-Wide Passives, ConditionalCostModOp & NextNT
     Console.WriteLine($"[Section 13] 5-seed FreeChaos synthesis hits: NextNTurns={synthNextNCount}, ConditionalCostMod={synthCondCostCount}");
 }
 
+
+// =========================================================================
+// 14. Multi-Order (0-3 + Meta) & 3-Horizon (Short T=3 / Mid T=6 / Long T=10) Cost Model
+// =========================================================================
+Console.WriteLine("\n=== 14. Multi-Order (0-3 + Meta) & 3-Horizon Cost Model Calibration ===");
+{
+    var mReg = SsaExtensionRegistry.CreateWithBuiltIns();
+    var mCost = new SsaCostModel(mReg);
+    var mEnv = new SsaBudgetEnvelope(mCost);
+    var pSelf = new TargetExpr.PlayerSelf();
+    var tEnemy = new TargetExpr.BoundActor(new SsaValue("%target", SsaType.Actor));
+    var selfCardVal = new SsaValue("%self", SsaType.CardRef);
+
+    // 14.1 Order classification checks (Orders 1, 2, 3, Meta=4)
+    Assert(mCost.ClassifyOpOrder(new DealDamageOp(tEnemy, new IntExpr.Const(6), new IntExpr.Const(1, false), DamageProps.Powered)) == 1,
+        "Direct damage must classify as Order 1.");
+    Assert(mCost.ClassifyOpOrder(new GainResourceOp("energy", new IntExpr.Const(1))) == 1,
+        "Immediate energy gain must classify as Order 1.");
+    Assert(mCost.ClassifyOpOrder(new ModifyPowerOp(pSelf, "strength", new IntExpr.Const(2))) == 2,
+        "Permanent Strength must classify as Order 2.");
+    Assert(mCost.ClassifyOpOrder(new ModifyCardOp(selfCardVal, CardModKind.CostDelta, new IntExpr.Const(1, false), CardModLifetime.Combat)) == 2,
+        "Permanent combat cost increase must classify as Order 2.");
+    Assert(mCost.ClassifyOpOrder(new ExhaustCardsOp(selfCardVal)) == 2,
+        "Exhausting cards (deck topology) must classify as Order 2.");
+    Assert(mCost.ClassifyOpOrder(new TransformCardsOp(selfCardVal, "burn")) == 2,
+        "Transforming cards (deck topology) must classify as Order 2.");
+    Assert(mCost.ClassifyOpOrder(new OnEventOp("turn_start", EventLifetime.Combat,
+        SsaRegion.FromOps(new DealDamageOp(new TargetExpr.RandomEnemy(), new IntExpr.Const(5), new IntExpr.Const(1, false), DamageProps.Unpowered)))) == 2,
+        "Turn-start 1st-order damage must lift to Order 2.");
+    Assert(mCost.ClassifyOpOrder(new OnEventOp("turn_start", EventLifetime.Combat,
+        SsaRegion.FromOps(new ModifyPowerOp(pSelf, "strength", new IntExpr.Const(2))))) == 3,
+        "Turn-start 2nd-order Strength (Demon Form) must lift to Order 3.");
+    Assert(mCost.ClassifyOpOrder(new GainResourceOp("max_hp", new IntExpr.Const(3))) == 4,
+        "Permanent max_hp gain must classify as Meta Order (4).");
+
+    // 14.2 Three-Horizon (T=3 / T=6 / T=10) separation across Order 1, Order 2, Order 3 & Bounded NextNTurns
+    var ironByEn = IroncladCatalog.BuildAll().ToDictionary(c => c.Shell.EnglishTitle, c => c, StringComparer.Ordinal);
+    var defByEn = DefectCatalog.BuildAll().ToDictionary(c => c.Shell.EnglishTitle, c => c, StringComparer.Ordinal);
+
+    var strikeBd = mCost.EvaluateDetailed(ironByEn["Strike"]);
+    var inflameBd = mCost.EvaluateDetailed(ironByEn["Inflame"]);
+    var demonBd = mCost.EvaluateDetailed(ironByEn["Demon Form"]);
+    var lrBd = mCost.EvaluateDetailed(defByEn["Lightning Rod"]);
+
+    Assert(strikeBd.Horizons is { } sh && Math.Abs(sh.ShortScore - sh.LongScore) < 1e-3,
+        $"Pure Order-1 Strike must have flat horizon profile (Short={strikeBd.Horizons?.ShortScore:F1}, Long={strikeBd.Horizons?.LongScore:F1}).");
+    Assert(inflameBd.Horizons is { } ih && ih.ShortScore < ih.MidScore && ih.MidScore < ih.LongScore
+        && ih.LongScore / ih.ShortScore > 2.0 && ih.LongScore / ih.ShortScore < 2.6,
+        $"Order-2 Inflame must scale ~2.27x from Short to Long (Short={inflameBd.Horizons?.ShortScore:F1}, Mid={inflameBd.Horizons?.MidScore:F1}, Long={inflameBd.Horizons?.LongScore:F1}).");
+    Assert(demonBd.Horizons is { } dh && dh.ShortScore < dh.MidScore && dh.MidScore < dh.LongScore
+        && dh.LongScore / dh.ShortScore > 8.0,
+        $"Order-3 Demon Form must scale >8x from Short to Long (Short={demonBd.Horizons?.ShortScore:F1}, Mid={demonBd.Horizons?.MidScore:F1}, Long={demonBd.Horizons?.LongScore:F1}).");
+    Assert(lrBd.Horizons is { } lrh && Math.Abs(lrh.ShortScore - lrh.LongScore) < 1e-3,
+        $"Bounded 2-turn Lightning Rod finishes inside T=3 Short fight (Short={lrBd.Horizons?.ShortScore:F1}, Long={lrBd.Horizons?.LongScore:F1}).");
+
+    // 14.3 Short-fight anti-arbitrage detection & order-aware budget reconciliation:
+    // 0-cost Common Attack dealing 22 damage with permanent +2 cost (slow 2nd-order penalty)
+    var arbShell = new CardShell("test_arb_burst", "套利爆发", "Arbitrage Burst", 0, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], []);
+    var arbCard = new SsaCard(
+        arbShell,
+        SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+        SsaPrelude.FromShell(arbShell),
+        SsaRegion.FromOps(),
+        SsaRegion.FromOps(
+            new DealDamageOp(tEnemy, new IntExpr.Const(22, true), new IntExpr.Const(1, false), DamageProps.Powered),
+            new ModifyCardOp(selfCardVal, CardModKind.CostDelta, new IntExpr.Const(2, false), CardModLifetime.Combat)));
+    var arbBd = mCost.EvaluateDetailed(arbCard);
+    var arbRange = SsaBudgetEnvelope.RangeFor(CardRarity.Common, 0.0, balanced: true);
+    Assert(arbBd.Orders is { Order1Positive: > 2000.0, Order2Negative: > 400.0 },
+        "Arbitrage card must separate Order-1 burst positive and Order-2 permanent cost-up negative.");
+    Assert(arbBd.Horizons is { } ah && ah.ShortScore > ah.MidScore && ah.MidScore > ah.LongScore,
+        $"Short-fight asymmetric downside discount must expose arbitrage burst (Short={arbBd.Horizons?.ShortScore:F1}, Mid={arbBd.Horizons?.MidScore:F1}, Long={arbBd.Horizons?.LongScore:F1}).");
+    Assert(!SsaBudgetEnvelope.PassesHorizonEnvelope(arbBd, arbRange, balanced: true),
+        "0-cost 22-damage arbitrage card must fail 3-horizon ShortCap check.");
+    Assert(mEnv.TryReconcile(arbCard, balanced: true, out var reconciledArb),
+        "Order-aware SsaBudgetEnvelope must reconcile arbitrage card by trimming Order-1 burst.");
+    var recArbBd = mCost.EvaluateDetailed(reconciledArb);
+    Assert(SsaBudgetEnvelope.PassesHorizonEnvelope(recArbBd, arbRange, balanced: true, slack: 1.08),
+        $"Reconciled arbitrage card must pass 3-horizon envelope (Short={recArbBd.Horizons?.ShortScore:F1}).");
+
+    // 14.4 Full 566-card vanilla calibration audit (0 NaN/Inf + order distribution telemetry)
+    var allVanilla = IroncladCatalog.BuildAll()
+        .Concat(SilentCatalog.BuildAll())
+        .Concat(DefectCatalog.BuildAll())
+        .Concat(NecrobinderCatalog.BuildAll())
+        .Concat(RegentCatalog.BuildAll())
+        .Concat(FoolCatalog.BuildAll())
+        .Concat(ColorlessCatalog.BuildAll())
+        .ToList();
+    int cntO1 = 0, cntO2 = 0, cntO3 = 0;
+    foreach (var vc in allVanilla)
+    {
+        var vbd = mCost.EvaluateDetailed(vc);
+        Assert(vbd.Orders is not null && vbd.Horizons is { } vh
+            && !double.IsNaN(vh.WeightedScore) && !double.IsInfinity(vh.WeightedScore),
+            $"Vanilla card {vc.Shell.Id} produced invalid horizon profile.");
+        var o = vbd.Orders!.Value;
+        if (o.Order3Positive > 0 || o.Order3Negative > 0) cntO3++;
+        else if (o.Order2Positive > 0 || o.Order2Negative > 0) cntO2++;
+        else cntO1++;
+    }
+    Console.WriteLine($"[Section 14] Vanilla {allVanilla.Count} cards order breakdown: Order1={cntO1}, Order2={cntO2}, Order3={cntO3}");
+    Console.WriteLine($"[Section 14] Strike   S/M/L = {strikeBd.Horizons!.Value.ShortScore:F0}/{strikeBd.Horizons!.Value.MidScore:F0}/{strikeBd.Horizons!.Value.LongScore:F0}");
+    Console.WriteLine($"[Section 14] Inflame  S/M/L = {inflameBd.Horizons!.Value.ShortScore:F0}/{inflameBd.Horizons!.Value.MidScore:F0}/{inflameBd.Horizons!.Value.LongScore:F0}");
+    Console.WriteLine($"[Section 14] DemonFrm S/M/L = {demonBd.Horizons!.Value.ShortScore:F0}/{demonBd.Horizons!.Value.MidScore:F0}/{demonBd.Horizons!.Value.LongScore:F0}");
+    Console.WriteLine($"[Section 14] ArbBurst raw S/M/L = {arbBd.Horizons!.Value.ShortScore:F0}/{arbBd.Horizons!.Value.MidScore:F0}/{arbBd.Horizons!.Value.LongScore:F0} -> reconciled S/M/L = {recArbBd.Horizons!.Value.ShortScore:F0}/{recArbBd.Horizons!.Value.MidScore:F0}/{recArbBd.Horizons!.Value.LongScore:F0}");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 if (args.Contains("--dump-pool"))
 {
