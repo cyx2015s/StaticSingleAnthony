@@ -19,6 +19,16 @@ public sealed record CharacterFrequencyConfig
 
     public SynthesisFreedomMode FreedomMode { get; init; } = SynthesisFreedomMode.VanillaCurated;
 
+    /// <summary>
+    /// Softmax sampling temperature for corpus-driven clause synthesis (0 = auto: 0.65 VanillaCurated, 1.45 FreeChaos).
+    /// </summary>
+    public double SamplingTemperature { get; init; } = 0.0;
+
+    /// <summary>
+    /// When true, replaces handwritten recipes/weights with pure corpus-extracted SSA clause-graph synthesis.
+    /// </summary>
+    public bool UseCorpusClauseSynthesis { get; init; } = false;
+
     public IReadOnlyDictionary<SsaPatternKind, double> AttackPatternWeights { get; init; } =
         new Dictionary<SsaPatternKind, double>
         {

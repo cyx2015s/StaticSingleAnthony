@@ -4935,6 +4935,61 @@ Console.WriteLine("\n=== 20. M1 Pool Coherence, M2 3-Axis Corpus Model & M3 Diff
     Console.WriteLine($"[Section 20] M3 DiffModel learned {diffModel.Patterns.Count} patterns from {diffModel.TrainedPairCount} pairs");
 }
 
+
+// =========================================================================
+// 21. Pure Corpus-Driven Clause-Graph Synthesis (Zero Hand-Written Weights/Recipes) at T=0.6 vs T=1.6
+// =========================================================================
+Console.WriteLine("\n=== 21. Pure Corpus-Driven Clause-Graph Synthesis (Zero Manual Weights) ===");
+{
+    var s21Reg = SsaExtensionRegistry.CreateWithBuiltIns();
+    var s21Cost = new SsaCostModel(s21Reg);
+    var s21Print = new SsaPrettyPrinter(s21Reg);
+
+    var allVanilla = IroncladCatalog.BuildAll()
+        .Concat(SilentCatalog.BuildAll())
+        .Concat(DefectCatalog.BuildAll())
+        .Concat(NecrobinderCatalog.BuildAll())
+        .Concat(RegentCatalog.BuildAll())
+        .Concat(FoolCatalog.BuildAll())
+        .Concat(ColorlessCatalog.BuildAll())
+        .ToList();
+
+    var bank = SsaCorpusClauseBank.BuildFrom(allVanilla, s21Reg);
+    Assert(bank.BodyClauses.Count >= 180 && bank.PassiveClauses.Count >= 12 && bank.EventContainers.Count >= 10,
+        $"566 vanilla cards must yield rich closed clause bank (Body={bank.BodyClauses.Count}, Passive={bank.PassiveClauses.Count}, EventContainers={bank.EventContainers.Count}).");
+
+    // Pure 100% corpus-driven 30-card pool at T=0.6 (Ironclad corpus) vs T=1.6 (Full 566-card merged corpus)
+    var plan30 = CharacterPoolProfile.Ironclad.BuildDetailedShellPlan(seed: 2026, SynthesisFreedomMode.FreeChaos).Take(30).ToArray();
+    var coldPool = new SsaSynthesizer(s21Reg, s21Cost, seed: 202601).GeneratePoolFromCorpus(plan30, IroncladCatalog.BuildAll(), temperature: 0.6);
+    var hotPool = new SsaSynthesizer(s21Reg, s21Cost, seed: 202602).GeneratePoolFromCorpus(plan30, allVanilla, temperature: 1.6);
+
+    Assert(coldPool.Entries.Count == 30 && coldPool.Entries.All(e => SsaValidator.Validate(e.BaseCard).IsValid),
+        "Pure corpus T=0.6 pool must synthesize 30/30 valid cards.");
+    Assert(hotPool.Entries.Count == 30 && hotPool.Entries.All(e => SsaValidator.Validate(e.BaseCard).IsValid),
+        "Pure corpus T=1.6 pool must synthesize 30/30 valid cards.");
+    Assert(hotPool.Coherence is { OrphanTags.Count: 0 },
+        $"Pure corpus T=1.6 pool must have 0 orphan tags after M1 Pass 3 closure (orphans={string.Join(",", hotPool.Coherence?.OrphanTags ?? [])}).");
+
+    // Verify Punching-Bag runtime execution on all 60 pure corpus-synthesized cards (0 crashes!)
+    var s21Interp = new SsaInterpreter(s21Reg);
+    foreach (var e in coldPool.Entries.Concat(hotPool.Entries))
+    {
+        var st = new MockCombatState { Enemies = { new MockActor("Bag", 999, 999) } };
+        st.Player.AddResource("energy", 10);
+        st.Player.AddResource("star", 10);
+        var inst = new MockCardInstance(e.BaseCard) { CurrentZone = ZoneId.Hand };
+        st.Player.Hand.Add(inst);
+        if (!e.BaseCard.Shell.Keywords.Contains(CardKeyword.Unplayable))
+            s21Interp.PlayCard(st, inst, e.BaseCard.Shell.Target == TargetMode.SingleEnemy ? st.Enemies[0] : null);
+    }
+
+    Console.WriteLine($"[Section 21] ClauseBank from 566 vanilla cards: Body={bank.BodyClauses.Count}, Passive={bank.PassiveClauses.Count}, EventContainers={bank.EventContainers.Count}");
+    Console.WriteLine($"[Section 21] Pure Corpus T=0.6 sample: {s21Print.RenderChinese(coldPool.Entries[0].BaseCard).Replace("\n", " / ")}");
+    Console.WriteLine($"[Section 21] Pure Corpus T=1.6 sample #1: {s21Print.RenderChinese(hotPool.Entries[0].BaseCard).Replace("\n", " / ")}");
+    Console.WriteLine($"[Section 21] Pure Corpus T=1.6 sample #2: {s21Print.RenderChinese(hotPool.Entries[5].BaseCard).Replace("\n", " / ")}");
+    Console.WriteLine($"[Section 21] Pure Corpus T=1.6 sample #3 (Power): {s21Print.RenderChinese(hotPool.Entries.First(e => e.BaseCard.Shell.Type == CardType.Power).BaseCard).Replace("\n", " / ")}");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 if (args.Contains("--dump-pool"))
 {

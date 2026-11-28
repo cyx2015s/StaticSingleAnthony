@@ -32,7 +32,58 @@ public sealed class SsaSynthesizer(
     private readonly Random _rng = new(seed);
     private PoolCoherenceState? _activeCoherence;
     private SsaCorpusModel? _activeCorpus;
+    private SsaCorpusClauseBank? _activeClauseBank;
     private double _activeTemperature = 1.0;
+    private bool _pureCorpusMode;
+
+    private static readonly Lazy<IReadOnlyList<SsaCard>> AllVanillaCardsCache = new(() =>
+        IroncladCatalog.BuildAll()
+            .Concat(SilentCatalog.BuildAll())
+            .Concat(DefectCatalog.BuildAll())
+            .Concat(NecrobinderCatalog.BuildAll())
+            .Concat(RegentCatalog.BuildAll())
+            .Concat(FoolCatalog.BuildAll())
+            .Concat(ColorlessCatalog.BuildAll())
+            .ToArray());
+
+    /// <summary>
+    /// Pure 100% corpus-driven pool synthesis: extracts closed Def-Use SSA clauses & event containers
+    /// directly from <paramref name="corpusCards"/> (vanilla or 3rd-party mod catalogs) and synthesizes
+    /// cards purely via temperature-scaled corpus transitions + PoolCoherenceState + 3-horizon budget envelope,
+    /// requiring ZERO handwritten recipes or manual weights.
+    /// </summary>
+    public GeneratedPoolReport GeneratePoolFromCorpus(
+        IReadOnlyList<ShellSpec> shellPlan,
+        IEnumerable<SsaCard> corpusCards,
+        double temperature = 1.0,
+        bool balanced = true,
+        SynthesisFreedomMode freedomMode = SynthesisFreedomMode.FreeChaos)
+    {
+        var refList = corpusCards as IReadOnlyList<SsaCard> ?? corpusCards.ToArray();
+        var cfg = CharacterFrequencyConfig.Default with
+        {
+            FreedomMode = freedomMode,
+            StrictAllowlists = false,
+            SamplingTemperature = temperature,
+            UseCorpusClauseSynthesis = true
+        };
+        _activeClauseBank = SsaCorpusClauseBank.BuildFrom(refList, registry);
+        _activeCorpus = _activeClauseBank.CorpusModel;
+        _activeTemperature = Math.Clamp(temperature, 0.25, 3.0);
+        _pureCorpusMode = true;
+        try
+        {
+            return GeneratePoolWithTracker(shellPlan,
+                SsaFrequencyTracker.FromSsaCards(refList, registry, characterId: characterId, frequencyConfig: cfg),
+                balanced);
+        }
+        finally
+        {
+            _activeClauseBank = null;
+            _activeCorpus = null;
+            _pureCorpusMode = false;
+        }
+    }
     private readonly HashSet<string> _seenSignatures = new(StringComparer.Ordinal);
     private readonly SsaBudgetEnvelope _budget = new(costModel);
     private readonly SsaUpgradeRewriter _upgrader = new(registry, costModel);
@@ -118,6 +169,14 @@ public sealed class SsaSynthesizer(
         var variety = new PoolVarietyState();
         var coherence = new PoolCoherenceState(registry);
         _activeCoherence = coherence;
+        var ownsClauseBank = false;
+        if (_activeClauseBank is null && tracker.FreedomMode == SynthesisFreedomMode.FreeChaos)
+        {
+            _activeClauseBank = SsaCorpusClauseBank.BuildFrom(AllVanillaCardsCache.Value, registry);
+            _activeCorpus ??= _activeClauseBank.CorpusModel;
+            _activeTemperature = (frequency?.SamplingTemperature is > 0.0) ? frequency.SamplingTemperature : 1.45;
+            ownsClauseBank = true;
+        }
         var inBudget = 0;
 
         foreach (var spec in shellPlan)
@@ -157,6 +216,11 @@ public sealed class SsaSynthesizer(
             }
         }
         _activeCoherence = null;
+        if (ownsClauseBank)
+        {
+            _activeClauseBank = null;
+            _activeCorpus = null;
+        }
 
         return new GeneratedPoolReport(
             entries,
@@ -201,7 +265,14 @@ public sealed class SsaSynthesizer(
             var enemyTarget = new TargetExpr.SelectedEnemy(singleEnv.First(v => v.Name == "%target"));
 
             SynthesisBlueprint bp;
-            if (isXCard)
+            if (_activeClauseBank is not null && (_pureCorpusMode || (tracker.FreedomMode == SynthesisFreedomMode.FreeChaos && !isXCard && attempt < 260 && _rng.Next(100) < 55)))
+            {
+                bp = _activeClauseBank.SynthesizeBlueprint(
+                    requestedType, rarity, baseCost, spec.HasEnergyCostX, spec.HasStarCostX,
+                    _rng, Fresh, _activeTemperature, _activeCoherence)
+                    ?? new SynthesisBlueprint([], []);
+            }
+            else if (isXCard)
             {
                 var ctx = new SsaSynthesisContext(registry, tracker, _rng, characterId, rarity, requestedType, baseCost,
                     player, allEnemies, enemyTarget, singleEnv, Fresh, spec.StarCost, spec.HasEnergyCostX, spec.HasStarCostX);
