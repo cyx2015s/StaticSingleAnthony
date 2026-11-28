@@ -585,7 +585,8 @@ public sealed class SsaCorpusClauseBank
         PoolCoherenceState? coherence = null,
         SsaExtensionRegistry? registry = null,
         bool allowCurseDownside = false,
-        SsaFrequencyTracker? tracker = null)
+        SsaFrequencyTracker? tracker = null,
+        string? scopeCharacterId = null)
     {
         // 1. Power cross-breeding: wrap any compatible non-target corpus payoff clause inside any corpus Combat Event container
         if (requestedType == CardType.Power && !hasEnergyX && !hasStarX
@@ -602,7 +603,7 @@ public sealed class SsaCorpusClauseBank
             if (payoffPool.Count > 0)
             {
                 var payoff = PickClauseWeighted(payoffPool, prevKey: null, requestedType, rng, temperature, coherence, tracker, registry);
-                var renamedPayoff = AlphaRename(payoff.Ops, fresh);
+                var renamedPayoff = MutateClauseSlots(AlphaRename(payoff.Ops, fresh), requestedType, temperature, rng, registry, coherence, tracker, scopeCharacterId);
                 OnEventOp evOp;
                 if (container.EventId == "energy_spent" && registry is not null && registry.Events.TryGetValue("energy_spent", out var esDesc))
                 {
@@ -683,7 +684,7 @@ public sealed class SsaCorpusClauseBank
             var xClause = PickClauseWeighted(basePool, prevKey: null, requestedType, rng, temperature, coherence, tracker, registry);
             var xVar = hasStarX ? SsaPrelude.StarXValue : SsaPrelude.EnergyXValue;
             var xExpr = new IntExpr.Var(xVar);
-            var renamed = AlphaRename(xClause.Ops, fresh);
+            var renamed = MutateClauseSlots(AlphaRename(xClause.Ops, fresh), requestedType, temperature, rng, registry, coherence, tracker, scopeCharacterId);
             for (var ri = 0; ri < renamed.Length; ri++)
             {
                 if (renamed[ri] is DealDamageOp dd0 && dd0.Amount is IntExpr.Const { Value: > 10 } dc0)
@@ -698,7 +699,7 @@ public sealed class SsaCorpusClauseBank
 
         // Clause 1: temperature-scaled frequency + coherence supply/demand boost
         var first = PickClauseWeighted(candidates, prevKey: null, requestedType, rng, temperature, coherence, tracker, registry);
-        var ops = new List<SsaOp>(AlphaRename(first.Ops, fresh));
+        var ops = new List<SsaOp>(MutateClauseSlots(AlphaRename(first.Ops, fresh), requestedType, temperature, rng, registry, coherence, tracker, scopeCharacterId));
         var passives = new List<SsaOp>();
 
         // Clause 2 (and optional Clause 3 for Rare/high-cost): sampled via Clause Bigram^(1/T) + coherence
@@ -730,7 +731,7 @@ public sealed class SsaCorpusClauseBank
             if (avail.Count == 0) break;
             var next = PickClauseWeighted(avail, prevKey, requestedType, rng, temperature, coherence, tracker, registry);
             usedSigs.Add(next.Signature);
-            ops.AddRange(AlphaRename(next.Ops, fresh));
+            ops.AddRange(MutateClauseSlots(AlphaRename(next.Ops, fresh), requestedType, temperature, rng, registry, coherence, tracker, scopeCharacterId));
             prevKey = next.SemanticKey;
         }
 
@@ -784,6 +785,361 @@ public sealed class SsaCorpusClauseBank
         var total = Math.Max(1, CardCountsByType.GetValueOrDefault(type, 1));
         var emp = (double)count / total;
         return Math.Clamp(emp * Math.Pow(Math.Clamp(temperature, 0.25, 3.0), 0.35), 0.02, 0.45);
+    }
+
+    /// <summary>
+    /// Temperature-driven sub-clause slot mutation: drills down inside closed Def-Use clauses to
+    /// resample equivalent symbolic slots (TokenId, OrbId + orb combat counters, PowerId, MoveCardsOp destination)
+    /// while strictly respecting character allowlists, M1 PoolCoherenceState synergy, and STS2 semantic invariants.
+    /// At low temperature (T <= 0.55) mutation rate is 0; at FreeChaos (T = 1.45) mutation rate is ~38%.
+    /// </summary>
+    public static SsaOp[] MutateClauseSlots(
+        SsaOp[] ops,
+        CardType cardType,
+        double temperature,
+        Random rng,
+        SsaExtensionRegistry? registry,
+        PoolCoherenceState? coherence = null,
+        SsaFrequencyTracker? tracker = null,
+        string? scopeCharacterId = null)
+    {
+        if (registry is null || ops.Length == 0) return ops;
+        var mutRate = Math.Clamp(0.42 * (temperature - 0.55), 0.0, 0.72);
+        if (mutRate <= 0.0) return ops;
+
+        // Detect coordinated (orb_channeled_combat counter -> ChannelOrbOp) pairs inside the clause
+        string? pairedOrbReplacement = null;
+        var hasOrbCounter = ops.Any(o => o is QueryCounterOp qc && qc.CounterId.EndsWith("_channeled_combat", StringComparison.Ordinal));
+        var hasChannelOrb = ops.Any(o => o is ChannelOrbOp);
+        if (hasOrbCounter && hasChannelOrb && rng.NextDouble() < mutRate)
+        {
+            var counterOrbs = registry.GetAllowedOrbs(scopeCharacterId)
+                .Where(o => (tracker is null || tracker.OrbSlotWeight(o) > 0.0)
+                    && registry.Counters.ContainsKey($"{o.Id}_channeled_combat"))
+                .ToArray();
+            if (counterOrbs.Length > 1 && (temperature < 1.0 || rng.NextDouble() < 0.30))
+            {
+                pairedOrbReplacement = PickCoherenceWeighted(counterOrbs, o => $"orb:{o.Id}", rng, coherence).Id;
+            }
+        }
+
+        var result = new SsaOp[ops.Length];
+        for (var i = 0; i < ops.Length; i++)
+        {
+            result[i] = MutateOpSlot(ops[i], cardType, temperature, mutRate, pairedOrbReplacement, rng, registry, coherence, tracker, scopeCharacterId);
+        }
+        return result;
+    }
+
+    private static SsaOp MutateOpSlot(
+        SsaOp op,
+        CardType cardType,
+        double temperature,
+        double mutRate,
+        string? pairedOrbReplacement,
+        Random rng,
+        SsaExtensionRegistry registry,
+        PoolCoherenceState? coherence,
+        SsaFrequencyTracker? tracker,
+        string? scopeCharacterId)
+    {
+        switch (op)
+        {
+            case QueryCounterOp qc:
+            {
+                if (pairedOrbReplacement is not null && qc.CounterId.EndsWith("_channeled_combat", StringComparison.Ordinal))
+                    return qc with { CounterId = $"{pairedOrbReplacement}_channeled_combat" };
+                if (rng.NextDouble() < mutRate)
+                {
+                    var origExp = registry.Counters.TryGetValue(qc.CounterId, out var origDesc)
+                        ? Math.Max(0.5, origDesc.ExpectedValue)
+                        : 3.0;
+                    var ratioBand = Math.Clamp(1.6 + 0.9 * temperature, 1.8, 3.5);
+
+                    // At high temperature, also allow cross-mutating a Counter into an approximately value-equivalent PlayerSelf Stat (both yield SsaType.Int!)
+                    if (temperature >= 1.0 && rng.NextDouble() < 0.22)
+                    {
+                        var stats = registry.Stats.Values
+                            .Where(st => st.AllowInSynthesis
+                                && !st.Id.StartsWith("target_", StringComparison.Ordinal)
+                                && st.Id is not ("hand_space" or "hp" or "max_hp" or "missing_hp" or "base_damage")
+                                && SsaExtensionRegistry.IsAllowedForCharacter(st.AllowedCharacters, scopeCharacterId)
+                                && IsWithinExpectedValueBand(st.ExpectedValue, origExp, ratioBand))
+                            .ToArray();
+                        if (stats.Length > 0)
+                        {
+                            var pickedStat = PickExpectedValueWeighted(stats, st => st.ExpectedValue, origExp, temperature, st => StatCoherenceTag(st.Id), rng, coherence);
+                            return new QueryStatOp(new TargetExpr.PlayerSelf(), pickedStat.Id, qc.Result);
+                        }
+                    }
+
+                    var counters = registry.GetAllowedCounters(scopeCharacterId)
+                        .Where(c => c.AllowInSynthesis
+                            && (tracker is null || tracker.CounterSlotWeight(c) > 0.0)
+                            && IsWithinExpectedValueBand(c.ExpectedValue, origExp, ratioBand))
+                        .ToArray();
+                    if (counters.Length > 1)
+                    {
+                        var picked = PickExpectedValueWeighted(counters, c => c.ExpectedValue, origExp, temperature, c => CounterCoherenceTag(c.Id), rng, coherence);
+                        return qc with { CounterId = picked.Id };
+                    }
+                }
+                return qc;
+            }
+
+            case QueryStatOp qs when qs.Target is TargetExpr.PlayerSelf
+                && qs.StatId is not ("hand_space" or "hp" or "max_hp" or "missing_hp" or "base_damage")
+                && registry.Stats.TryGetValue(qs.StatId, out var origStat)
+                && origStat.AllowInSynthesis:
+            {
+                if (rng.NextDouble() < mutRate)
+                {
+                    var origExp = Math.Max(0.5, origStat.ExpectedValue);
+                    var ratioBand = Math.Clamp(1.6 + 0.9 * temperature, 1.8, 3.5);
+
+                    // At high temperature, allow cross-mutating PlayerSelf Stat <-> approximately value-equivalent Counter
+                    if (temperature >= 1.0 && rng.NextDouble() < 0.45)
+                    {
+                        var counters = registry.GetAllowedCounters(scopeCharacterId)
+                            .Where(c => c.AllowInSynthesis
+                                && (tracker is null || tracker.CounterSlotWeight(c) > 0.0)
+                                && IsWithinExpectedValueBand(c.ExpectedValue, origExp, ratioBand))
+                            .ToArray();
+                        if (counters.Length > 0)
+                        {
+                            var pickedCnt = PickExpectedValueWeighted(counters, c => c.ExpectedValue, origExp, temperature, c => CounterCoherenceTag(c.Id), rng, coherence);
+                            return new QueryCounterOp(pickedCnt.Id, qs.Result);
+                        }
+                    }
+
+                    var stats = registry.Stats.Values
+                        .Where(st => st.AllowInSynthesis
+                            && !st.Id.StartsWith("target_", StringComparison.Ordinal)
+                            && st.Id is not ("hand_space" or "hp" or "max_hp" or "missing_hp" or "base_damage")
+                            && SsaExtensionRegistry.IsAllowedForCharacter(st.AllowedCharacters, scopeCharacterId)
+                            && IsWithinExpectedValueBand(st.ExpectedValue, origExp, ratioBand))
+                        .ToArray();
+                    if (stats.Length > 1)
+                    {
+                        var pickedStat = PickExpectedValueWeighted(stats, st => st.ExpectedValue, origExp, temperature, st => StatCoherenceTag(st.Id), rng, coherence);
+                        return qs with { StatId = pickedStat.Id };
+                    }
+                }
+                return qs;
+            }
+
+            case ChannelOrbOp ch:
+            {
+                if (pairedOrbReplacement is not null)
+                    return ch with { OrbId = pairedOrbReplacement };
+                if (rng.NextDouble() < mutRate)
+                {
+                    var orbs = registry.GetAllowedOrbs(scopeCharacterId)
+                        .Where(o => tracker is null || tracker.OrbSlotWeight(o) > 0.0)
+                        .ToArray();
+                    if (orbs.Length > 1)
+                    {
+                        var picked = PickCoherenceWeighted(orbs, o => $"orb:{o.Id}", rng, coherence);
+                        return ch with { OrbId = picked.Id };
+                    }
+                }
+                return ch;
+            }
+
+            case HasOrbOp ho when !string.Equals(ho.OrbId, "any", StringComparison.OrdinalIgnoreCase):
+            {
+                if (pairedOrbReplacement is not null)
+                    return ho with { OrbId = pairedOrbReplacement };
+                if (rng.NextDouble() < mutRate)
+                {
+                    var orbs = registry.GetAllowedOrbs(scopeCharacterId)
+                        .Where(o => tracker is null || tracker.OrbSlotWeight(o) > 0.0)
+                        .ToArray();
+                    if (orbs.Length > 1)
+                    {
+                        var picked = PickCoherenceWeighted(orbs, o => $"orb:{o.Id}", rng, coherence);
+                        return ho with { OrbId = picked.Id };
+                    }
+                }
+                return ho;
+            }
+
+            case InstantiateTokenOp tk when registry.Tokens.TryGetValue(tk.TokenId, out var origTok)
+                && origTok.Category != DerivedCardCategory.Curse:
+            {
+                if (rng.NextDouble() < mutRate)
+                {
+                    var allowCrossPolarity = temperature >= 1.0 && scopeCharacterId is null && (origTok.Category != DerivedCardCategory.Status || rng.NextDouble() < 0.45);
+                    var origPositive = origTok.BaseValue > 0;
+                    var tokens = registry.GetAllowedTokens(scopeCharacterId)
+                        .Where(t => t.Category != DerivedCardCategory.Curse
+                            && (tracker is null || tracker.TokenSlotWeight(t.Id) > 0.0)
+                            && (allowCrossPolarity || (t.BaseValue > 0) == origPositive))
+                        .ToArray();
+                    if (tokens.Length > 1)
+                    {
+                        var picked = PickCoherenceWeighted(tokens, t => $"token:{t.Id}", rng, coherence);
+                        return tk with { TokenId = picked.Id };
+                    }
+                }
+                return tk;
+            }
+
+            case ModifyPowerOp mp when registry.Powers.TryGetValue(mp.PowerId, out var origPd)
+                && origPd.Algebra == PowerAlgebraKind.AdditiveGroup
+                && origPd.Id is not ("impaled" or "strength_loss_this_turn"):
+            {
+                if (rng.NextDouble() < mutRate)
+                {
+                    var isSelf = mp.Target is TargetExpr.PlayerSelf;
+                    var mustBeOngoing = cardType == CardType.Power || VanillaExtensionDefinitions.IsOngoingPowerBuff(origPd);
+                    var powers = registry.GetAllowedPowers(scopeCharacterId)
+                        .Where(pd => pd.Algebra == PowerAlgebraKind.AdditiveGroup
+                            && pd.Id is not ("impaled" or "strength_loss_this_turn" or "strength_this_turn" or "strength_gain")
+                            && (tracker is null || tracker.PowerSlotWeight(pd) > 0.0)
+                            && (isSelf
+                                ? (!pd.IsDebuff && (!mustBeOngoing || (!pd.DiminishingDuration && VanillaExtensionDefinitions.IsOngoingPowerBuff(pd))))
+                                : pd.IsDebuff))
+                        .ToArray();
+                    if (powers.Length > 1)
+                    {
+                        var picked = PickCoherenceWeighted(powers, p => $"power:{p.Id}", rng, coherence);
+                        return mp with { PowerId = picked.Id };
+                    }
+                }
+                return mp;
+            }
+
+            case MoveCardsOp mv when temperature >= 1.0
+                && mv.Cards.Name != "%self"
+                && mv.Destination is ZoneId.Hand or ZoneId.Draw or ZoneId.Discard
+                && rng.NextDouble() < mutRate * 0.40:
+            {
+                var roll = rng.Next(3);
+                return roll switch
+                {
+                    0 => mv with { Destination = ZoneId.Hand, DestinationPosition = null },
+                    1 => mv with { Destination = ZoneId.Draw, DestinationPosition = rng.Next(2) == 0 ? ZoneEdge.Top : (ZoneEdge?)null },
+                    _ => mv with { Destination = ZoneId.Discard, DestinationPosition = null }
+                };
+            }
+
+            case IfOp ifOp:
+                return ifOp with
+                {
+                    Then = ifOp.Then with { Operations = MutateClauseSlots(ifOp.Then.Operations.ToArray(), cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId) },
+                    Else = ifOp.Else is null ? null : ifOp.Else with { Operations = MutateClauseSlots(ifOp.Else.Operations.ToArray(), cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId) }
+                };
+
+            case RepeatOp rep:
+                return rep with
+                {
+                    Body = rep.Body with { Operations = MutateClauseSlots(rep.Body.Operations.ToArray(), cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId) }
+                };
+
+            case ForEachOp fe:
+                return fe with
+                {
+                    Body = fe.Body with { Operations = MutateClauseSlots(fe.Body.Operations.ToArray(), cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId) }
+                };
+
+            default:
+                return op;
+        }
+    }
+
+    private static bool IsWithinExpectedValueBand(double candidateExp, double origExp, double ratioBand)
+    {
+        var c = Math.Max(0.25, candidateExp);
+        var o = Math.Max(0.25, origExp);
+        var ratio = c >= o ? c / o : o / c;
+        return ratio <= ratioBand;
+    }
+
+    private static string? CounterCoherenceTag(string counterId) => counterId switch
+    {
+        "lightning_channeled_combat" => "orb:lightning",
+        "frost_channeled_combat" => "orb:frost",
+        "dark_channeled_combat" => "orb:dark",
+        "plasma_channeled_combat" => "orb:plasma",
+        "glass_channeled_combat" => "orb:glass",
+        "cards_exhausted_this_turn" => "mechanic:exhaust",
+        "cards_discarded_this_turn" => "mechanic:discard",
+        "stars_gained_this_turn" or "star_cost_cards_owned" => "resource:star",
+        "osty_attacks_this_turn" or "osty_attack_cards_owned" or "other_osty_attack_cards_owned" => "mechanic:osty",
+        _ when counterId.StartsWith("melod", StringComparison.Ordinal) || counterId.Contains("_cho_") => "mechanic:melody",
+        _ => null
+    };
+
+    private static string? StatCoherenceTag(string statId) => statId switch
+    {
+        "orb_count" or "unique_orb_count" => "orb:any",
+        "all_poison_sum" => "power:poison",
+        "osty_alive" or "osty_hp" or "osty_max_hp" => "mechanic:osty",
+        "doom_applied_this_turn" => "power:doom",
+        _ => null
+    };
+
+    private static T PickExpectedValueWeighted<T>(
+        IReadOnlyList<T> candidates,
+        Func<T, double> expectedValueSelector,
+        double origExp,
+        double temperature,
+        Func<T, string?> tagSelector,
+        Random rng,
+        PoolCoherenceState? coherence)
+    {
+        if (candidates.Count <= 1) return candidates[0];
+        var denom = Math.Max(0.4, temperature);
+        var weights = new double[candidates.Count];
+        var total = 0.0;
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            var cExp = Math.Max(0.25, expectedValueSelector(candidates[i]));
+            var logDist = Math.Abs(Math.Log(cExp / Math.Max(0.25, origExp)));
+            var w = Math.Exp(-logDist / denom);
+            var tag = tagSelector(candidates[i]);
+            if (coherence is not null && tag is not null)
+                w *= coherence.SupplyBoostForTag(tag) * coherence.PayoffSynergyBoostForTag(tag);
+            weights[i] = Math.Max(0.05, w);
+            total += weights[i];
+        }
+        var roll = rng.NextDouble() * total;
+        var acc = 0.0;
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            acc += weights[i];
+            if (roll <= acc) return candidates[i];
+        }
+        return candidates[^1];
+    }
+
+    private static T PickCoherenceWeighted<T>(
+        IReadOnlyList<T> candidates,
+        Func<T, string> tagSelector,
+        Random rng,
+        PoolCoherenceState? coherence)
+    {
+        if (coherence is null || candidates.Count <= 1)
+            return candidates[rng.Next(candidates.Count)];
+
+        var weights = new double[candidates.Count];
+        var total = 0.0;
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            var tag = tagSelector(candidates[i]);
+            var w = coherence.SupplyBoostForTag(tag) * coherence.PayoffSynergyBoostForTag(tag);
+            weights[i] = Math.Max(0.1, w);
+            total += weights[i];
+        }
+        var roll = rng.NextDouble() * total;
+        var acc = 0.0;
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            acc += weights[i];
+            if (roll <= acc) return candidates[i];
+        }
+        return candidates[^1];
     }
 
     public static SsaPatternKind InferPatternFromOps(IReadOnlyList<SsaOp> ops)

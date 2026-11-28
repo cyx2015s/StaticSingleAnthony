@@ -5100,6 +5100,117 @@ Console.WriteLine("\n=== 22. Third-Party Mod Extensibility & Decoupled Coherence
     Console.WriteLine($"[Section 22] 3rd-party Extensibility OK: auto resource:mod_chi, custom mod:chakra extractor/enabler, orb_monk Orb clauses={orbMonkBank.BodyClauses.Count(c => c.Ops.Any(o => o is ChannelOrbOp))}, explicit M3 pairs=1");
 }
 
+// =========================================================================
+// 23. Temperature-Driven Sub-Clause Slot Mutation (Token, Orb+Counter Paired/Independent, Power, Zone)
+// =========================================================================
+Console.WriteLine("\n=== 23. Temperature-Driven Sub-Clause Slot Mutation ===");
+{
+    var s23Reg = SsaExtensionRegistry.CreateWithBuiltIns();
+    var s23Print = new SsaPrettyPrinter(s23Reg);
+    var env23 = SsaCard.DefaultEnvironment(TargetMode.Other);
+
+    // 23.1 "Fill hand with Debris" clause: stays Debris at T=0.50, mutates into diverse tokens at T=1.45
+    var sp = new SsaValue("%sp", SsaType.Int);
+    var bag = new SsaValue("%bg", SsaType.CardBag);
+    var fillDebrisOps = new SsaOp[]
+    {
+        new QueryStatOp(new TargetExpr.PlayerSelf(), "hand_space", sp),
+        new InstantiateTokenOp("debris", null, false, new IntExpr.Var(sp), bag),
+        new MoveCardsOp(bag, ZoneId.Hand)
+    };
+    var lowRng = new Random(2026);
+    for (var i = 0; i < 20; i++)
+    {
+        var lowMut = SsaCorpusClauseBank.MutateClauseSlots(fillDebrisOps, CardType.Skill, temperature: 0.50, lowRng, s23Reg);
+        Assert(((InstantiateTokenOp)lowMut[1]).TokenId == "debris", "At T=0.50, MutateClauseSlots must preserve exact corpus TokenId.");
+    }
+    var mutTokens = new HashSet<string>(StringComparer.Ordinal);
+    SsaCard? sampleMutFill = null;
+    var highRng = new Random(2026);
+    for (var i = 0; i < 40; i++)
+    {
+        var hiMut = SsaCorpusClauseBank.MutateClauseSlots(fillDebrisOps, CardType.Skill, temperature: 1.45, highRng, s23Reg);
+        var tokId = ((InstantiateTokenOp)hiMut[1]).TokenId;
+        mutTokens.Add(tokId);
+        if (sampleMutFill is null && tokId != "debris")
+            sampleMutFill = new SsaCard(new CardShell("m23_fill", "填满", "Fill", 1, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []), env23, SsaRegion.FromOps(hiMut));
+    }
+    Assert(mutTokens.Count >= 4 && mutTokens.Any(t => t != "debris"),
+        $"At T=1.45, FillHand TokenId must mutate into diverse tokens, got [{string.Join(',', mutTokens)}].");
+
+    // 23.2 "Channel Lightning equal to Lightning channeled this combat": produces BOTH paired and cross-orb mutations at T=1.45
+    var cnt = new SsaValue("%oc", SsaType.Int);
+    var orbEchoOps = new SsaOp[]
+    {
+        new QueryCounterOp("lightning_channeled_combat", cnt),
+        new ChannelOrbOp("lightning", new IntExpr.Var(cnt))
+    };
+    var sawPairedNonLightning = false;
+    var sawCrossOrb = false;
+    var sawUnrelatedCounterOrStat = false;
+    SsaCard? samplePairedOrb = null;
+    SsaCard? sampleCrossOrb = null;
+    SsaCard? sampleUnrelated = null;
+    var orbRng = new Random(2027);
+    for (var i = 0; i < 120; i++)
+    {
+        var m = SsaCorpusClauseBank.MutateClauseSlots(orbEchoOps, CardType.Skill, temperature: 1.45, orbRng, s23Reg);
+        var oId = ((ChannelOrbOp)m[1]).OrbId;
+        if (m[0] is QueryCounterOp qcm)
+        {
+            // Verify approximate ExpectedValue band preservation (orig lightning_channeled_combat = 4.0)
+            if (s23Reg.Counters.TryGetValue(qcm.CounterId, out var cd))
+                Assert(cd.ExpectedValue >= 1.0 && cd.ExpectedValue <= 14.0, $"Mutated counter {qcm.CounterId} ExpectedValue {cd.ExpectedValue} out of approximate equivalence band.");
+
+            if (qcm.CounterId.EndsWith("_channeled_combat", StringComparison.Ordinal))
+            {
+                var cOrb = qcm.CounterId.Replace("_channeled_combat", "", StringComparison.Ordinal);
+                if (cOrb == oId && oId != "lightning")
+                {
+                    sawPairedNonLightning = true;
+                    samplePairedOrb ??= new SsaCard(new CardShell("m23_po", "球联动", "Paired Orb", 2, CardType.Skill, TargetMode.Other, CardRarity.Rare, [], []), env23, SsaRegion.FromOps(m));
+                }
+                if (cOrb != oId)
+                {
+                    sawCrossOrb = true;
+                    sampleCrossOrb ??= new SsaCard(new CardShell("m23_co", "跨球", "Cross Orb", 2, CardType.Skill, TargetMode.Other, CardRarity.Rare, [], []), env23, SsaRegion.FromOps(m));
+                }
+            }
+            else
+            {
+                sawUnrelatedCounterOrStat = true;
+                sampleUnrelated ??= new SsaCard(new CardShell("m23_unrel", "跨事件", "Cross Event", 2, CardType.Skill, TargetMode.Other, CardRarity.Rare, [], []), env23, SsaRegion.FromOps(m));
+            }
+        }
+        else if (m[0] is QueryStatOp qsm)
+        {
+            sawUnrelatedCounterOrStat = true;
+            sampleUnrelated ??= new SsaCard(new CardShell("m23_unrel", "跨状态", "Cross Stat", 2, CardType.Skill, TargetMode.Other, CardRarity.Rare, [], []), env23, SsaRegion.FromOps(m));
+        }
+    }
+    Assert(sawPairedNonLightning && sawCrossOrb && sawUnrelatedCounterOrStat,
+        $"At T=1.45, QueryCounterOp+ChannelOrbOp mutation must produce paired ({sawPairedNonLightning}), cross-orb ({sawCrossOrb}), AND unrelated event/stat ({sawUnrelatedCounterOrStat}) variants.");
+
+    // 23.3 Strict character scope guard: VanillaCurated Ironclad mutation must never leak Silent/Necrobinder debuffs
+    var vulnOps = new SsaOp[]
+    {
+        new ModifyPowerOp(new TargetExpr.AllEnemies(new("%all_enemies", SsaType.EnemyGroup)), "vulnerable", new IntExpr.Const(2))
+    };
+    var icRng = new Random(2028);
+    for (var i = 0; i < 60; i++)
+    {
+        var m = SsaCorpusClauseBank.MutateClauseSlots(vulnOps, CardType.Skill, temperature: 1.45, icRng, s23Reg, scopeCharacterId: "ironclad");
+        var pId = ((ModifyPowerOp)m[0]).PowerId;
+        Assert(pId is not ("poison" or "doom" or "impaled"),
+            $"Scoped Ironclad Power slot mutation must never leak class-exclusive debuffs, got {pId}.");
+    }
+
+    Console.WriteLine($"[Section 23] FillHand mutated tokens ({mutTokens.Count}): sample = {s23Print.RenderChinese(sampleMutFill!).Replace("\n", " / ")}");
+    Console.WriteLine($"[Section 23] Paired Orb mutation sample: {s23Print.RenderChinese(samplePairedOrb!).Replace("\n", " / ")}");
+    Console.WriteLine($"[Section 23] Cross Orb mutation sample: {s23Print.RenderChinese(sampleCrossOrb!).Replace("\n", " / ")}");
+    Console.WriteLine($"[Section 23] Unrelated Counter/Stat mutation sample: {s23Print.RenderChinese(sampleUnrelated!).Replace("\n", " / ")}");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 if (args.Contains("--dump-pool"))
 {

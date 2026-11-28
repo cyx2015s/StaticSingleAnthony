@@ -345,7 +345,7 @@ public sealed class SsaSynthesizer(
                 requestedType, rarity, baseCost, spec.HasEnergyCostX, spec.HasStarCostX,
                 _rng, Fresh, _activeTemperature, _activeCoherence,
                 registry: registry,
-                allowCurseDownside: tracker.FreedomMode == SynthesisFreedomMode.FreeChaos, tracker: tracker)
+                allowCurseDownside: tracker.FreedomMode == SynthesisFreedomMode.FreeChaos, tracker: tracker, scopeCharacterId: ScopeCharacterId(tracker))
                 ?? new SynthesisBlueprint([], []));
             var pattern = SsaCorpusClauseBank.InferPatternFromOps(bp.Body);
             if (bp.Body.Count == 0 && bp.Passives.Count == 0)
