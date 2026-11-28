@@ -637,7 +637,13 @@ public sealed class SsaSynthesizer(
         var kws = new List<CardKeyword>();
         var customKws = new List<string>();
 
-        if (orphanTag.StartsWith("token:", StringComparison.Ordinal))
+        if (registry.CoherenceEnablers.TryGetValue(orphanTag, out var customEnabler))
+        {
+            var customOps = customEnabler(orphanTag, cost, player, Fresh);
+            if (customOps is not { Count: > 0 }) return false;
+            ops.AddRange(customOps);
+        }
+        else if (orphanTag.StartsWith("token:", StringComparison.Ordinal))
         {
             var tokId = orphanTag["token:".Length..];
             if (tokId == "status") tokId = "burn";
@@ -692,6 +698,13 @@ public sealed class SsaSynthesizer(
         {
             ops.Add(new GainBlockOp(player, new IntExpr.Const(cost == 0 ? 4 : 6), DamageProps.Powered));
             ops.Add(new GainResourceOp("forge", new IntExpr.Const(5)));
+        }
+        else if (orphanTag.StartsWith("resource:", StringComparison.Ordinal))
+        {
+            var resId = orphanTag["resource:".Length..];
+            if (!registry.Resources.ContainsKey(resId)) return false;
+            ops.Add(new GainBlockOp(player, new IntExpr.Const(cost == 0 ? 4 : 6), DamageProps.Powered));
+            ops.Add(new GainResourceOp(resId, new IntExpr.Const(2)));
         }
         else if (orphanTag == "mechanic:arrow")
         {

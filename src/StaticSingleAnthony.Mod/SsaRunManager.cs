@@ -573,7 +573,18 @@ public static class SsaRunManager
             ? CharacterFrequencyConfig.Default with { FreedomMode = FreedomMode, StrictAllowlists = false }
             : (profile.Frequency ?? CharacterFrequencyConfig.Default) with { FreedomMode = FreedomMode };
         var synth = new SsaSynthesizer(Registry, CostModel, seed, profile.CharacterId, freq);
-        var report = synth.GenerateCharacterPool(profile with { Frequency = freq }, host.Registration.ReferenceCards, balanced: true);
+        IReadOnlyList<SsaCard>? effectiveRefs = FreedomMode == SynthesisFreedomMode.FreeChaos
+            ? Hosts.Values
+                .SelectMany(h => h.Registration.ReferenceCards ?? [])
+                .DistinctBy(c => c.Shell.Id)
+                .ToArray() switch { { Length: > 0 } allRefs => allRefs, _ => null }
+            : host.Registration.ReferenceCards;
+        var upgradePairs = FreedomMode == SynthesisFreedomMode.FreeChaos
+            ? Hosts.Values.SelectMany(h => h.Registration.ReferenceUpgradePairs ?? []).ToArray()
+            : (host.Registration.ReferenceUpgradePairs?.ToArray() ?? []);
+        if (upgradePairs.Length > 0)
+            synth.WithUpgradeDiffModel(SsaUpgradeDiffModel.LearnFromPairs(upgradePairs));
+        var report = synth.GenerateCharacterPool(profile with { Frequency = freq }, effectiveRefs, balanced: true);
         var cap = Math.Min(host.SlotTypes.Count, report.Entries.Count);
         var slots = new SsaCard[cap];
         var upgradedSlots = new SsaCard?[cap];

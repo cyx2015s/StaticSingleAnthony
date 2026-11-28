@@ -39,7 +39,8 @@ public sealed record SsaCharacterRegistration(
     IReadOnlyList<Type>? CustomCardSlotTypes = null,
     Type? CustomSsaCardPoolType = null,
     Func<NCardLibrary, NCardPoolFilter?>? LibraryFilterResolver = null,
-    bool IsColorless = false);
+    bool IsColorless = false,
+    IReadOnlyList<(SsaCard Base, SsaCard Upgraded)>? ReferenceUpgradePairs = null);
 
 /// <summary>
 /// Public mod-integration host API so third-party character mods can register characters,
@@ -364,6 +365,27 @@ public static class SsaCharacterModApi
         SsaRunManager.Registry.RegisterCuratedRecipe(recipe);
     }
 
+    /// <summary>
+    /// Registers a custom M1 pool-coherence tag extractor so the WFC-like synthesizer understands
+    /// which semantic tags third-party CustomOps or mechanics provide or require.
+    /// </summary>
+    public static void RegisterCoherenceExtractor(CoherenceTagExtractor extractor)
+    {
+        ArgumentNullException.ThrowIfNull(extractor);
+        SsaRunManager.Registry.RegisterCoherenceExtractor(extractor);
+    }
+
+    /// <summary>
+    /// Registers a custom Pass-3 coherence enabler builder for a third-party semantic tag when
+    /// a generated pool demands that tag without an existing supplier.
+    /// </summary>
+    public static void RegisterCoherenceEnabler(string tag, CoherenceEnablerBuilder builder)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(tag);
+        ArgumentNullException.ThrowIfNull(builder);
+        SsaRunManager.Registry.RegisterCoherenceEnabler(tag, builder);
+    }
+
     /// <summary>Dispatches a custom combat event to active <see cref="SsaEventPower"/> listeners and passive hand/pile triggers.</summary>
     public static Task EmitCombatEventAsync(
         Player owner,
@@ -397,7 +419,8 @@ public static class SsaCharacterModApi
         IReadOnlyList<SsaCard>? referenceCards = null,
         IReadOnlyList<Type>? customCardSlotTypes = null,
         Type? customSsaCardPoolType = null,
-        Func<NCardLibrary, NCardPoolFilter?>? libraryFilterResolver = null)
+        Func<NCardLibrary, NCardPoolFilter?>? libraryFilterResolver = null,
+        IReadOnlyList<(SsaCard Base, SsaCard Upgraded)>? referenceUpgradePairs = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(characterType);
@@ -422,7 +445,8 @@ public static class SsaCharacterModApi
             ReferenceCards: referenceCards,
             CustomCardSlotTypes: customCardSlotTypes,
             CustomSsaCardPoolType: customSsaCardPoolType,
-            LibraryFilterResolver: libraryFilterResolver);
+            LibraryFilterResolver: libraryFilterResolver,
+            ReferenceUpgradePairs: referenceUpgradePairs);
 
         SsaRunManager.RegisterExternalCharacter(reg);
     }

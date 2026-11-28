@@ -139,7 +139,7 @@ public sealed class SsaCorpusClauseBank
                 case SpendResourceOp sr when registry.Resources.TryGetValue(sr.ResourceId, out var rd)
                     && !SsaExtensionRegistry.IsAllowedForCharacter(rd.AllowedCharacters, charId):
                     return false;
-                case ChannelOrbOp or EvokeOrbOp or TriggerOrbPassiveOp when !string.Equals(charId, "defect", StringComparison.OrdinalIgnoreCase):
+                case ChannelOrbOp or EvokeOrbOp or TriggerOrbPassiveOp when !registry.GetAllowedOrbs(charId).Any():
                     return false;
             }
             if (op.ChildRegions().Any(r => !IsClauseAllowedForCharacter(r.Region.Operations, charId, registry)))

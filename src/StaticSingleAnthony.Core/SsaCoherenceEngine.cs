@@ -120,18 +120,28 @@ public static class SsaCoherenceAnalyzer
                     else if (gr.ResourceId == "osty_summon") provides.Add("mechanic:osty");
                     else if (gr.ResourceId == "arrow_slot") provides.Add("mechanic:arrow");
                     else if (gr.ResourceId == "orb_slot") requires.Add("orb:any");
+                    else if (gr.ResourceId is not ("energy" or "hp" or "max_hp" or "gold"))
+                        provides.Add($"resource:{gr.ResourceId}");
                     break;
 
                 case SpendResourceOp sr:
-                    if (sr.ResourceId == "star") requires.Add("resource:star");
+                    if (sr.ResourceId is not ("energy" or "hp" or "max_hp" or "gold"))
+                        requires.Add($"resource:{sr.ResourceId}");
                     break;
 
                 case TrySpendResourceOp tsr:
-                    if (tsr.ResourceId == "star") requires.Add("resource:star");
+                    if (tsr.ResourceId is not ("energy" or "hp" or "max_hp" or "gold"))
+                        requires.Add($"resource:{tsr.ResourceId}");
+                    break;
+
+                case SpendAllResourceOp sar:
+                    if (sar.ResourceId is not ("energy" or "hp" or "max_hp" or "gold"))
+                        requires.Add($"resource:{sar.ResourceId}");
                     break;
 
                 case QueryResourceOp qr:
-                    if (qr.ResourceId == "star") requires.Add("resource:star");
+                    if (qr.ResourceId is not ("energy" or "hp" or "max_hp" or "gold"))
+                        requires.Add($"resource:{qr.ResourceId}");
                     break;
 
                 case QueryStatOp qs:
@@ -205,6 +215,9 @@ public static class SsaCoherenceAnalyzer
                     requires.Add("mechanic:osty");
                     break;
             }
+
+            foreach (var extractor in registry.CoherenceExtractors)
+                extractor(op, provides, requires);
 
             foreach (var child in op.ChildRegions())
                 WalkRegion(child.Region, registry, provides, requires, isPassive);

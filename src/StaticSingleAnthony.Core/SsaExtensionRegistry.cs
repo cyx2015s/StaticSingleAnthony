@@ -410,6 +410,18 @@ public sealed class DislodgeArrowsCustomOpHandler : ICustomOpHandler
 /// Unified, open registry shared by built-in STS2 primitives and third-party Mod extensions (e.g. LexNinja).
 /// No closed internal switches: adding a Token, Resource, Event, Predicate or CustomOp works identically for all consumers.
 /// </summary>
+/// <summary>
+/// Custom M1 pool-coherence tag extractor invoked for every SsaOp during static card analysis.
+/// Third-party mods can declare which semantic tags their CustomOps or mechanics provide/require.
+/// </summary>
+public delegate void CoherenceTagExtractor(SsaOp op, ISet<string> provides, ISet<string> requires);
+
+/// <summary>
+/// Custom Pass-3 coherence enabler builder invoked when <paramref name="orphanTag"/> has demand &gt; 0
+/// and supply == 0 in a generated pool. Return a non-empty op list to synthesize a budget-reconciled enabler Skill.
+/// </summary>
+public delegate IReadOnlyList<SsaOp>? CoherenceEnablerBuilder(string orphanTag, int cost, TargetExpr player, Func<string, string> fresh);
+
 public sealed class SsaExtensionRegistry
 {
     public Dictionary<string, ResourceDescriptor> Resources { get; } = new(StringComparer.Ordinal);
@@ -425,6 +437,8 @@ public sealed class SsaExtensionRegistry
     public Dictionary<string, StatDescriptor> Stats { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, PoolDescriptor> Pools { get; } = new(StringComparer.Ordinal);
     public List<CuratedRecipe> CuratedRecipes { get; } = [];
+    public List<CoherenceTagExtractor> CoherenceExtractors { get; } = [];
+    public Dictionary<string, CoherenceEnablerBuilder> CoherenceEnablers { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, ISnippetHandler> Snippets { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, ICustomOpHandler> CustomOps { get; } = new(StringComparer.Ordinal);
 
@@ -698,6 +712,19 @@ public sealed class SsaExtensionRegistry
     {
         CuratedRecipes.RemoveAll(r => string.Equals(r.Id, recipe.Id, StringComparison.Ordinal));
         CuratedRecipes.Add(recipe);
+    }
+
+    public void RegisterCoherenceExtractor(CoherenceTagExtractor extractor)
+    {
+        ArgumentNullException.ThrowIfNull(extractor);
+        CoherenceExtractors.Add(extractor);
+    }
+
+    public void RegisterCoherenceEnabler(string tag, CoherenceEnablerBuilder builder)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(tag);
+        ArgumentNullException.ThrowIfNull(builder);
+        CoherenceEnablers[tag] = builder;
     }
     public void RegisterSnippet(ISnippetHandler handler) =>
         Snippets[$"{handler.Namespace}:{handler.Opcode}"] = handler;

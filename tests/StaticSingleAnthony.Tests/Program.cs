@@ -5021,6 +5021,85 @@ Console.WriteLine("\n=== 21. Pure Corpus-Driven Clause-Graph Synthesis (Zero Man
     Console.WriteLine($"[Section 21] Corpus Keyword P(Exhaust|IC Skill)={icBank.EstimateKeywordProbability(CardType.Skill, CardKeyword.Exhaust, null, 0.65):F3}, P(Sly|IC)={icBank.EstimateKeywordProbability(CardType.Skill, CardKeyword.Sly, null, 0.65):F3}, P(Sly|Silent)={slBank.EstimateKeywordProbability(CardType.Skill, CardKeyword.Sly, null, 0.65):F3} | M3 AutoDiff pairs={autoDiff.TrainedPairCount}, patterns={autoDiff.Patterns.Count}");
 }
 
+// =========================================================================
+// 22. Third-Party Mod Extensibility APIs (M1 Coherence Hooks, Auto Custom Resource, M3 Pairs, Orb Decoupling)
+// =========================================================================
+Console.WriteLine("\n=== 22. Third-Party Mod Extensibility & Decoupled Coherence APIs ===");
+{
+    var s22Reg = SsaExtensionRegistry.CreateWithBuiltIns();
+    s22Reg.RegisterResource(new("mod_chi", "真气", "Chi", ValuePerPoint: 360, ExpectedPoolAmount: 3.0, AllowedCharacters: ["orb_monk"]));
+    s22Reg.RegisterOrb(new("jade_orb", "玉石球", "Jade", ChannelValue: 650, AllowedCharacters: ["orb_monk"]));
+    s22Reg.RegisterCustomOp("modmonk", "chakra_burst", new DashDrawCustomOpHandler());
+    s22Reg.RegisterCoherenceExtractor((op, provides, requires) =>
+    {
+        if (op is CustomOp { Namespace: "modmonk", Opcode: "chakra_burst" })
+            requires.Add("mod:chakra");
+    });
+    s22Reg.RegisterCoherenceEnabler("mod:chakra", (tag, cost, player, fresh) =>
+    [
+        new GainBlockOp(player, new IntExpr.Const(cost == 0 ? 4 : 6), DamageProps.Powered),
+        new GainResourceOp("mod_chi", new IntExpr.Const(2))
+    ]);
+
+    var s22Cost = new SsaCostModel(s22Reg);
+    var env22 = SsaCard.DefaultEnvironment(TargetMode.Other);
+
+    // 22.1 Automatic custom resource M1 coherence (zero boilerplate)
+    var chiGainCard = new SsaCard(
+        new CardShell("m22_chi_gain", "聚气", "Gather Chi", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        env22, SsaRegion.FromOps(new GainResourceOp("mod_chi", new IntExpr.Const(2))));
+    var chiSpendCard = new SsaCard(
+        new CardShell("m22_chi_spend", "泄气", "Release Chi", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        env22, SsaRegion.FromOps(
+            new SpendResourceOp("mod_chi", new IntExpr.Const(1)),
+            new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(10), DamageProps.Powered)));
+    var chiGainTags = SsaCoherenceAnalyzer.Analyze(chiGainCard, s22Reg);
+    var chiSpendTags = SsaCoherenceAnalyzer.Analyze(chiSpendCard, s22Reg);
+    Assert(chiGainTags.Provides.Contains("resource:mod_chi"), "Custom GainResourceOp must auto-provide resource:mod_chi.");
+    Assert(chiSpendTags.Requires.Contains("resource:mod_chi"), "Custom SpendResourceOp must auto-require resource:mod_chi.");
+
+    // 22.2 Custom CoherenceTagExtractor for third-party CustomOp
+    var chakraCard = new SsaCard(
+        new CardShell("m22_chakra", "脉轮爆发", "Chakra Burst", 1, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+        env22, SsaRegion.FromOps(new CustomOp("modmonk", "chakra_burst",
+            new Dictionary<string, IntExpr> { ["block"] = new IntExpr.Const(6) },
+            new Dictionary<string, SsaValue>(),
+            new Dictionary<string, string>())));
+    var chakraTags = SsaCoherenceAnalyzer.Analyze(chakraCard, s22Reg);
+    Assert(chakraTags.Requires.Contains("mod:chakra"), "Custom CoherenceTagExtractor must extract mod:chakra requirement.");
+
+    // 22.3 Decoupled Orb allowlist in SsaCorpusClauseBank (non-Defect custom character with registered Orb)
+    var orbMonkBank = SsaCorpusClauseBank.BuildFrom(DefectCatalog.BuildAll(), s22Reg, strictCharacterId: "orb_monk");
+    Assert(orbMonkBank.BodyClauses.Any(c => c.Ops.Any(o => o is ChannelOrbOp or EvokeOrbOp or TriggerOrbPassiveOp)),
+        "Custom character with registered Orb must be allowed to sample Orb clauses without hardcoding Defect.");
+
+    // 22.4 Explicit ReferenceUpgradePairs wired via WithUpgradeDiffModel
+    var baseChiAtk = new SsaCard(
+        new CardShell("m22_atk", "气劲斩", "Chi Slash", 1, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+        SsaRegion.FromOps(new DealDamageOp(new TargetExpr.SelectedEnemy(new("%target", SsaType.Actor)), new IntExpr.Const(7), new IntExpr.Const(1), DamageProps.Powered)));
+    var upgChiAtk = new SsaCard(
+        baseChiAtk.Shell with { Cost = 0 },
+        baseChiAtk.EnvParameters,
+        SsaPrelude.FromShell(baseChiAtk.Shell with { Cost = 0 }),
+        baseChiAtk.Passives,
+        baseChiAtk.Body);
+    var explicitDiff = SsaUpgradeDiffModel.LearnFromPairs([(baseChiAtk, upgChiAtk)]);
+    Assert(explicitDiff.HasPattern("ReduceCost", "Shell.Cost"), "Explicit upgrade pairs must learn ReduceCost pattern.");
+    var s22Synth = new SsaSynthesizer(s22Reg, s22Cost, seed: 20261222, characterId: "orb_monk")
+        .WithUpgradeDiffModel(explicitDiff);
+    var s22Plan = new ShellSpec[]
+    {
+        new(CardRarity.Common, CardType.Attack, 1),
+        new(CardRarity.Common, CardType.Skill, 1),
+        new(CardRarity.Uncommon, CardType.Skill, 1),
+        new(CardRarity.Common, CardType.Skill, 1),
+    };
+    var s22Report = s22Synth.GeneratePoolFromCards(s22Plan, [baseChiAtk, chiGainCard, chiSpendCard, chakraCard], balanced: false);
+    Assert(s22Report.Entries.Count == 4, $"Third-party corpus pool with WithUpgradeDiffModel must generate 4/4 cards, got {s22Report.Entries.Count}.");
+    Console.WriteLine($"[Section 22] 3rd-party Extensibility OK: auto resource:mod_chi, custom mod:chakra extractor/enabler, orb_monk Orb clauses={orbMonkBank.BodyClauses.Count(c => c.Ops.Any(o => o is ChannelOrbOp))}, explicit M3 pairs=1");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 if (args.Contains("--dump-pool"))
 {
