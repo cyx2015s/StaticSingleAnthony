@@ -24,6 +24,7 @@ public sealed class PoolVarietyState
     public int ArrowSlotCount;
     public Dictionary<string, int> SingleEventPowerCounts { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, int> CuratedIdCounts { get; } = new(StringComparer.Ordinal);
+    public int CurseCount;
 }
 
 public sealed class SsaSynthesisContext(
@@ -47,6 +48,7 @@ public sealed class SsaSynthesisContext(
     public SsaFrequencyTracker Tracker => tracker;
     public Random Rng => rng;
     public string? CharacterId => characterId;
+    public string? QueryCharId => tracker.FreedomMode == SynthesisFreedomMode.FreeChaos ? null : characterId;
     public CardRarity Rarity => rarity;
     public CardType CardType => cardType;
     public int BaseCost => baseCost;
@@ -61,19 +63,22 @@ public sealed class SsaSynthesisContext(
 
     public bool IsChar(string id) => string.Equals(characterId, id, StringComparison.OrdinalIgnoreCase);
 
+    public bool IsCharOrChaos(params string[] ids) =>
+        tracker.FreedomMode == SynthesisFreedomMode.FreeChaos || ids.Any(IsChar);
+
     public bool HasPower(string powerId) =>
-        registry.GetAllowedPowers(characterId).Any(p => p.Id == powerId && tracker.PowerSlotWeight(p) > 0.0);
+        registry.GetAllowedPowers(QueryCharId).Any(p => p.Id == powerId && tracker.PowerSlotWeight(p) > 0.0);
 
     public bool HasToken(string tokenId) =>
-        registry.GetAllowedTokens(characterId).Any(t => t.Id == tokenId && tracker.TokenSlotWeight(t.Id) > 0.0);
+        registry.GetAllowedTokens(QueryCharId).Any(t => t.Id == tokenId && tracker.TokenSlotWeight(t.Id) > 0.0);
 
     public bool HasResource(string resourceId) =>
-        registry.GetAllowedResources(characterId).Any(r => r.Id == resourceId && tracker.ResourceSlotWeight(r) > 0.0);
+        registry.GetAllowedResources(QueryCharId).Any(r => r.Id == resourceId && tracker.ResourceSlotWeight(r) > 0.0);
 
     public bool HasCounter(string counterId) =>
-        registry.GetAllowedCounters(characterId).Any(c => c.Id == counterId && tracker.CounterSlotWeight(c) > 0.0);
+        registry.GetAllowedCounters(QueryCharId).Any(c => c.Id == counterId && tracker.CounterSlotWeight(c) > 0.0);
 
-    public bool HasOrb() => registry.GetAllowedOrbs(characterId).Any(o => tracker.OrbSlotWeight(o) > 0.0);
+    public bool HasOrb() => registry.GetAllowedOrbs(QueryCharId).Any(o => tracker.OrbSlotWeight(o) > 0.0);
 
     public T PickWeighted<T>(IReadOnlyList<T> items, Func<T, double> weightFn)
     {
@@ -92,7 +97,7 @@ public sealed class SsaSynthesisContext(
 
     public string PickDebuffId(params string[] preferred)
     {
-        var allowed = registry.GetAllowedPowers(characterId)
+        var allowed = registry.GetAllowedPowers(QueryCharId)
             .Where(p => p.IsDebuff && p.Algebra == PowerAlgebraKind.AdditiveGroup && p.Id != "strength_loss_this_turn" && tracker.PowerSlotWeight(p) > 0.0)
             .ToArray();
         var match = allowed.Where(p => preferred.Length == 0 || preferred.Contains(p.Id)).ToArray();
@@ -102,7 +107,7 @@ public sealed class SsaSynthesisContext(
 
     public string PickBuffId(params string[] preferred)
     {
-        var allowed = registry.GetAllowedPowers(characterId)
+        var allowed = registry.GetAllowedPowers(QueryCharId)
             .Where(p => !p.IsDebuff && p.Id is not ("strength_this_turn" or "strength_gain") && tracker.PowerSlotWeight(p) > 0.0)
             .ToArray();
         var match = allowed.Where(p => preferred.Length == 0 || preferred.Contains(p.Id)).ToArray();
@@ -114,12 +119,12 @@ public sealed class SsaSynthesisContext(
     /// Selects only persistent combat-long buffs suitable for Power cards (never transient Vigor / next-turn Energy/Draw/Block / this-turn stats).
     /// </summary>
     public bool HasOngoingPowerBuff() =>
-        registry.GetAllowedPowers(characterId)
+        registry.GetAllowedPowers(QueryCharId)
             .Any(p => VanillaExtensionDefinitions.IsOngoingPowerBuff(p) && tracker.PowerSlotWeight(p) > 0.0);
 
     public string PickOngoingPowerBuffId(params string[] preferred)
     {
-        var allowed = registry.GetAllowedPowers(characterId)
+        var allowed = registry.GetAllowedPowers(QueryCharId)
             .Where(p => VanillaExtensionDefinitions.IsOngoingPowerBuff(p) && tracker.PowerSlotWeight(p) > 0.0)
             .ToArray();
         var match = allowed.Where(p => preferred.Length == 0 || preferred.Contains(p.Id)).ToArray();
@@ -130,13 +135,13 @@ public sealed class SsaSynthesisContext(
 
     public string PickOrbId()
     {
-        var orbs = registry.GetAllowedOrbs(characterId).Where(o => tracker.OrbSlotWeight(o) > 0.0).ToArray();
+        var orbs = registry.GetAllowedOrbs(QueryCharId).Where(o => tracker.OrbSlotWeight(o) > 0.0).ToArray();
         return orbs.Length > 0 ? PickWeighted(orbs, o => tracker.OrbSlotWeight(o)).Id : "lightning";
     }
 
     public string PickPositiveTokenId()
     {
-        var toks = registry.GetAllowedTokens(characterId, randomSlotOnly: true)
+        var toks = registry.GetAllowedTokens(QueryCharId, randomSlotOnly: true)
             .Where(t => t.BaseValue > 0 && t.Category != DerivedCardCategory.Status && tracker.TokenSlotWeight(t.Id) > 0.0)
             .ToArray();
         return toks.Length > 0 ? PickWeighted(toks, t => tracker.TokenSlotWeight(t.Id)).Id : "shiv";
@@ -144,7 +149,7 @@ public sealed class SsaSynthesisContext(
 
     public TokenDescriptor? PickStatusToken()
     {
-        var statuses = registry.GetAllowedTokens(characterId, DerivedCardCategory.Status)
+        var statuses = registry.GetAllowedTokens(QueryCharId, DerivedCardCategory.Status)
             .Where(t => tracker.TokenSlotWeight(t.Id) > 0.0)
             .ToArray();
         return statuses.Length > 0 ? PickWeighted(statuses, t => tracker.TokenSlotWeight(t.Id)) : null;
@@ -152,7 +157,7 @@ public sealed class SsaSynthesisContext(
 
     public string PickPredicateId(bool allowAny = false)
     {
-        var preds = registry.GetAllowedPredicates(characterId)
+        var preds = registry.GetAllowedPredicates(QueryCharId)
             .Where(p => (allowAny || p.Id is not ("any" or "non_attack" or "status" or "no_replay")) && tracker.PredicateSlotWeight(p) > 0.0)
             .ToArray();
         return preds.Length > 0 ? PickWeighted(preds, p => tracker.PredicateSlotWeight(p)).Id : "attack";
@@ -183,7 +188,7 @@ public static class CuratedAssemblyCatalog
         SsaSynthesisContext c,
         ZoneId defaultStatusZone)
     {
-        if (c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos && c.Rng.Next(6) == 0)
+        if (c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos && c.Rng.Next(18) == 0)
         {
             var curses = c.Registry.Tokens.Values
                 .Where(t => t.Category == DerivedCardCategory.Curse)
@@ -529,7 +534,7 @@ public static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_atk_fool_shoot", CardType.Attack, CardRarity.Common, 0, 2, 4.8, 7,
-            c => c.IsChar("fool"),
+            c => c.IsCharOrChaos("fool"),
             c =>
             {
                 var tgt = c.Rng.Next(4) == 0 ? c.AllEnemies : c.EnemyTarget;
@@ -591,17 +596,21 @@ public static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_atk_channel_orb", CardType.Attack, CardRarity.Common, 0, 2, 3.2, 6,
-            c => c.IsChar("defect") && c.HasOrb(),
+            c => c.IsCharOrChaos("defect") && c.HasOrb(),
             c => new([
                 new DealDamageOp(c.Rng.Next(3) == 0 ? c.AllEnemies : c.EnemyTarget, new IntExpr.Const(c.Rng.Next(6, 10)), new IntExpr.Const(1), DamageProps.Powered),
                 new ChannelOrbOp(c.PickOrbId(), new IntExpr.Const(c.BaseCost >= 2 ? 2 : 1))
             ], [])));
 
         list.Add(new("cur_atk_osty_or_forge", CardType.Attack, CardRarity.Common, 0, 2, 3.0, 6,
-            c => c.IsChar("necrobinder") || c.IsChar("regent"),
+            c => c.IsCharOrChaos("necrobinder", "regent"),
             c =>
             {
-                var resId = c.IsChar("necrobinder") ? "osty_summon" : (c.Rng.Next(2) == 0 ? "star" : "forge");
+                var resId = c.IsChar("necrobinder")
+                    ? "osty_summon"
+                    : (c.IsChar("regent")
+                        ? (c.Rng.Next(2) == 0 ? "star" : "forge")
+                        : (c.Rng.Next(3) switch { 0 => "osty_summon", 1 => "star", _ => "forge" }));
                 var amt = resId is "osty_summon" or "forge" ? c.Rng.Next(4, 8) : c.Rng.Next(1, 3);
                 var ops = new List<SsaOp>
                 {
@@ -615,7 +624,7 @@ public static class CuratedAssemblyCatalog
 
         // Regent Radiate (deal AoE damage per Star gained this turn) & Star Strike payoffs
         list.Add(new("cur_atk_regent_star_scale", CardType.Attack, CardRarity.Common, 0, 2, 3.4, 5,
-            c => c.IsChar("regent"),
+            c => c.IsCharOrChaos("regent"),
             c =>
             {
                 if (c.Rng.Next(2) == 0)
@@ -881,7 +890,7 @@ public static class CuratedAssemblyCatalog
 
         // Defect Barrage / CompileDriver (live orb_count & unique_orb_count queries)
         list.Add(new("cur_atk_defect_orb_scale", CardType.Attack, CardRarity.Common, 1, 2, 2.8, 3,
-            c => c.IsChar("defect"),
+            c => c.IsCharOrChaos("defect"),
             c =>
             {
                 var oc = new SsaValue(c.Fresh("oc"), SsaType.Int);
@@ -1150,7 +1159,7 @@ public static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_sk_defect_orb", CardType.Skill, CardRarity.Common, 0, 3, 3.6, 8,
-            c => c.IsChar("defect") && c.HasOrb(),
+            c => c.IsCharOrChaos("defect") && c.HasOrb(),
             c =>
             {
                 var ops = new List<SsaOp> { new ChannelOrbOp(c.PickOrbId(), new IntExpr.Const(c.BaseCost >= 2 ? 2 : 1)) };
@@ -1179,13 +1188,13 @@ public static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_sk_regent_fill_hand", CardType.Skill, CardRarity.Uncommon, 0, 1, 2.0, 2,
-            c => c.IsChar("regent"),
+            c => c.IsCharOrChaos("regent"),
             c =>
             {
                 var hs = new SsaValue(c.Fresh("hs"), SsaType.Int);
                 var bag = new SsaValue(c.Fresh("fh"), SsaType.CardBag);
                 var tokId = "debris";
-                if (c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos && c.Rng.Next(7) == 0)
+                if (c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos && c.Rng.Next(18) == 0)
                 {
                     var easterEggs = c.Registry.Tokens.Values
                         .Where(t => t.Category is DerivedCardCategory.Curse or DerivedCardCategory.Status && t.Id != "debris")
@@ -1242,7 +1251,7 @@ public static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_sk_regent_sovereign", CardType.Skill, CardRarity.Rare, 1, 2, 1.5, 2,
-            c => c.IsChar("regent"),
+            c => c.IsCharOrChaos("regent"),
             c =>
             {
                 var sb = new SsaValue(c.Fresh("sb"), SsaType.CardBag);
@@ -1298,7 +1307,7 @@ public static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_sk_defect_orb_scale", CardType.Skill, CardRarity.Uncommon, 1, 2, 2.2, 2,
-            c => c.IsChar("defect"),
+            c => c.IsCharOrChaos("defect"),
             c =>
             {
                 var uoc = new SsaValue(c.Fresh("uoc"), SsaType.Int);
@@ -1887,7 +1896,7 @@ public static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_sk_defect_orb_evoke", CardType.Skill, CardRarity.Common, 1, 2, 2.2, 3,
-            c => c.IsChar("defect") && c.HasOrb(),
+            c => c.IsCharOrChaos("defect") && c.HasOrb(),
             c =>
             {
                 var roll = c.Rng.Next(3);
@@ -1899,7 +1908,7 @@ public static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_sk_defect_orb_passive", CardType.Skill, CardRarity.Uncommon, 1, 2, 1.8, 2,
-            c => c.IsChar("defect") && c.HasOrb(),
+            c => c.IsCharOrChaos("defect") && c.HasOrb(),
             c =>
             {
                 var orb = c.Rng.Next(2) == 0 ? "dark" : "lightning";
@@ -2061,7 +2070,7 @@ public static class CuratedAssemblyCatalog
             }));
 
         list.Add(new("cur_pwr_defect_evoke_loop", CardType.Power, CardRarity.Uncommon, 1, 2, 1.8, 2,
-            c => c.IsChar("defect") && c.HasOrb(),
+            c => c.IsCharOrChaos("defect") && c.HasOrb(),
             c => c.Rng.Next(2) == 0
                 ? new([new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
                     new TriggerOrbPassiveOp("rightmost", new IntExpr.Const(1, false))), Algebra: PowerAlgebraKind.AdditiveGroup)], [])
@@ -2069,7 +2078,7 @@ public static class CuratedAssemblyCatalog
                     new EvokeOrbOp("leftmost", new IntExpr.Const(1, false))), Algebra: PowerAlgebraKind.AdditiveGroup)], [])));
 
         list.Add(new("cur_pwr_fool_melody", CardType.Power, CardRarity.Uncommon, 1, 2, 2.2, 3,
-            c => c.IsChar("fool"),
+            c => c.IsCharOrChaos("fool"),
             c => c.Rng.Next(2) == 0
                 ? new([new OnEventOp("all_melodies_collected", EventLifetime.Combat, SsaRegion.FromOps(
                     new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(10, 14)), DamageProps.Unpowered)), Algebra: PowerAlgebraKind.AdditiveGroup)], [])
@@ -2156,7 +2165,7 @@ public static class CuratedAssemblyCatalog
         }
         if (ev.Id is "soul_played" or "ethereal_drawn" or "ethereal_played" or "doom_applied" or "osty_loses_hp" or "creature_dies")
         {
-            if (c.HasPower("doom") && c.Rng.Next(2) == 0)
+            if (ev.Id != "doom_applied" && c.HasPower("doom") && c.Rng.Next(2) == 0)
                 return [new ModifyPowerOp(c.AllEnemies, "doom", new IntExpr.Const(c.Rng.Next(5, 9)))];
             return c.Rng.Next(2) == 0
                 ? [new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(3, 6)), DamageProps.Unpowered)]
@@ -2208,7 +2217,7 @@ public static class CuratedAssemblyCatalog
 
     private static OnEventOp? BuildCuratedEventTriggerOp(SsaSynthesisContext c)
     {
-        var evs = c.Registry.GetAllowedEvents(c.CharacterId)
+        var evs = c.Registry.GetAllowedEvents(c.QueryCharId)
             .Where(e => e.AllowInRandomEventSlot && c.Tracker.EventSlotWeight(e.Id) > 0)
             .ToArray();
         if (evs.Length == 0) return null;

@@ -789,8 +789,8 @@ internal static class SsaPoolPatches
         [HarmonyPostfix]
         public static void Postfix(PowerModel __instance, ref string __result)
         {
-            if (__instance is SsaEventPower)
-                __result = ModelDb.Power<StrengthPower>().PackedIconPath;
+            if (__instance is SsaEventPower sep)
+                __result = sep.ResolveIconTemplate().PackedIconPath;
         }
     }
 
@@ -800,8 +800,19 @@ internal static class SsaPoolPatches
         [HarmonyPostfix]
         public static void Postfix(PowerModel __instance, ref string __result)
         {
-            if (__instance is SsaEventPower)
-                __result = ModelDb.Power<StrengthPower>().IconPath;
+            if (__instance is SsaEventPower sep)
+                __result = sep.ResolveIconTemplate().IconPath;
+        }
+    }
+
+    [HarmonyPatch(typeof(PowerModel), nameof(PowerModel.ResolvedBigIconPath), MethodType.Getter)]
+    internal static class PowerResolvedBigIconPathPatch
+    {
+        [HarmonyPostfix]
+        public static void Postfix(PowerModel __instance, ref string __result)
+        {
+            if (__instance is SsaEventPower sep)
+                __result = sep.ResolveIconTemplate().ResolvedBigIconPath;
         }
     }
 
@@ -810,14 +821,18 @@ internal static class SsaPoolPatches
     {
         private static readonly FieldInfo? ModelField = AccessTools.Field(typeof(NPower), "_model");
         private static readonly FieldInfo? IconField = AccessTools.Field(typeof(NPower), "_icon");
+        private static readonly FieldInfo? FlashField = AccessTools.Field(typeof(NPower), "_powerFlash");
 
         [HarmonyPostfix]
         public static void Postfix(NPower __instance)
         {
-            if (ModelField?.GetValue(__instance) is SsaEventPower
-                && IconField?.GetValue(__instance) is TextureRect icon)
+            if (ModelField?.GetValue(__instance) is SsaEventPower sep)
             {
-                icon.Texture ??= ModelDb.Power<StrengthPower>().Icon;
+                var template = sep.ResolveIconTemplate();
+                if (IconField?.GetValue(__instance) is TextureRect icon)
+                    icon.Texture = template.Icon;
+                if (FlashField?.GetValue(__instance) is CpuParticles2D flash)
+                    flash.Texture = template.BigIcon;
             }
         }
     }

@@ -56,12 +56,79 @@ public sealed class SsaEventPower : PowerModel
     private ModelId? _sameCardId;
     private bool _statusDrawnFirstUsedThisTurn;
     private bool _allMelodiesCollectedThisTurn;
+    private PowerModel? _cachedIconTemplate;
+
+    private static IReadOnlyList<PowerModel>? _buffIconPool;
+    private static IReadOnlyList<PowerModel>? _debuffIconPool;
 
     public override PowerType Type => _powerType;
     public override PowerStackType StackType => PowerStackType.Counter;
     public override PowerInstanceType InstanceType => PowerInstanceType.Instanced;
     public override int DisplayAmount => _actionLimitKind is not null ? Math.Max(0, RuleAmount) : base.DisplayAmount;
     public ModelId? SameCardId => _sameCardId;
+
+    /// <summary>
+    /// Deterministically selects a varied, valid vanilla PowerModel icon fixed to this card's identity
+    /// so generated Powers visually distinguish themselves without reusing Strength's icon everywhere.
+    /// </summary>
+    public PowerModel ResolveIconTemplate()
+    {
+        if (_cachedIconTemplate is not null)
+            return _cachedIconTemplate;
+
+        var keySource = SourceCardModel?.Id.Entry ?? SourceCard?.Shell.Id;
+        var extraKey = ResolveIconVariantKey();
+        if (string.IsNullOrEmpty(keySource) && string.IsNullOrEmpty(extraKey))
+            return _powerType == PowerType.Debuff ? ModelDb.Power<WeakPower>() : ModelDb.Power<StrengthPower>();
+
+        EnsureIconPoolsInitialized();
+        var pool = _powerType == PowerType.Debuff ? _debuffIconPool! : _buffIconPool!;
+        if (pool.Count == 0)
+            return _powerType == PowerType.Debuff ? ModelDb.Power<WeakPower>() : ModelDb.Power<StrengthPower>();
+
+        var combinedKey = $"{keySource ?? ""}|{SourceCard?.Shell.EnglishTitle ?? ""}|{extraKey}";
+        var hash = 2166136261u;
+        foreach (var ch in combinedKey)
+            hash = (hash ^ ch) * 16777619u;
+
+        _cachedIconTemplate = pool[(int)(hash % (uint)pool.Count)];
+        return _cachedIconTemplate;
+    }
+
+    private string ResolveIconVariantKey()
+    {
+        if (!string.IsNullOrEmpty(ActiveRuleId))
+            return ActiveRuleId;
+        if (ListenerOp is not null)
+            return $"ev:{ListenerOp.EventId}";
+        if (_dmgRuleSide is { } side)
+            return $"dmg:{side}:{_dmgRuleActorConditionId}";
+        if (_costRulePredicateId is not null)
+            return $"cost:{_costRulePredicateId}:{_costRuleNewCost}";
+        if (_actionLimitKind is { } act)
+            return $"limit:{act}";
+        if (_cardStatKind is { } csk)
+            return $"stat:{csk}:{_cardStatPredicateId}";
+        return "";
+    }
+
+    private static void EnsureIconPoolsInitialized()
+    {
+        if (_buffIconPool is not null && _debuffIconPool is not null)
+            return;
+
+        var stsAsm = typeof(PowerModel).Assembly;
+        var validPowers = ModelDb.AllPowers
+            .Where(p => p is not SsaEventPower
+                && p.GetType().Assembly == stsAsm
+                && !p.ResolvedBigIconPath.EndsWith("missing_power.png", StringComparison.OrdinalIgnoreCase)
+                && Godot.ResourceLoader.Exists(p.PackedIconPath))
+            .OrderBy(p => p.Id.Entry, StringComparer.Ordinal)
+            .ToArray();
+
+        _buffIconPool = validPowers.Where(p => p.Type == PowerType.Buff).ToArray();
+        _debuffIconPool = validPowers.Where(p => p.Type == PowerType.Debuff).ToArray();
+    }
 
     public void ConfigureSameCardRule(
         SsaCardModel cardModel,
@@ -253,9 +320,7 @@ public sealed class SsaEventPower : PowerModel
         {
             var table = LocManager.Instance?.GetTable("powers");
             var chinese = LocManager.Instance?.Language is "zhs" or "zht";
-            var text = SourceCard is not null
-                ? SsaRunManager.FormatDescription(SourceCard, chinese)
-                : (chinese ? "由 StaticSingleAnthony SSA 生成的持续效果。" : "Persistent SSA effect.");
+            var text = FormatScopedDescription(chinese);
             table?.MergeWith(new Dictionary<string, string>(StringComparer.Ordinal) { [Id.Entry + ".description"] = text });
             var desc = new LocString("powers", Id.Entry + ".description");
             desc.Add("energyPrefix", SourceCardModel?.Pool.EnergyColorName ?? "ironclad");
@@ -264,15 +329,77 @@ public sealed class SsaEventPower : PowerModel
         }
     }
 
+    private string FormatScopedDescription(bool chinese)
+    {
+        if (SourceCard is null)
+            return chinese ? "由 StaticSingleAnthony SSA 生成的持续效果。" : "Persistent SSA effect.";
+
+        if (ActiveRuleId == "__same_card_dmg_boost")
+        {
+            return chinese
+                ? $"本场战斗中，[gold]{SourceCard.Shell.ChineseTitle}[/gold]造成的所有攻击伤害增加{RuleAmount}点。"
+                : $"[gold]{SourceCard.Shell.EnglishTitle}[/gold] deals {RuleAmount} additional Attack damage this combat.";
+        }
+        if (ActiveRuleId == "__same_card_dmg_double")
+        {
+            return chinese
+                ? $"[gold]{SourceCard.Shell.ChineseTitle}[/gold]对该目标造成的攻击伤害翻倍。"
+                : $"[gold]{SourceCard.Shell.EnglishTitle}[/gold] deals double Attack damage to this target.";
+        }
+
+        var singleOp = ResolveSinglePowerOp();
+        if (singleOp is not null)
+        {
+            try
+            {
+                var scopedShell = SourceCard.Shell with { Keywords = [], CustomKeywords = [] };
+                var scopedCard = new SsaCard(scopedShell, SourceCard.EnvParameters, SsaRegion.FromOps(singleOp));
+                var scopedText = SsaRunManager.FormatDescription(scopedCard, chinese);
+                if (!string.IsNullOrWhiteSpace(scopedText))
+                    return scopedText;
+            }
+            catch
+            {
+                // Fall back to full source card formatting if an isolated op references outer context.
+            }
+        }
+
+        return SsaRunManager.FormatDescription(SourceCard, chinese);
+    }
+
+    private SsaOp? ResolveSinglePowerOp()
+    {
+        if (ListenerOp is not null)
+            return ListenerOp;
+        if (_dmgRuleSide is { } side)
+            return new DamageMultiplierRuleOp(side, _dmgRuleActorConditionId ?? "any", new IntExpr.Const(RuleAmount, Upgradable: false), RuleLifetime);
+        if (_costRulePredicateId is not null)
+            return new ModifyCardCostRuleOp(_costRulePredicateId, new IntExpr.Const(_costRuleNewCost, Upgradable: false), RuleLifetime,
+                _costRuleHasLimit ? new IntExpr.Const(RuleAmount, Upgradable: false) : null);
+        if (_actionLimitKind is { } act)
+            return new TurnActionLimitOp(act, new IntExpr.Const(RuleAmount, Upgradable: false), RuleLifetime);
+        if (_cardStatKind is { } csk)
+            return new TurnCardMultiplierOp(csk, _cardStatPredicateId ?? "any", new IntExpr.Const(RuleAmount, Upgradable: false),
+                new IntExpr.Const(_cardStatMaxCardsPerTurn, Upgradable: false), RuleLifetime);
+        if (!string.IsNullOrEmpty(ActiveRuleId))
+            return new ApplyRuleOp(ActiveRuleId, RuleAmount > 0 ? new IntExpr.Const(RuleAmount, Upgradable: false) : null);
+        return null;
+    }
+
     protected override void AfterCloned()
     {
         base.AfterCloned();
         CapturedValues = new Dictionary<string, object?>(StringComparer.Ordinal);
         InstanceState = new Dictionary<string, int>(StringComparer.Ordinal);
         ExtraData = new Dictionary<string, object?>(StringComparer.Ordinal);
+        _costRulePredicateId = null;
+        _dmgRuleSide = null;
+        _actionLimitKind = null;
+        _cardStatKind = null;
         _powerType = PowerType.Buff;
         _sameCardId = null;
         _statusDrawnFirstUsedThisTurn = false;
+        _cachedIconTemplate = null;
     }
 
     public override bool ShouldFlush(Player player)

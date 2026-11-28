@@ -42,13 +42,17 @@ public sealed class SsaSynthesizer(
         return SynthesizeWithPolicy(cardType, rarity, cost, tracker, new PoolVarietyState(), balanced: true, out _, out _).BaseCard;
     }
 
+    private string? ScopeCharacterId(SsaFrequencyTracker tracker) =>
+        tracker.FreedomMode == SynthesisFreedomMode.FreeChaos ? null : characterId;
+
     public GeneratedPoolReport GenerateCharacterPool(
         CharacterPoolProfile profile,
         IEnumerable<SsaCard>? referenceCards = null,
         bool balanced = true)
     {
-        var plan = profile.BuildDetailedShellPlan(seed);
         var freq = profile.Frequency ?? frequency;
+        var freedomMode = freq?.FreedomMode ?? SynthesisFreedomMode.VanillaCurated;
+        var plan = profile.BuildDetailedShellPlan(seed, freedomMode);
         return referenceCards is null
             ? GeneratePool(plan, balanced: balanced, frequencyConfig: freq)
             : GeneratePoolFromCards(plan, referenceCards, balanced: balanced, frequencyConfig: freq);
@@ -209,7 +213,7 @@ public sealed class SsaSynthesizer(
             var templateCost = (bp.ForceUnplayable || spec.HasEnergyCostX) ? 0 : baseCost;
             if (!bp.ForceUnplayable)
             {
-                foreach (var ck in registry.GetAllowedCustomKeywords(characterId))
+                foreach (var ck in registry.GetAllowedCustomKeywords(ScopeCharacterId(tracker)))
                 {
                     var kwProb = Math.Clamp(0.16 * tracker.KeywordWeight(ck.Id), 0.0, 0.85);
                     if (!spec.HasEnergyCostX && _rng.NextDouble() < kwProb)
@@ -469,12 +473,12 @@ public sealed class SsaSynthesizer(
             var ops = new List<SsaOp>();
             if (_rng.Next(3) == 0 && variety.DamageMultRuleCount < 2)
             {
-                var cond = PickDamageRuleCondition();
+                var cond = PickDamageRuleCondition(tracker);
                 ops.Add(new DamageMultiplierRuleOp(DamageSide.Outgoing, cond, new IntExpr.Const(20), EventLifetime.Combat));
             }
             else
             {
-                var buffPowers = registry.GetAllowedPowers(characterId)
+                var buffPowers = registry.GetAllowedPowers(ScopeCharacterId(tracker))
                     .Where(p => VanillaExtensionDefinitions.IsOngoingPowerBuff(p) && tracker.PowerSlotWeight(p) > 0.0)
                     .ToArray();
                 if (buffPowers.Length > 0)
@@ -486,7 +490,7 @@ public sealed class SsaSynthesizer(
 
             if (_rng.Next(2) == 0 && ops.Count > 0)
             {
-                var extraBuffs = registry.GetAllowedPowers(characterId)
+                var extraBuffs = registry.GetAllowedPowers(ScopeCharacterId(tracker))
                     .Where(p => VanillaExtensionDefinitions.IsOngoingPowerBuff(p) && tracker.PowerSlotWeight(p) > 0.0)
                     .Where(p => ops.All(o => o is not ModifyPowerOp mp || mp.PowerId != p.Id))
                     .ToArray();
@@ -526,7 +530,8 @@ public sealed class SsaSynthesizer(
             && tracker.RuleSlotWeight("corruption_skills_free", 0.0) > 0)
             choices.Add(3);
 
-        var vanillaPowerRules = registry.GetAllowedRules(characterId)
+        var scopeCharId = ScopeCharacterId(tracker);
+        var vanillaPowerRules = registry.GetAllowedRules(scopeCharId)
             .Where(r => r.AllowInSynthesis
                 && r.Id is not ("retain_block_between_turns" or "silent_played_skills_gain_sly"
                     or "silent_replay_next_skills" or "silent_double_block_this_turn" or "silent_double_attack_next_turn")
@@ -540,10 +545,10 @@ public sealed class SsaSynthesizer(
 
         return choices[_rng.Next(choices.Count)] switch
         {
-            0 => [new DamageMultiplierRuleOp(DamageSide.Outgoing, PickDamageRuleCondition(), new IntExpr.Const(_rng.Next(20, 41)), EventLifetime.Combat)],
-            1 => string.Equals(characterId, "necrobinder", StringComparison.OrdinalIgnoreCase)
+            0 => [new DamageMultiplierRuleOp(DamageSide.Outgoing, PickDamageRuleCondition(tracker), new IntExpr.Const(_rng.Next(20, 41)), EventLifetime.Combat)],
+            1 => string.Equals(scopeCharId, "necrobinder", StringComparison.OrdinalIgnoreCase)
                 ? [new TurnCardMultiplierOp(CombatStatKind.Damage, "attack", new IntExpr.Const(50), new IntExpr.Const(1, false), EventLifetime.Combat)]
-                : string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase)
+                : string.Equals(scopeCharId, "ironclad", StringComparison.OrdinalIgnoreCase)
                     ? [new TurnCardMultiplierOp(CombatStatKind.Block, "gains_block", new IntExpr.Const(100, false), new IntExpr.Const(1, false), EventLifetime.Combat)]
                     : (_rng.Next(2) == 0
                         ? [new TurnCardMultiplierOp(CombatStatKind.Damage, "attack", new IntExpr.Const(50), new IntExpr.Const(1, false), EventLifetime.Combat)]
@@ -568,7 +573,7 @@ public sealed class SsaSynthesizer(
             var ruleOp = new ApplyRuleOp(ruleId, amt);
             if (amt is null)
             {
-                var buff = registry.GetAllowedPowers(characterId)
+                var buff = registry.GetAllowedPowers(scopeCharId)
                     .FirstOrDefault(p => VanillaExtensionDefinitions.IsOngoingPowerBuff(p) && tracker.PowerSlotWeight(p) > 0.0);
                 if (buff is not null && _rng.Next(2) == 0)
                     return [ruleOp, new ModifyPowerOp(new TargetExpr.PlayerSelf(), buff.Id, new IntExpr.Const(1))];
@@ -591,12 +596,13 @@ public sealed class SsaSynthesizer(
         }
     }
 
-    private string PickDamageRuleCondition()
+    private string PickDamageRuleCondition(SsaFrequencyTracker tracker)
     {
-        if (string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase)) return "vulnerable";
-        if (string.Equals(characterId, "silent", StringComparison.OrdinalIgnoreCase)) return "weak";
-        if (string.Equals(characterId, "fool", StringComparison.OrdinalIgnoreCase)) return "impaled";
-        var debuffs = registry.GetAllowedPowers(characterId)
+        var scopeCharId = ScopeCharacterId(tracker);
+        if (string.Equals(scopeCharId, "ironclad", StringComparison.OrdinalIgnoreCase)) return "vulnerable";
+        if (string.Equals(scopeCharId, "silent", StringComparison.OrdinalIgnoreCase)) return "weak";
+        if (string.Equals(scopeCharId, "fool", StringComparison.OrdinalIgnoreCase)) return "impaled";
+        var debuffs = registry.GetAllowedPowers(scopeCharId)
             .Where(p => p.IsDebuff && p.Id is "vulnerable" or "weak" or "poison" or "doom" or "impaled")
             .Select(p => p.Id)
             .ToArray();
@@ -605,9 +611,10 @@ public sealed class SsaSynthesizer(
 
     private OnEventOp? BuildEventTriggerOp(EventLifetime lifetime, SsaFrequencyTracker tracker, int maxCount)
     {
+        var scopeCharId = ScopeCharacterId(tracker);
         var events = (lifetime == EventLifetime.Combat
-            ? registry.GetAllowedEvents(characterId).Where(e => e.AllowInRandomEventSlot)
-            : registry.GetAllowedEvents(characterId).Where(e => e.AllowInRandomEventSlot && e.ExpectedTriggersThisTurn > 0))
+            ? registry.GetAllowedEvents(scopeCharId).Where(e => e.AllowInRandomEventSlot)
+            : registry.GetAllowedEvents(scopeCharId).Where(e => e.AllowInRandomEventSlot && e.ExpectedTriggersThisTurn > 0))
             .Where(e => tracker.EventSlotWeight(e.Id) > 0.0)
             .ToArray();
         if (events.Length == 0) return null;
@@ -620,15 +627,26 @@ public sealed class SsaSynthesizer(
         var evTarget = evDesc.ImplicitTargetIsEventActor && evActorParam is not null && _rng.Next(3) != 0
             ? (TargetExpr)new TargetExpr.BoundActor(evActorParam)
             : new TargetExpr.RandomEnemy();
-        var bodyOps = BuildBodyOps(player, allEnemies, evTarget, evDesc.PayloadParameters,
-            tracker, count: Math.Clamp(maxCount, 1, 2), forceDamage: false, allowPowerBuff: false);
+        List<SsaOp> bodyOps = [];
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            var cand = BuildBodyOps(player, allEnemies, evTarget, evDesc.PayloadParameters,
+                tracker, count: Math.Clamp(maxCount, 1, 2), forceDamage: false, allowPowerBuff: false);
+            if (!CreatesSelfTriggerLoop(evDesc.Id, cand))
+            {
+                bodyOps = cand;
+                break;
+            }
+        }
+        if (bodyOps.Count == 0)
+            bodyOps = [new DealDamageOp(allEnemies, new IntExpr.Const(3), new IntExpr.Const(1), DamageProps.Unpowered)];
 
         if (evDesc.Id is "card_played" or "card_drawn" or "card_drawn_during_turn" or "card_generated"
             && evDesc.PayloadParameters.FirstOrDefault(p => p.Type == SsaType.CardRef) is { } cardParam
             && _rng.Next(2) == 0)
         {
             var predId = evDesc.Id == "card_generated" && _rng.Next(3) != 0
-                ? (registry.GetAllowedPredicates(characterId).FirstOrDefault(p => p.Id is "status" or "shiv" or "minion")?.Id ?? "attack")
+                ? (registry.GetAllowedPredicates(scopeCharId).FirstOrDefault(p => p.Id is "status" or "shiv" or "minion")?.Id ?? "attack")
                 : PickPredicateId(allowAny: false, tracker);
             var chkVar = new SsaValue(Fresh("chk"), SsaType.Bool);
             var wrapped = new SsaOp[]
@@ -643,6 +661,23 @@ public sealed class SsaSynthesizer(
         return new OnEventOp(evDesc.Id, lifetime, new SsaRegion(evDesc.PayloadParameters, bodyOps),
             Algebra: PowerAlgebraKind.InstancedStateful);
     }
+
+    private static bool CreatesSelfTriggerLoop(string eventId, IEnumerable<SsaOp> ops) => eventId switch
+    {
+        "block_gained" => ops.Any(op => op is GainBlockOp || CreatesSelfTriggerLoop(eventId, op.ChildRegions().SelectMany(r => r.Region.Operations))),
+        "vulnerable_applied" => ops.Any(op => (op is ModifyPowerOp mp && mp.PowerId == "vulnerable") || CreatesSelfTriggerLoop(eventId, op.ChildRegions().SelectMany(r => r.Region.Operations))),
+        "doom_applied" => ops.Any(op => (op is ModifyPowerOp mp && mp.PowerId == "doom") || CreatesSelfTriggerLoop(eventId, op.ChildRegions().SelectMany(r => r.Region.Operations))),
+        "debuff_applied" => ops.Any(op => (op is ModifyPowerOp mp && mp.PowerId is "weak" or "vulnerable" or "poison" or "doom") || CreatesSelfTriggerLoop(eventId, op.ChildRegions().SelectMany(r => r.Region.Operations))),
+        "card_drawn" or "card_drawn_during_turn" or "status_drawn_first" => ops.Any(op => op is DrawCardsOp or DrawUntilOp || CreatesSelfTriggerLoop(eventId, op.ChildRegions().SelectMany(r => r.Region.Operations))),
+        "card_discarded" => ops.Any(op => op is DiscardCardsOp || CreatesSelfTriggerLoop(eventId, op.ChildRegions().SelectMany(r => r.Region.Operations))),
+        "card_exhausted" => ops.Any(op => op is ExhaustCardsOp || CreatesSelfTriggerLoop(eventId, op.ChildRegions().SelectMany(r => r.Region.Operations))),
+        "star_gained" or "star_gained_or_spent" => ops.Any(op => (op is GainResourceOp gr && gr.ResourceId == "star") || (op is SpendResourceOp sr && sr.ResourceId == "star") || CreatesSelfTriggerLoop(eventId, op.ChildRegions().SelectMany(r => r.Region.Operations))),
+        "energy_spent" => ops.Any(op => (op is SpendResourceOp sr && sr.ResourceId == "energy") || CreatesSelfTriggerLoop(eventId, op.ChildRegions().SelectMany(r => r.Region.Operations))),
+        "owner_hp_lost_during_turn" => ops.Any(op => (op is SpendResourceOp sr && sr.ResourceId == "hp") || CreatesSelfTriggerLoop(eventId, op.ChildRegions().SelectMany(r => r.Region.Operations))),
+        "card_generated" or "status_generated" => ops.Any(op => op is InstantiateTokenOp or SamplePoolOp or CloneCardOp || CreatesSelfTriggerLoop(eventId, op.ChildRegions().SelectMany(r => r.Region.Operations))),
+        "lightning_evoked" => ops.Any(op => op is EvokeOrbOp || CreatesSelfTriggerLoop(eventId, op.ChildRegions().SelectMany(r => r.Region.Operations))),
+        _ => false
+    };
 
     private SynthesisBlueprint BuildEventTriggerCardBlueprint(
         CardType cardType,
@@ -697,24 +732,54 @@ public sealed class SsaSynthesizer(
         TargetExpr enemyTarget,
         SsaFrequencyTracker tracker)
     {
-        var resId = PickAllowedResource(tracker);
-        if (resId is null) return new SynthesisBlueprint([], []);
-        var rVal = new SsaValue(Fresh("res"), SsaType.Int);
+        var scopeCharId = ScopeCharacterId(tracker);
+        var rVal = new SsaValue(Fresh("cond_v"), SsaType.Int);
         var cmpVal = new SsaValue(Fresh("cond"), SsaType.Bool);
-        var threshold = resId == "gold" ? 100 : 2;
-        var thenOps = BuildBodyOps(player, allEnemies, enemyTarget, [], tracker, count: 1, forceDamage: cardType == CardType.Attack);
-        var elseOps = BuildBodyOps(player, allEnemies, enemyTarget, [], tracker, count: 1, forceDamage: false);
+        var condOps = new List<SsaOp>();
+
+        var resId = PickAllowedResource(tracker);
+        var counters = registry.GetAllowedCounters(scopeCharId)
+            .Where(c => tracker.CounterSlotWeight(c) > 0.0)
+            .ToArray();
+        var statOptions = new List<(string StatId, int Threshold)> { ("block", _rng.Next(5, 9)) };
+        if (scopeCharId is null || string.Equals(scopeCharId, "defect", StringComparison.OrdinalIgnoreCase))
+            statOptions.Add(("orb_count", _rng.Next(1, 3)));
+        if (scopeCharId is null || string.Equals(scopeCharId, "necrobinder", StringComparison.OrdinalIgnoreCase))
+            statOptions.Add(("osty_alive", 0));
+        if (scopeCharId is null || string.Equals(scopeCharId, "ironclad", StringComparison.OrdinalIgnoreCase))
+            statOptions.Add(("missing_hp", _rng.Next(10, 19)));
+
+        var mode = _rng.Next(3);
+        if (mode == 0 && resId is not null)
+        {
+            var threshold = resId == "gold" ? 100 : (resId == "energy" ? 1 : 2);
+            condOps.Add(new QueryResourceOp(player, resId, rVal));
+            condOps.Add(new CompareIntOp(new IntExpr.Var(rVal), CompareOp.GreaterThan, new IntExpr.Const(threshold), cmpVal));
+        }
+        else if (mode == 1 && counters.Length > 0)
+        {
+            var ctr = PickWeighted(counters, c => tracker.CounterSlotWeight(c));
+            var threshold = ctr.Id is "cards_played_this_turn" or "attacks_played_this_turn" or "skills_played_this_turn" ? 2 : 0;
+            condOps.Add(new QueryCounterOp(ctr.Id, rVal));
+            condOps.Add(new CompareIntOp(new IntExpr.Var(rVal), CompareOp.GreaterThan, new IntExpr.Const(threshold), cmpVal));
+        }
+        else
+        {
+            var (statId, threshold) = statOptions[_rng.Next(statOptions.Count)];
+            condOps.Add(new QueryStatOp(player, statId, rVal));
+            condOps.Add(new CompareIntOp(new IntExpr.Var(rVal), CompareOp.GreaterThan, new IntExpr.Const(threshold), cmpVal));
+        }
+
+        var isAttack = cardType == CardType.Attack;
+        var thenOps = BuildBodyOps(player, allEnemies, enemyTarget, [], tracker, count: 2, forceDamage: isAttack);
+        var elseOps = BuildBodyOps(player, allEnemies, enemyTarget, [], tracker, count: 1, forceDamage: isAttack);
         var thenReg = SsaRegion.FromOps(thenOps.ToArray());
         var elseReg = SsaRegion.FromOps(elseOps.ToArray());
         if (SsaCanonicalizer.RegionSignature(thenReg) == SsaCanonicalizer.RegionSignature(elseReg))
             return new SynthesisBlueprint([], []);
-        return new SynthesisBlueprint(
-            [
-                new QueryResourceOp(player, resId, rVal),
-                new CompareIntOp(new IntExpr.Var(rVal), CompareOp.GreaterThan, new IntExpr.Const(threshold), cmpVal),
-                new IfOp(cmpVal, thenReg, elseReg)
-            ],
-            []);
+
+        var ops = new List<SsaOp>(condOps) { new IfOp(cmpVal, thenReg, elseReg) };
+        return new SynthesisBlueprint(ops, []);
     }
 
     private SynthesisBlueprint BuildRepeatOrRatioBlueprint(
@@ -724,12 +789,13 @@ public sealed class SsaSynthesizer(
         TargetExpr enemyTarget,
         SsaFrequencyTracker tracker)
     {
-        var counters = registry.GetAllowedCounters(characterId)
+        var scopeCharId = ScopeCharacterId(tracker);
+        var counters = registry.GetAllowedCounters(scopeCharId)
             .Where(c => tracker.CounterSlotWeight(c) > 0.0)
             .ToArray();
         if (cardType == CardType.Skill)
         {
-            var variant = _rng.Next(4);
+            var variant = _rng.Next(5);
             if (variant == 0 && counters.Length > 0)
             {
                 var ctr = PickWeighted(counters, c => tracker.CounterSlotWeight(c));
@@ -747,9 +813,10 @@ public sealed class SsaSynthesizer(
             {
                 var blkStat = new SsaValue(Fresh("cur_blk"), SsaType.Int);
                 var repTimes = _rng.Next(2, 4);
-                var orb = registry.GetAllowedOrbs(characterId).FirstOrDefault();
-                if (orb is not null && _rng.Next(2) == 0)
+                var orbs = registry.GetAllowedOrbs(scopeCharId).ToArray();
+                if (orbs.Length > 0 && _rng.Next(2) == 0)
                 {
+                    var orb = PickWeighted(orbs, o => tracker.OrbSlotWeight(o));
                     return new SynthesisBlueprint(
                         [new RepeatOp(new IntExpr.Const(repTimes), SsaRegion.FromOps(new ChannelOrbOp(orb.Id, new IntExpr.Const(1))))],
                         []);
@@ -760,6 +827,44 @@ public sealed class SsaSynthesizer(
                         new RatioScaleOp(blkStat, Multiplier: 1, Divisor: 2, blkStat),
                         new GainBlockOp(player, new IntExpr.Var(blkStat), DamageProps.Unpowered)
                     ],
+                    []);
+            }
+            if (variant == 2)
+            {
+                var repTimes = _rng.Next(2, 4);
+                var repeatSub = _rng.Next(3);
+                if (repeatSub == 0)
+                {
+                    var debuffs = registry.GetAllowedPowers(scopeCharId)
+                        .Where(p => p.IsDebuff && p.Algebra == PowerAlgebraKind.AdditiveGroup && p.Id != "strength_loss_this_turn" && tracker.PowerSlotWeight(p) > 0.0)
+                        .ToArray();
+                    if (debuffs.Length > 0)
+                    {
+                        var deb = PickWeighted(debuffs, p => tracker.PowerSlotWeight(p));
+                        return new SynthesisBlueprint(
+                            [new RepeatOp(new IntExpr.Const(repTimes), SsaRegion.FromOps(
+                                new ModifyPowerOp(_rng.Next(3) == 0 ? allEnemies : enemyTarget, deb.Id, new IntExpr.Const(1))))],
+                            []);
+                    }
+                }
+                if (repeatSub == 1)
+                {
+                    var posTokens = registry.GetAllowedTokens(scopeCharId, randomSlotOnly: true)
+                        .Where(t => t.BaseValue > 0 && t.Category != DerivedCardCategory.Status && tracker.TokenSlotWeight(t.Id) > 0.0)
+                        .ToArray();
+                    if (posTokens.Length > 0)
+                    {
+                        var tk = PickWeighted(posTokens, t => tracker.TokenSlotWeight(t.Id));
+                        var bag = new SsaValue(Fresh("rpt_tk"), SsaType.CardBag);
+                        return new SynthesisBlueprint(
+                            [new RepeatOp(new IntExpr.Const(repTimes), SsaRegion.FromOps(
+                                new InstantiateTokenOp(tk.Id, null, Upgraded: false, new IntExpr.Const(1, Upgradable: false), bag),
+                                new MoveCardsOp(bag, ZoneId.Hand)))],
+                            []);
+                    }
+                }
+                return new SynthesisBlueprint(
+                    [new RepeatOp(new IntExpr.Const(repTimes), SsaRegion.FromOps(new GainBlockOp(player, new IntExpr.Const(_rng.Next(3, 5)), DamageProps.Powered)))],
                     []);
             }
 
@@ -782,7 +887,7 @@ public sealed class SsaSynthesizer(
                 []);
         }
 
-        // Attack scaling: counters, Body Slam (Ironclad), debuff scaling, multi-hit RepeatOp, or Gold ratio (FreeChaos only)
+        // Attack scaling: counters, Body Slam (Ironclad/FreeChaos), debuff scaling, multi-hit RepeatOp, or Gold ratio
         var isVanilla = tracker.FreedomMode == SynthesisFreedomMode.VanillaCurated;
         var atkRoll = _rng.Next(5);
         if (atkRoll == 0 && counters.Length > 0)
@@ -836,8 +941,8 @@ public sealed class SsaSynthesizer(
         }
         if (atkRoll == 2)
         {
-            var debuffs = registry.GetAllowedPowers(characterId)
-                .Where(p => p.IsDebuff && p.Id is "vulnerable" or "weak" or "poison" or "doom")
+            var debuffs = registry.GetAllowedPowers(scopeCharId)
+                .Where(p => p.IsDebuff && p.Id is "vulnerable" or "weak" or "poison" or "doom" or "impaled")
                 .ToArray();
             if (debuffs.Length > 0)
             {
@@ -855,7 +960,7 @@ public sealed class SsaSynthesizer(
                     []);
             }
         }
-        if (atkRoll == 3 || isVanilla || !registry.GetAllowedResources(characterId).Any(r => r.Id == "gold"))
+        if (atkRoll == 3 || isVanilla || !registry.GetAllowedResources(scopeCharId).Any(r => r.Id == "gold"))
         {
             var hits = _rng.Next(2, 5);
             var dmgTgt = _rng.Next(5) == 0 ? new TargetExpr.RandomEnemy() : enemyTarget;
@@ -1007,11 +1112,18 @@ public sealed class SsaSynthesizer(
             .Where(id => !VanillaExtensionDefinitions.GetAtomicSpec(id).IsDamage)
             .ToArray();
 
-        if (dmgVanillaOps.Length > 0 && _rng.Next(5) == 0)
+        var dmgChanceDenom = isVanilla || string.Equals(characterId, "necrobinder", StringComparison.OrdinalIgnoreCase) ? 6 : 20;
+        if (dmgVanillaOps.Length > 0 && _rng.Next(dmgChanceDenom) == 0)
         {
             var pickedDmg = dmgVanillaOps[_rng.Next(dmgVanillaOps.Length)];
+            if (pickedDmg is "osty_damage" or "osty_all_damage"
+                && !string.Equals(characterId, "necrobinder", StringComparison.OrdinalIgnoreCase)
+                && !isVanilla)
+            {
+                ops.Add(new GainResourceOp("osty_summon", new IntExpr.Const(_rng.Next(3, 6))));
+            }
             ops.Add(VanillaExtensionDefinitions.BuildSynthesizableAtomicOp(pickedDmg, _rng, enemyTarget));
-            if (rarity >= CardRarity.Uncommon || _rng.Next(2) == 0)
+            if (ops.Count == 1 && (rarity >= CardRarity.Uncommon || _rng.Next(2) == 0))
                 ops.AddRange(BuildBodyOps(player, allEnemies, enemyTarget, [], tracker, count: 1, forceDamage: false));
             ops = WrapOptionalGuardSnippet(ops, tracker);
             return new SynthesisBlueprint(ops, passives, ForceExhaust: forceExhaust, ForbidExhaust: forbidExhaust);
@@ -1061,7 +1173,7 @@ public sealed class SsaSynthesizer(
                 var cp = new SsaValue(Fresh("self_cp"), SsaType.CardBag);
                 ops.Add(new CloneCardOp(selfRef, new IntExpr.Const(1, Upgradable: false), cp));
                 ops.Add(new MoveCardsOp(cp, ZoneId.Discard));
-                if (string.Equals(characterId, "defect", StringComparison.OrdinalIgnoreCase))
+                if ((!isVanilla || string.Equals(characterId, "defect", StringComparison.OrdinalIgnoreCase)) && _rng.Next(2) == 0)
                     ops.Add(new ModifyCardOp(cp, CardModKind.SetCost, new IntExpr.Const(0, Upgradable: false), CardModLifetime.Combat));
             }
             else if (rider == 2 && allowGeneralRiders)
@@ -1116,7 +1228,7 @@ public sealed class SsaSynthesizer(
         // 1. Reactive Unplayable Skill (FreeChaos only — STS2 standard characters use Sly/Playable cards)
         if (!isVanilla && archetype < 6 && rarity >= CardRarity.Uncommon)
         {
-            var canDiscardEvt = string.Equals(characterId, "silent", StringComparison.OrdinalIgnoreCase);
+            var canDiscardEvt = !isVanilla || string.Equals(characterId, "silent", StringComparison.OrdinalIgnoreCase);
             var selfEvt = canDiscardEvt && _rng.Next(3) != 0 ? "self_discarded" : "self_drawn";
             var evCard = new SsaValue(Fresh("self_ev"), SsaType.CardRef);
             var reactOps = BuildBodyOps(player, allEnemies, enemyTarget, [], tracker, count: _rng.Next(1, 3), forceDamage: false, allowPowerBuff: false);
@@ -1202,7 +1314,8 @@ public sealed class SsaSynthesizer(
         }
 
         // 4. Conditional Bonus Skill (e.g. if cards_exhausted_this_turn > 0 -> Energy + Block!)
-        if (archetype < 48 && registry.GetAllowedCounters(characterId).Any(c => c.Id == "cards_exhausted_this_turn"))
+        var scopeCharId = ScopeCharacterId(tracker);
+        if (archetype < 48 && registry.GetAllowedCounters(scopeCharId).Any(c => c.Id == "cards_exhausted_this_turn"))
         {
             var exCnt = new SsaValue(Fresh("ex_c"), SsaType.Int);
             var cond = new SsaValue(Fresh("cond"), SsaType.Bool);
@@ -1221,8 +1334,8 @@ public sealed class SsaSynthesizer(
             : (rarity == CardRarity.Uncommon ? _rng.Next(2, 4) : (_rng.Next(3) == 0 ? 1 : _rng.Next(2, 4)));
         ops.AddRange(BuildBodyOps(player, allEnemies, enemyTarget, [], tracker, count: bodyCount, forceDamage: false));
 
-        if (registry.GetAllowedPredicates(characterId).Any(p => p.Id == "status")
-            && registry.GetAllowedTokens(characterId, DerivedCardCategory.CombatToken).Any(t => t.Id == "fuel" && tracker.TokenSlotWeight("fuel") > 0.0)
+        if (registry.GetAllowedPredicates(scopeCharId).Any(p => p.Id == "status")
+            && registry.GetAllowedTokens(scopeCharId, DerivedCardCategory.CombatToken).Any(t => t.Id == "fuel" && tracker.TokenSlotWeight("fuel") > 0.0)
             && _rng.Next(6) == 0)
         {
             var bag = new SsaValue(Fresh("st_bag"), SsaType.CardBag);
@@ -1238,7 +1351,7 @@ public sealed class SsaSynthesizer(
                 ops.Add(new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, new IntExpr.Const(1), "any", upgSel));
                 ops.Add(new UpgradeCardsOp(upgSel));
             }
-            else if (variant == 1 && (string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase)
+            else if (variant == 1 && (!isVanilla || string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(characterId, "defect", StringComparison.OrdinalIgnoreCase)))
             {
                 var exSel = new SsaValue(Fresh("ex_sel"), SsaType.CardBag);
@@ -1248,7 +1361,7 @@ public sealed class SsaSynthesizer(
             else if (variant == 2 && (!isVanilla || characterId is "defect" or "necrobinder" or "ironclad" or "regent" or "colorless"))
             {
                 // Curated 5-direction vanilla existing-card zone transitions weighted by vanilla counts
-                CuratedAssemblyCatalog.AppendVanillaExistingCardMove(_rng, Fresh, registry, characterId, tracker, ops);
+                CuratedAssemblyCatalog.AppendVanillaExistingCardMove(_rng, Fresh, registry, scopeCharId, tracker, ops);
             }
             else if (variant == 3 && registry.Rules.ContainsKey("keep_block_next_turn") && tracker.RuleSlotWeight("keep_block_next_turn", 0.0) > 0)
             {
@@ -1256,7 +1369,7 @@ public sealed class SsaSynthesizer(
             }
             else if (variant == 4 && (!isVanilla || characterId is "silent" or "defect" or "necrobinder"))
             {
-                var validPreds = registry.GetAllowedPredicates(characterId)
+                var validPreds = registry.GetAllowedPredicates(ScopeCharacterId(tracker))
                     .Where(p => p.Id is not ("any" or "non_attack" or "status" or "shiv") && tracker.PredicateSlotWeight(p) > 0.0)
                     .ToArray();
                 var pickedPred = validPreds.Length > 0 ? validPreds[_rng.Next(validPreds.Length)].Id : "skill";
@@ -1317,7 +1430,7 @@ public sealed class SsaSynthesizer(
 
     private List<SsaOp> WrapOptionalGuardSnippet(List<SsaOp> ops, SsaFrequencyTracker tracker)
     {
-        var wrappers = registry.GetAllowedSnippets(characterId).Where(s => s.Role == SnippetRole.GuardWrapper).ToArray();
+        var wrappers = registry.GetAllowedSnippets(ScopeCharacterId(tracker)).Where(s => s.Role == SnippetRole.GuardWrapper).ToArray();
         if (wrappers.Length == 0 || ops.Count < 2 || _rng.Next(4) != 0)
             return ops;
 
@@ -1345,18 +1458,19 @@ public sealed class SsaSynthesizer(
         ref bool forceExhaust,
         ref bool forbidExhaust)
     {
-        var statusTokens = registry.GetAllowedTokens(characterId, DerivedCardCategory.Status)
+        var scopeCharId = ScopeCharacterId(tracker);
+        var statusTokens = registry.GetAllowedTokens(scopeCharId, DerivedCardCategory.Status)
             .Where(t => tracker.TokenSlotWeight(t.Id) > 0.0)
             .ToArray();
         var curseTokens = tracker.FreedomMode == SynthesisFreedomMode.FreeChaos
             ? registry.Tokens.Values.Where(t => t.Category == DerivedCardCategory.Curse).ToArray()
             : [];
-        var allowExhaustHand = string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase);
-        var allowDiscardHand = string.Equals(characterId, "silent", StringComparison.OrdinalIgnoreCase);
-        var canNoDraw = tracker.FreedomMode == SynthesisFreedomMode.FreeChaos || allowExhaustHand;
+        var allowExhaustHand = tracker.FreedomMode == SynthesisFreedomMode.FreeChaos || string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase);
+        var allowDiscardHand = string.Equals(characterId, "silent", StringComparison.OrdinalIgnoreCase) || tracker.FreedomMode == SynthesisFreedomMode.FreeChaos;
+        var canNoDraw = tracker.FreedomMode == SynthesisFreedomMode.FreeChaos || string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase);
         var canUseStatus = allowStatusDownside
             && (statusTokens.Length > 0 || curseTokens.Length > 0)
-            && (!allowExhaustHand || tracker.FreedomMode == SynthesisFreedomMode.FreeChaos);
+            && (tracker.FreedomMode == SynthesisFreedomMode.FreeChaos || !string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase));
         var options = new List<int> { 2 };
         if (allowExhaustHand || allowDiscardHand)
             options.Add(1);
@@ -1364,7 +1478,7 @@ public sealed class SsaSynthesizer(
         if (canUseStatus) options.Add(3);
 
         var choice = options[_rng.Next(options.Count)];
-        if (allowExhaustHand && _rng.Next(2) == 0)
+        if (allowExhaustHand && _rng.Next(tracker.FreedomMode == SynthesisFreedomMode.FreeChaos ? 3 : 2) == 0)
             choice = 0;
 
         switch (choice)
@@ -1409,7 +1523,7 @@ public sealed class SsaSynthesizer(
                 return true;
 
             default:
-                if (curseTokens.Length > 0 && (statusTokens.Length == 0 || _rng.Next(36) == 0))
+                if (curseTokens.Length > 0 && (statusTokens.Length == 0 || _rng.Next(16) == 0))
                 {
                     var curse = curseTokens[_rng.Next(curseTokens.Length)];
                     var curseBag = new SsaValue(Fresh("cs_dn"), SsaType.CardBag);
@@ -1434,14 +1548,15 @@ public sealed class SsaSynthesizer(
 
     private SsaValue? TryBuildCombatCondition(TargetExpr player, TargetExpr enemyTarget, SsaFrequencyTracker tracker, List<SsaOp> ops)
     {
-        var orbs = registry.GetAllowedOrbs(characterId).ToArray();
+        var scopeCharId = ScopeCharacterId(tracker);
+        var orbs = registry.GetAllowedOrbs(scopeCharId).ToArray();
         if (orbs.Length > 0 && _rng.Next(2) == 0)
         {
             var cond = new SsaValue(Fresh("has_orb"), SsaType.Bool);
             ops.Add(new HasOrbOp(player, orbs[_rng.Next(orbs.Length)].Id, cond));
             return cond;
         }
-        if (string.Equals(characterId, "fool", StringComparison.OrdinalIgnoreCase) && _rng.Next(2) == 0)
+        if ((scopeCharId is null || string.Equals(scopeCharId, "fool", StringComparison.OrdinalIgnoreCase)) && _rng.Next(2) == 0)
         {
             var pwr = new SsaValue(Fresh("imp"), SsaType.Int);
             var cond = new SsaValue(Fresh("has_imp"), SsaType.Bool);
@@ -1449,7 +1564,7 @@ public sealed class SsaSynthesizer(
             ops.Add(new CompareIntOp(new IntExpr.Var(pwr), CompareOp.GreaterThan, new IntExpr.Const(0, Upgradable: false), cond));
             return cond;
         }
-        var debuffs = registry.GetAllowedPowers(characterId)
+        var debuffs = registry.GetAllowedPowers(scopeCharId)
             .Where(p => p.IsDebuff && p.Id is "vulnerable" or "weak" or "poison" or "doom")
             .ToArray();
         if (debuffs.Length > 0 && _rng.Next(2) == 0)
@@ -1461,7 +1576,7 @@ public sealed class SsaSynthesizer(
             ops.Add(new CompareIntOp(new IntExpr.Var(pwr), CompareOp.GreaterThan, new IntExpr.Const(0, Upgradable: false), cond));
             return cond;
         }
-        var ctr = registry.GetAllowedCounters(characterId)
+        var ctr = registry.GetAllowedCounters(scopeCharId)
             .Where(c => tracker.CounterSlotWeight(c) > 0.0)
             .FirstOrDefault();
         if (ctr is not null)
@@ -1478,11 +1593,13 @@ public sealed class SsaSynthesizer(
 
     private List<SsaOp> BuildFatalRewardOps(TargetExpr player, SsaFrequencyTracker tracker, CardRarity rarity)
     {
-        var allowMaxHp = string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase) && rarity >= CardRarity.Rare;
-        var allowGold = registry.GetAllowedResources(characterId).Any(r => r.Id == "gold")
-            && (string.Equals(characterId, "colorless", StringComparison.OrdinalIgnoreCase) && rarity >= CardRarity.Rare);
+        var scopeCharId = ScopeCharacterId(tracker);
+        var allowMaxHp = (tracker.FreedomMode == SynthesisFreedomMode.FreeChaos || string.Equals(characterId, "ironclad", StringComparison.OrdinalIgnoreCase)) && rarity >= CardRarity.Rare;
+        var allowGold = registry.GetAllowedResources(scopeCharId).Any(r => r.Id == "gold")
+            && (tracker.FreedomMode == SynthesisFreedomMode.FreeChaos || string.Equals(characterId, "colorless", StringComparison.OrdinalIgnoreCase))
+            && rarity >= CardRarity.Rare;
         var choices = new List<int>();
-        if (registry.GetAllowedPowers(characterId).Any(p => p.Id == "strength" && tracker.PowerSlotWeight(p) > 0.0))
+        if (registry.GetAllowedPowers(scopeCharId).Any(p => p.Id == "strength" && tracker.PowerSlotWeight(p) > 0.0))
             choices.Add(0);
         if (tracker.FreedomMode == SynthesisFreedomMode.FreeChaos || string.Equals(characterId, "defect", StringComparison.OrdinalIgnoreCase))
             choices.Add(1);
@@ -1513,7 +1630,8 @@ public sealed class SsaSynthesizer(
 
     private string PickPredicateId(bool allowAny, SsaFrequencyTracker tracker)
     {
-        var preds = registry.GetAllowedPredicates(characterId)
+        var scopeCharId = ScopeCharacterId(tracker);
+        var preds = registry.GetAllowedPredicates(scopeCharId)
             .Where(p => (allowAny || p.Id is not ("any" or "non_attack" or "status" or "no_replay")) && tracker.PredicateSlotWeight(p) > 0.0)
             .ToArray();
         return preds.Length > 0 ? PickWeighted(preds, p => tracker.PredicateSlotWeight(p)).Id : "attack";
@@ -1533,31 +1651,32 @@ public sealed class SsaSynthesizer(
         var cardParam = scopedParams.FirstOrDefault(p => p.Type == SsaType.CardRef);
         var usedChoices = new HashSet<int>();
 
-        var positiveTokens = registry.GetAllowedTokens(characterId, randomSlotOnly: true)
+        var isFreeChaos = tracker.FreedomMode == SynthesisFreedomMode.FreeChaos;
+        var scopeCharId = ScopeCharacterId(tracker);
+        var positiveTokens = registry.GetAllowedTokens(scopeCharId, randomSlotOnly: true)
             .Where(t => t.BaseValue > 0 && t.Category != DerivedCardCategory.Status && tracker.TokenSlotWeight(t.Id) > 0.0)
             .ToArray();
-        var statusTokens = registry.GetAllowedTokens(characterId, DerivedCardCategory.Status)
+        var statusTokens = registry.GetAllowedTokens(scopeCharId, DerivedCardCategory.Status)
             .Where(t => tracker.TokenSlotWeight(t.Id) > 0.0)
             .ToArray();
-        var allowedOrbs = registry.GetAllowedOrbs(characterId)
+        var allowedOrbs = registry.GetAllowedOrbs(scopeCharId)
             .Where(o => tracker.OrbSlotWeight(o) > 0.0)
             .ToArray();
-        var debuffPowers = registry.GetAllowedPowers(characterId)
+        var debuffPowers = registry.GetAllowedPowers(scopeCharId)
             .Where(p => p.IsDebuff && p.Algebra == PowerAlgebraKind.AdditiveGroup && p.Id != "strength_loss_this_turn" && tracker.PowerSlotWeight(p) > 0.0)
             .ToArray();
         var buffPowers = allowPowerBuff
-            ? registry.GetAllowedPowers(characterId)
+            ? registry.GetAllowedPowers(scopeCharId)
                 .Where(p => !p.IsDebuff && p.Id is not ("strength_this_turn" or "strength_gain") && tracker.PowerSlotWeight(p) > 0.0)
                 .ToArray()
             : [];
-        var allowedRes = registry.GetAllowedResources(characterId)
+        var allowedRes = registry.GetAllowedResources(scopeCharId)
             .Where(r => r.AllowRandomGain
                 && (allowPowerBuff || r.Id != "energy")
                 && tracker.ResourceSlotWeight(r) > 0.0)
             .ToArray();
         var isColorless = string.Equals(characterId, "colorless", StringComparison.OrdinalIgnoreCase);
 
-        var isFreeChaos = tracker.FreedomMode == SynthesisFreedomMode.FreeChaos;
         var allowSamplePool = isFreeChaos || isColorless
             || string.Equals(characterId, "regent", StringComparison.OrdinalIgnoreCase)
             || string.Equals(characterId, "defect", StringComparison.OrdinalIgnoreCase);
@@ -1731,7 +1850,7 @@ public sealed class SsaSynthesizer(
         return ops;
     }
 
-    private static bool ViolatesPoolVarietyCap(CardType type, SynthesisBlueprint bp, PoolVarietyState variety)
+    private bool ViolatesPoolVarietyCap(CardType type, SynthesisBlueprint bp, PoolVarietyState variety)
     {
         if (bp.Passives.Count == 0 && bp.Body.Count == 1)
         {
@@ -1759,14 +1878,18 @@ public sealed class SsaSynthesizer(
         }
         if (ContainsResourceGain(bp.Body, "arrow_slot") && variety.ArrowSlotCount >= 3)
             return true;
+        if (ContainsCurseToken(bp.Body, registry) && variety.CurseCount >= 2)
+            return true;
         return false;
     }
 
-    private static void RecordVarietyUsage(SsaCard card, PoolVarietyState variety, string? curatedId = null)
+    private void RecordVarietyUsage(SsaCard card, PoolVarietyState variety, string? curatedId = null)
     {
         if (curatedId is not null)
             variety.CuratedIdCounts[curatedId] = variety.CuratedIdCounts.GetValueOrDefault(curatedId) + 1;
         var ops = card.Body.Operations;
+        if (ContainsCurseToken(ops, registry))
+            variety.CurseCount++;
         if (card.Passives.Operations.Count == 0 && ops.Count == 1)
         {
             if (card.Shell.Type == CardType.Attack && ops[0] is DealDamageOp { Hits: IntExpr.Const { Value: 1 }, FatalCountResult: null })
@@ -1798,9 +1921,16 @@ public sealed class SsaSynthesizer(
             (op is GainResourceOp gr && string.Equals(gr.ResourceId, resourceId, StringComparison.Ordinal))
             || op.ChildRegions().Any(r => ContainsResourceGain(r.Region.Operations, resourceId)));
 
+    private static bool ContainsCurseToken(IEnumerable<SsaOp> ops, SsaExtensionRegistry registry) =>
+        ops.Any(op =>
+            (op is InstantiateTokenOp tk
+             && registry.Tokens.TryGetValue(tk.TokenId, out var desc)
+             && desc.Category == DerivedCardCategory.Curse)
+            || op.ChildRegions().Any(r => ContainsCurseToken(r.Region.Operations, registry)));
+
     private string? PickAllowedResource(SsaFrequencyTracker tracker)
     {
-        var resources = registry.GetAllowedResources(characterId)
+        var resources = registry.GetAllowedResources(ScopeCharacterId(tracker))
             .Where(r => r.AllowRandomThreshold && tracker.ResourceSlotWeight(r) > 0.0)
             .ToArray();
         return resources.Length > 0 ? PickWeighted(resources, r => tracker.ResourceSlotWeight(r)).Id : null;

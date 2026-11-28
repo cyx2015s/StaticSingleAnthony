@@ -39,7 +39,15 @@ public sealed class MockActor(string name, int hp, int maxHp)
     public Dictionary<string, int> Powers { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, Dictionary<string, object?>> PowerExtraState { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, int> SameCardDoubleDamage { get; } = new(StringComparer.Ordinal);
+    public bool IsInvincible { get; set; }
     public bool IsAlive => Hp > 0;
+
+    public int ApplyHpDamage(int rawAmount)
+    {
+        var applied = Math.Min(Hp, Math.Max(0, rawAmount));
+        Hp = IsInvincible ? Math.Max(1, Hp - applied) : Math.Max(0, Hp - applied);
+        return applied;
+    }
 
     public void SetPowerExtra(string powerId, string key, object? value)
     {

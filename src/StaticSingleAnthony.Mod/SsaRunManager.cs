@@ -569,7 +569,9 @@ public static class SsaRunManager
     {
         host.IsActiveInRun = activateRun;
         var profile = host.Registration.Profile;
-        var freq = (profile.Frequency ?? CharacterFrequencyConfig.Default) with { FreedomMode = FreedomMode };
+        var freq = FreedomMode == SynthesisFreedomMode.FreeChaos
+            ? CharacterFrequencyConfig.Default with { FreedomMode = FreedomMode, StrictAllowlists = false }
+            : (profile.Frequency ?? CharacterFrequencyConfig.Default) with { FreedomMode = FreedomMode };
         var synth = new SsaSynthesizer(Registry, CostModel, seed, profile.CharacterId, freq);
         var report = synth.GenerateCharacterPool(profile with { Frequency = freq }, host.Registration.ReferenceCards, balanced: true);
         var cap = Math.Min(host.SlotTypes.Count, report.Entries.Count);

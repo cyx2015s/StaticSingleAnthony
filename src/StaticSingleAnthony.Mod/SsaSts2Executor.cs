@@ -1121,8 +1121,9 @@ internal static class SsaSts2Executor
     {
         object? yielded = null;
 
-        foreach (var op in region.Operations)
+        for (var opIndex = 0; opIndex < region.Operations.Count; opIndex++)
         {
+            var op = region.Operations[opIndex];
             switch (op)
             {
                 case QueryStatOp q:
@@ -1271,7 +1272,8 @@ internal static class SsaSts2Executor
                     break;
 
                 case SelectCardsOp sc:
-                    values[sc.Result.Name] = await SelectCardsAsync(owner, sourceCard, sc, values, choiceContext);
+                    values[sc.Result.Name] = await SelectCardsAsync(
+                        owner, sourceCard, sc, values, choiceContext, region.Operations, opIndex + 1);
                     break;
 
                 case SampleZoneOp sz:
@@ -1328,9 +1330,15 @@ internal static class SsaSts2Executor
                     {
                         values[sfb.Result.Name] = pool;
                     }
+                    else if (cnt == 1 && pool.Count <= 3)
+                    {
+                        var chosen = await CardSelectCmd.FromChooseACardScreen(choiceContext, pool, owner, canSkip: false);
+                        values[sfb.Result.Name] = chosen is not null ? [chosen] : new List<CardModel>();
+                    }
                     else
                     {
-                        var prefs = new CardSelectorPrefs(CardSelectorPrefs.ExhaustSelectionPrompt, cnt, cnt);
+                        var prompt = InferSelectionPrompt(sfb.Result.Name, region.Operations, opIndex + 1, isUpTo: false);
+                        var prefs = new CardSelectorPrefs(prompt, cnt, cnt);
                         values[sfb.Result.Name] = (await CardSelectCmd.FromSimpleGrid(choiceContext, pool, owner, prefs)).ToList();
                     }
                     break;
@@ -1421,16 +1429,18 @@ internal static class SsaSts2Executor
                         ZoneEdge.Bottom => CardPilePosition.Bottom,
                         _ => null
                     };
+                    var previewAdds = new List<CardPileAddResult>();
                     foreach (var c in AsCardList(values.GetValueOrDefault(mv.Cards.Name)))
                     {
                         if (c == sourceCard && mv.ExplicitSource == ZoneId.Play && mv.Cards.Name == "%self")
                             continue; // Post-play %self relocation is resolved cleanly via CardModel.ModifyCardPlayResultLocation.
                         if (c.Pile is null)
                         {
-                            if (explicitPos is { } pos)
-                                await CardPileCmd.AddGeneratedCardToCombat(c, destPile, owner, pos);
-                            else
-                                await CardPileCmd.AddGeneratedCardToCombat(c, destPile, owner);
+                            var res = explicitPos is { } pos
+                                ? await CardPileCmd.AddGeneratedCardToCombat(c, destPile, owner, pos)
+                                : await CardPileCmd.AddGeneratedCardToCombat(c, destPile, owner);
+                            if (res.success && destPile is PileType.Draw or PileType.Discard or PileType.Exhaust)
+                                previewAdds.Add(res);
                         }
                         else if (c.Pile.Type != destPile)
                         {
@@ -1439,6 +1449,12 @@ internal static class SsaSts2Executor
                             else
                                 await CardPileCmd.Add(c, destPile);
                         }
+                    }
+                    if (previewAdds.Count > 0)
+                    {
+                        var style = previewAdds.Count <= 5 ? CardPreviewStyle.HorizontalLayout : CardPreviewStyle.MessyLayout;
+                        CardCmd.PreviewCardPileAdd(previewAdds, 1.0f, style);
+                        await Cmd.Wait(0.45f);
                     }
                     break;
                 }
@@ -1649,9 +1665,9 @@ internal static class SsaSts2Executor
                     var times = Math.Max(0, EvalStaticInt(trOrb.Times, values));
                     if (times > 0 && owner.PlayerCombatState is { } orbPcs)
                     {
-                        var orbTgt = (trOrb.Target is not null
+                        var explicitTgt = trOrb.Target is not null
                             ? ResolveActors(trOrb.Target, owner, combatState, values).FirstOrDefault(e => e.IsAlive)
-                            : null) ?? combatState.HittableEnemies.FirstOrDefault(e => e.IsAlive) ?? owner.Creature;
+                            : null;
                         IReadOnlyList<OrbModel> targetOrbs = trOrb.ScopeId switch
                         {
                             "rightmost" => orbPcs.OrbQueue.Orbs is { Count: > 0 } ? [orbPcs.OrbQueue.Orbs[^1]] : [],
@@ -1665,8 +1681,10 @@ internal static class SsaSts2Executor
                         };
                         foreach (var orb in targetOrbs)
                         {
+                            // STS2 Frost/Dark/Plasma/Glass orbs throw InvalidOperationException if passed a non-null target.
+                            var passiveTarget = orb is LightningOrb ? explicitTgt : null;
                             for (var k = 0; k < times; k++)
-                                await OrbCmd.Passive(choiceContext, orb, orbTgt);
+                                await OrbCmd.Passive(choiceContext, orb, passiveTarget);
                         }
                     }
                     break;
@@ -2019,7 +2037,9 @@ internal static class SsaSts2Executor
         SsaCardModel sourceCard,
         SelectCardsOp sc,
         Dictionary<string, object?> values,
-        PlayerChoiceContext choiceContext)
+        PlayerChoiceContext choiceContext,
+        IReadOnlyList<SsaOp> regionOps,
+        int nextOpIndex)
     {
         var pool = GetPileCards(owner, sc.Zone).Where(c => MatchesPredicate(c, sc.PredicateId)).ToList();
         if (pool.Count == 0 || sc.Mode == SelectionMode.All)
@@ -2031,7 +2051,8 @@ internal static class SsaSts2Executor
             return pool;
 
         var minCount = sc.Mode == SelectionMode.UpTo ? 0 : Math.Min(pool.Count, maxCount);
-        var prefs = new CardSelectorPrefs(CardSelectorPrefs.ExhaustSelectionPrompt, minCount, maxCount);
+        var prompt = InferSelectionPrompt(sc.Result.Name, regionOps, nextOpIndex, isUpTo: minCount == 0 && maxCount > 0);
+        var prefs = new CardSelectorPrefs(prompt, minCount, maxCount);
 
         if (sc.Zone == ZoneId.Hand)
         {
@@ -2043,6 +2064,95 @@ internal static class SsaSts2Executor
         if (pile is null) return [];
         return (await CardSelectCmd.FromCombatPile(
             choiceContext, pile, owner, prefs, c => MatchesPredicate(c, sc.PredicateId))).ToList();
+    }
+
+    private static LocString InferSelectionPrompt(
+        string selectedVarName,
+        IReadOnlyList<SsaOp> ops,
+        int startIndex,
+        bool isUpTo)
+    {
+        EnsureCardSelectionPromptsInstalled();
+        for (var i = startIndex; i < ops.Count; i++)
+        {
+            if (TryInferPromptFromOp(ops[i], selectedVarName, isUpTo, out var found))
+                return found;
+        }
+        return new LocString("card_selection", isUpTo ? "SSA_SELECT_GENERIC_UPTO" : "SSA_SELECT_GENERIC");
+    }
+
+    private static bool TryInferPromptFromOp(SsaOp op, string varName, bool isUpTo, out LocString prompt)
+    {
+        switch (op)
+        {
+            case ExhaustCardsOp ex when ex.Cards.Name == varName:
+                prompt = CardSelectorPrefs.ExhaustSelectionPrompt;
+                return true;
+            case DiscardCardsOp dc when dc.Cards.Name == varName:
+                prompt = CardSelectorPrefs.DiscardSelectionPrompt;
+                return true;
+            case UpgradeCardsOp up when up.Cards.Name == varName:
+                prompt = CardSelectorPrefs.UpgradeSelectionPrompt;
+                return true;
+            case TransformCardsOp tc when tc.Cards.Name == varName:
+                prompt = CardSelectorPrefs.TransformSelectionPrompt;
+                return true;
+            case AutoPlayOp ap when ap.CardOrBag.Name == varName:
+                prompt = new LocString("card_selection", isUpTo ? "SSA_SELECT_PLAY_UPTO" : "SSA_SELECT_PLAY");
+                return true;
+            case MoveCardsOp mv when mv.Cards.Name == varName:
+                if (mv.Destination == ZoneId.Exhaust)
+                {
+                    prompt = CardSelectorPrefs.ExhaustSelectionPrompt;
+                    return true;
+                }
+                var key = (mv.Destination, mv.DestinationPosition) switch
+                {
+                    (ZoneId.Hand, _) => "SSA_SELECT_HAND",
+                    (ZoneId.Draw, ZoneEdge.Top) => "SSA_SELECT_DRAW_TOP",
+                    (ZoneId.Draw, ZoneEdge.Bottom) => "SSA_SELECT_DRAW_BOTTOM",
+                    (ZoneId.Draw, _) => "SSA_SELECT_DRAW",
+                    (ZoneId.Discard, _) => "SSA_SELECT_DISCARD",
+                    _ => "SSA_SELECT_GENERIC"
+                };
+                prompt = new LocString("card_selection", isUpTo ? key + "_UPTO" : key);
+                return true;
+            default:
+                foreach (var (_, child) in op.ChildRegions())
+                {
+                    foreach (var childOp in child.Operations)
+                    {
+                        if (TryInferPromptFromOp(childOp, varName, isUpTo, out prompt))
+                            return true;
+                    }
+                }
+                prompt = default!;
+                return false;
+        }
+    }
+
+    private static void EnsureCardSelectionPromptsInstalled()
+    {
+        var table = LocManager.Instance?.GetTable("card_selection");
+        if (table is null) return;
+        var zh = LocManager.Instance?.Language is "zhs" or "zht";
+        table.MergeWith(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["SSA_SELECT_GENERIC"] = zh ? "选择{Amount}张牌。" : "Choose {Amount} card(s).",
+            ["SSA_SELECT_GENERIC_UPTO"] = zh ? "选择最多{Amount}张牌。" : "Choose up to {Amount} card(s).",
+            ["SSA_SELECT_HAND"] = zh ? "选择{Amount}张牌加入手牌。" : "Choose {Amount} card(s) to put into your Hand.",
+            ["SSA_SELECT_HAND_UPTO"] = zh ? "选择最多{Amount}张牌加入手牌。" : "Choose up to {Amount} card(s) to put into your Hand.",
+            ["SSA_SELECT_DRAW"] = zh ? "选择{Amount}张牌放入抽牌堆。" : "Choose {Amount} card(s) to put into your Draw Pile.",
+            ["SSA_SELECT_DRAW_UPTO"] = zh ? "选择最多{Amount}张牌放入抽牌堆。" : "Choose up to {Amount} card(s) to put into your Draw Pile.",
+            ["SSA_SELECT_DRAW_TOP"] = zh ? "选择{Amount}张牌放到抽牌堆顶。" : "Choose {Amount} card(s) to put on top of your Draw Pile.",
+            ["SSA_SELECT_DRAW_TOP_UPTO"] = zh ? "选择最多{Amount}张牌放到抽牌堆顶。" : "Choose up to {Amount} card(s) to put on top of your Draw Pile.",
+            ["SSA_SELECT_DRAW_BOTTOM"] = zh ? "选择{Amount}张牌放到抽牌堆底。" : "Choose {Amount} card(s) to put on the bottom of your Draw Pile.",
+            ["SSA_SELECT_DRAW_BOTTOM_UPTO"] = zh ? "选择最多{Amount}张牌放到抽牌堆底。" : "Choose up to {Amount} card(s) to put on the bottom of your Draw Pile.",
+            ["SSA_SELECT_DISCARD"] = zh ? "选择{Amount}张牌放入弃牌堆。" : "Choose {Amount} card(s) to put into your Discard Pile.",
+            ["SSA_SELECT_DISCARD_UPTO"] = zh ? "选择最多{Amount}张牌放入弃牌堆。" : "Choose up to {Amount} card(s) to put into your Discard Pile.",
+            ["SSA_SELECT_PLAY"] = zh ? "选择{Amount}张牌打出。" : "Choose {Amount} card(s) to play.",
+            ["SSA_SELECT_PLAY_UPTO"] = zh ? "选择最多{Amount}张牌打出。" : "Choose up to {Amount} card(s) to play."
+        });
     }
 
     private static CardModel CreateTokenCard(Player owner, ICombatState combatState, string tokenId)

@@ -56,7 +56,12 @@ public sealed class VanillaAtomicCustomOpHandler(bool producesDamage) : ICustomO
     {
         if (!op.IntArgs.TryGetValue("amount", out var aExpr) || aExpr is not IntExpr.Const { Upgradable: true } ac)
             return null;
-        var nextAmt = Math.Clamp((int)Math.Round(ac.Value * factor, MidpointRounding.AwayFromZero), 1, 45);
+        var id = op.SymbolArgs.GetValueOrDefault("id", "");
+        var spec = VanillaExtensionDefinitions.GetAtomicSpec(id);
+        var minAmt = spec.IsDamage
+            ? (id == "osty_all_damage" ? 5 : 6)
+            : 1;
+        var nextAmt = Math.Clamp((int)Math.Round(ac.Value * factor, MidpointRounding.AwayFromZero), minAmt, 45);
         if (nextAmt == ac.Value) return null;
         var nextInt = new Dictionary<string, IntExpr>(op.IntArgs, StringComparer.Ordinal) { ["amount"] = ac with { Value = nextAmt } };
         return op with { IntArgs = nextInt };
@@ -98,8 +103,8 @@ internal static class VanillaExtensionDefinitions
         ["shuffle_unexhausted_into_draw"] = new("将所有未消耗的牌洗回抽牌堆。", "Shuffle all unexhausted cards into your draw pile.", 400, AllowInSynthesis: true, AllowedCharacters: ["defect"], MinRarity: CardRarity.Rare),
 
         // Necrobinder
-        ["osty_damage"] = new("奥斯提造成{0}点伤害。", "Osty deals {0} damage.", 0, 110, IsDamage: true, AllowInSynthesis: true, AllowedCharacters: ["necrobinder"], PreferredType: CardType.Attack),
-        ["osty_all_damage"] = new("奥斯提对所有敌人造成{0}点伤害。", "Osty deals {0} damage to ALL enemies.", 0, 160, IsDamage: true, AllowInSynthesis: true, AllowedCharacters: ["necrobinder"], PreferredType: CardType.Attack),
+        ["osty_damage"] = new("奥斯提造成{0}点伤害。", "Osty deals {0} damage.", 0, 100, IsDamage: true, AllowInSynthesis: true, AllowedCharacters: ["necrobinder"], PreferredType: CardType.Attack),
+        ["osty_all_damage"] = new("奥斯提对所有敌人造成{0}点伤害。", "Osty deals {0} damage to ALL enemies.", 0, 145, IsDamage: true, AllowInSynthesis: true, AllowedCharacters: ["necrobinder"], PreferredType: CardType.Attack),
         ["kill_osty"] = new("奥斯提死去。", "Osty dies.", -420),
         ["heal_osty"] = new("奥斯提回复{0}点生命。", "Osty heals {0} HP.", 0, 120, AllowInSynthesis: true, AllowedCharacters: ["necrobinder"]),
         ["apply_doom_self"] = new("给予自身{0}层灾厄。", "Apply {0} Doom to yourself.", 0, -240),
@@ -177,8 +182,8 @@ internal static class VanillaExtensionDefinitions
         {
             var amt = id switch
             {
-                "osty_damage" => rng.Next(6, 12),
-                "osty_all_damage" => rng.Next(7, 13),
+                "osty_damage" => rng.Next(7, 13),
+                "osty_all_damage" => rng.Next(6, 12),
                 "increase_same_card_damage" => rng.Next(2, 5),
                 "heal_osty" => rng.Next(4, 8),
                 _ => rng.Next(1, 3)

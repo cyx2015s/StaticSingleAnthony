@@ -22,21 +22,21 @@ public sealed record CharacterFrequencyConfig
     public IReadOnlyDictionary<SsaPatternKind, double> AttackPatternWeights { get; init; } =
         new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 80.0,
+            [SsaPatternKind.Direct] = 70.0,
             [SsaPatternKind.RepeatOrRatio] = 15.0,
-            [SsaPatternKind.ResourceIfElse] = 0.0,
+            [SsaPatternKind.ResourceIfElse] = 6.0,
             [SsaPatternKind.ExhaustForEach] = 3.0,
-            [SsaPatternKind.EventTrigger] = 2.0
+            [SsaPatternKind.EventTrigger] = 6.0
         };
 
     public IReadOnlyDictionary<SsaPatternKind, double> SkillPatternWeights { get; init; } =
         new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 82.0,
-            [SsaPatternKind.ResourceIfElse] = 0.0,
+            [SsaPatternKind.Direct] = 71.0,
+            [SsaPatternKind.ResourceIfElse] = 6.0,
             [SsaPatternKind.EventTrigger] = 8.0,
             [SsaPatternKind.ExhaustForEach] = 5.0,
-            [SsaPatternKind.RepeatOrRatio] = 5.0
+            [SsaPatternKind.RepeatOrRatio] = 10.0
         };
 
     public IReadOnlyDictionary<SsaPatternKind, double> PowerPatternWeights { get; init; } =

@@ -390,8 +390,15 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             var doom = enemy.Powers.GetValueOrDefault("doom");
             if (doom > 0 && doom >= enemy.Hp)
             {
-                enemy.Hp = 0;
-                DispatchEvent(state, "fatal", eventCard: null, eventActor: enemy, sourcePlayId: -1);
+                if (!enemy.IsInvincible)
+                {
+                    enemy.Hp = 0;
+                    DispatchEvent(state, "fatal", eventCard: null, eventActor: enemy, sourcePlayId: -1);
+                }
+                else
+                {
+                    enemy.ApplyHpDamage(doom);
+                }
             }
         }
         state.Listeners.RemoveAll(l => l.Lifetime == EventLifetime.ThisTurn);
@@ -1178,21 +1185,23 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 {
                     var times = Math.Max(0, EvalInt(trOrb.Times, frame));
                     if (times <= 0 || state.Player.Orbs.Count == 0) break;
+                    if (trOrb.Target is not null && trOrb.ScopeId is "frost" or "dark" or "plasma")
+                        throw new InvalidOperationException($"{trOrb.ScopeId} orbs cannot target creatures.");
                     IEnumerable<string> orbs = trOrb.ScopeId switch
                     {
                         "rightmost" => [state.Player.Orbs[^1]],
                         "all" => state.Player.Orbs,
                         _ => state.Player.Orbs.Where(o => string.Equals(o, trOrb.ScopeId, StringComparison.Ordinal))
                     };
-                    var passiveTgt = trOrb.Target is not null
+                    var lightningTgt = trOrb.Target is not null
                         ? ResolveActors(trOrb.Target, state, frame).FirstOrDefault(e => e.IsAlive)
                         : state.Enemies.FirstOrDefault(e => e.IsAlive);
                     foreach (var orb in orbs)
                     {
                         switch (orb)
                         {
-                            case "lightning" when passiveTgt is not null:
-                                passiveTgt.Hp = Math.Max(0, passiveTgt.Hp - Math.Max(0, 3 * times - passiveTgt.Block));
+                            case "lightning" when lightningTgt is not null:
+                                lightningTgt.ApplyHpDamage(Math.Max(0, 3 * times - lightningTgt.Block));
                                 break;
                             case "frost":
                                 state.Player.Actor.Block += 2 * times;
@@ -1202,7 +1211,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                                 break;
                             case "glass":
                                 foreach (var e in state.Enemies.Where(e => e.IsAlive))
-                                    e.Hp = Math.Max(0, e.Hp - Math.Max(0, 4 * times - e.Block));
+                                    e.ApplyHpDamage(Math.Max(0, 4 * times - e.Block));
                                 break;
                         }
                     }
@@ -1217,7 +1226,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                         var tgt = au.Target is not null
                             ? ResolveActors(au.Target, state, frame).FirstOrDefault(e => e.IsAlive)
                             : state.Enemies.FirstOrDefault(e => e.IsAlive);
-                        PlayCard(state, c, tgt, PlayMode.AutoPlay);
+                        if (CanPlay(state, c, PlayMode.AutoPlay))
+                            PlayCard(state, c, tgt, PlayMode.AutoPlay);
                     }
                     break;
                 }
@@ -1231,7 +1241,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                         for (var k = 0; k < times; k++)
                         {
                             var tgt = state.Enemies.FirstOrDefault(e => e.IsAlive);
-                            PlayCard(state, c, tgt, PlayMode.Replay);
+                            if (CanPlay(state, c, PlayMode.Replay))
+                                PlayCard(state, c, tgt, PlayMode.Replay);
                         }
                     }
                     break;
@@ -1622,8 +1633,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 var blocked = props == DamageProps.Unblockable ? 0 : Math.Min(enemy.Block, dmg);
                 enemy.Block -= blocked;
                 var hpDmg = dmg - blocked;
-                var actual = Math.Min(enemy.Hp, hpDmg);
-                enemy.Hp -= actual;
+                var actual = enemy.ApplyHpDamage(hpDmg);
                 totalDealt += actual;
                 if (props == DamageProps.Powered && enemy.Powers.GetValueOrDefault("impaled") > 0)
                 {
@@ -1721,6 +1731,22 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
     private static bool MatchesActorCondition(MockActor actor, string conditionId) =>
         conditionId == "any" || actor.Powers.GetValueOrDefault(conditionId) > 0;
 
+    public int SimulateEnemyAttackOnPlayer(MockCombatState state, MockActor attacker, int baseDamage)
+    {
+        var dmg = SimulateEnemyAttackDamage(state, attacker, baseDamage);
+        var blocked = Math.Min(state.Player.Actor.Block, dmg);
+        state.Player.Actor.Block -= blocked;
+        var unblocked = state.Player.Actor.ApplyHpDamage(dmg - blocked);
+        DispatchEvent(state, "attack_received", eventCard: null, eventActor: attacker, sourcePlayId: -1, eventAmount: dmg);
+        if (unblocked > 0)
+        {
+            state.HpLossEventsThisTurn++;
+            state.HpLossEventsCombat++;
+            DispatchEvent(state, "owner_hp_lost_during_turn", eventCard: null, eventActor: state.Player.Actor, sourcePlayId: -1, eventAmount: unblocked);
+        }
+        return unblocked;
+    }
+
     public int SimulateEnemyAttackDamage(MockCombatState state, MockActor attacker, int baseDamage)
     {
         double d = Math.Max(0, baseDamage);
@@ -1812,7 +1838,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 foreach (var e in aliveEnemies)
                 {
                     var p = e.Powers.GetValueOrDefault("poison");
-                    if (p > 0) e.Hp = Math.Max(0, e.Hp - p);
+                    if (p > 0) e.ApplyHpDamage(p);
                 }
                 break;
             case "increase_same_card_damage":
@@ -1835,7 +1861,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 {
                     state.OstyAttacksThisTurn++;
                     var dmg = Math.Max(0, amt + state.RuleAmounts.GetValueOrDefault("necro_calcify"));
-                    tgt.Hp = Math.Max(0, tgt.Hp - Math.Max(0, dmg - tgt.Block));
+                    tgt.ApplyHpDamage(Math.Max(0, dmg - tgt.Block));
                     if (dmg > 0)
                         DispatchEvent(state, "osty_hits_enemy", hostCard, tgt, frame.PlayId, dmg);
                 }
@@ -1847,7 +1873,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     var dmg = Math.Max(0, amt + state.RuleAmounts.GetValueOrDefault("necro_calcify"));
                     foreach (var e in aliveEnemies)
                     {
-                        e.Hp = Math.Max(0, e.Hp - Math.Max(0, dmg - e.Block));
+                        e.ApplyHpDamage(Math.Max(0, dmg - e.Block));
                         if (dmg > 0)
                             DispatchEvent(state, "osty_hits_enemy", hostCard, e, frame.PlayId, dmg);
                     }
@@ -1863,8 +1889,11 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             case "kill_enemies_at_doom_threshold":
                 foreach (var e in aliveEnemies.Where(e => e.Powers.GetValueOrDefault("doom") >= e.Hp && e.Powers.GetValueOrDefault("doom") > 0))
                 {
-                    e.Hp = 0;
-                    DispatchEvent(state, "creature_dies", null, e, frame.PlayId);
+                    if (!e.IsInvincible)
+                    {
+                        e.Hp = 0;
+                        DispatchEvent(state, "creature_dies", null, e, frame.PlayId);
+                    }
                 }
                 break;
             case "shuffle_unexhausted_into_draw":

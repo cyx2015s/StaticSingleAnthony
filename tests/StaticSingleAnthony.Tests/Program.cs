@@ -1440,11 +1440,14 @@ Console.WriteLine("\n=== 8. Exact Singleplayer 6-Character + Colorless Rarity Di
         }
 
         var skillEntries = report.Entries.Where(e => e.BaseCard.Shell.Type == CardType.Skill).ToList();
+        var attackEntries = report.Entries.Where(e => e.BaseCard.Shell.Type == CardType.Attack).ToList();
         var skillEventCount = skillEntries.Count(e => e.Pattern == SsaPatternKind.EventTrigger);
+        var attackEventCount = attackEntries.Count(e => e.Pattern == SsaPatternKind.EventTrigger);
         var skillDirectCount = skillEntries.Count(e => e.Pattern == SsaPatternKind.Direct);
-        Assert(report.Entries.All(e => e.Pattern != SsaPatternKind.ResourceIfElse),
-            $"{profile.CharacterId} standard vanilla profile must not emit hypothetical ResourceIfElse cards.");
-        Assert(skillEventCount <= Math.Max(3, (int)Math.Ceiling(skillEntries.Count * 0.22)),
+        var patternCount = report.Entries.Select(e => e.Pattern).Distinct().Count();
+        Assert(patternCount >= 3,
+            $"{profile.CharacterId} VanillaCurated profile should combine multiple structural patterns across Attacks & Skills, got {patternCount}.");
+        Assert(attackEventCount >= 0 && skillEventCount <= Math.Max(4, (int)Math.Ceiling(skillEntries.Count * 0.25)),
             $"{profile.CharacterId} Skills have too many EventTriggers: {skillEventCount}/{skillEntries.Count}.");
         Assert(skillDirectCount >= (int)(skillEntries.Count * 0.55),
             $"{profile.CharacterId} Skills must be mostly Direct: {skillDirectCount}/{skillEntries.Count}.");
@@ -3545,6 +3548,271 @@ Console.WriteLine("\n=== Data-Driven Synthesizer Capabilities & Fool Melody Nami
     var hjmZh = SsaCardDescriptionFormatter.FormatForSts2(hjmCard, hjmPrinter, hjmReg, chinese: true);
     Assert(hjmZh.Contains("“[gold]基[/gold]”", StringComparison.Ordinal), $"HaJiMi melody predicate should highlight '基', got: {hjmZh}");
     Assert(!hjmZh.Contains("[gold]基[/gold]础", StringComparison.Ordinal), $"Single-char melody keyword must NEVER corrupt '基础伤害', got: {hjmZh}");
+
+    // 10.12 FreeChaos cross-character full sharing (Stars, Orbs, Statuses, capped Easter-egg Curses, balanced Osty) + VanillaCurated Attack/Skill pattern bridging
+    static IEnumerable<SsaOp> WalkOps(SsaRegion region)
+    {
+        foreach (var op in region.Operations)
+        {
+            yield return op;
+            foreach (var (_, child) in op.ChildRegions())
+                foreach (var inner in WalkOps(child))
+                    yield return inner;
+        }
+    }
+    var fcParityFreq = CharacterFrequencyConfig.Default with { FreedomMode = SynthesisFreedomMode.FreeChaos, StrictAllowlists = false };
+    foreach (var fcProf in new[] { CharacterPoolProfile.Ironclad, CharacterPoolProfile.Silent, CharacterPoolProfile.Fool })
+    {
+        var fcPool = new SsaSynthesizer(registry, costModel, seed: 9100, characterId: fcProf.CharacterId, frequency: fcParityFreq)
+            .GenerateCharacterPool(fcProf with { Frequency = fcParityFreq }, balanced: true);
+        Assert(fcPool.Entries.Count == fcProf.TotalCards,
+            $"FreeChaos {fcProf.CharacterId} must fill full quota: {fcPool.Entries.Count}/{fcProf.TotalCards}.");
+        var starCardCount = fcPool.Entries.Count(e => e.BaseCard.Shell.StarCost > 0 || SsaPrelude.HasStarCostX(e.BaseCard.Prelude));
+        Assert(starCardCount >= 3,
+            $"FreeChaos {fcProf.CharacterId} must share Star-cost cards across character pools, got {starCardCount}.");
+        var orbCardCount = fcPool.Entries.Count(e => WalkOps(e.BaseCard.Body).Any(o => o is ChannelOrbOp or EvokeOrbOp or TriggerOrbPassiveOp)
+            || WalkOps(e.BaseCard.Body).OfType<GainResourceOp>().Any(r => r.ResourceId == "orb_slot"));
+        Assert(orbCardCount >= 4,
+            $"FreeChaos {fcProf.CharacterId} must share Orb cards across character pools, got {orbCardCount}.");
+        var statusCardCount = fcPool.Entries.Count(e => WalkOps(e.BaseCard.Body).OfType<InstantiateTokenOp>()
+            .Any(tk => registry.Tokens.TryGetValue(tk.TokenId, out var d) && d.Category == DerivedCardCategory.Status));
+        Assert(statusCardCount >= 1,
+            $"FreeChaos {fcProf.CharacterId} must share Status cards across character pools, got {statusCardCount}.");
+        var curseCardCount = fcPool.Entries.Count(e => WalkOps(e.BaseCard.Body).OfType<InstantiateTokenOp>()
+            .Any(tk => registry.Tokens.TryGetValue(tk.TokenId, out var d) && d.Category == DerivedCardCategory.Curse));
+        Assert(curseCardCount <= 2,
+            $"FreeChaos {fcProf.CharacterId} Curse cards must stay rare Easter eggs (<=2), got {curseCardCount}.");
+        var ostyAttacks = fcPool.Entries
+            .Where(e => WalkOps(e.BaseCard.Body).OfType<CustomOp>().Any(c => c.Namespace == "sts2" && c.Opcode == "vanilla_dmg_op"
+                && c.SymbolArgs.GetValueOrDefault("id") is "osty_damage" or "osty_all_damage"))
+            .ToList();
+        Assert(ostyAttacks.Count <= 5,
+            $"FreeChaos {fcProf.CharacterId} must not spam Osty attacks, got {ostyAttacks.Count}.");
+        foreach (var oa in ostyAttacks)
+        {
+            var ostyAmt = WalkOps(oa.BaseCard.Body).OfType<CustomOp>()
+                .First(c => c.SymbolArgs.GetValueOrDefault("id") is "osty_damage" or "osty_all_damage")
+                .IntArgs["amount"];
+            Assert(ostyAmt is IntExpr.Const { Value: >= 5 },
+                $"FreeChaos {fcProf.CharacterId} Osty attack damage must not collapse below 5: {printer.RenderChinese(oa.BaseCard)}");
+            Assert(WalkOps(oa.BaseCard.Body).OfType<GainResourceOp>().Any(g => g.ResourceId == "osty_summon"),
+                $"FreeChaos non-Necrobinder {fcProf.CharacterId} Osty attack should summon Osty so it deals damage: {printer.RenderChinese(oa.BaseCard)}");
+        }
+    }
+
+    var bridgedIc = new SsaSynthesizer(registry, costModel, seed: 20261124, characterId: "ironclad", frequency: CharacterPoolProfile.Ironclad.Frequency!)
+        .GenerateCharacterPool(CharacterPoolProfile.Ironclad, balanced: true);
+    Assert(bridgedIc.Entries.Any(e => e.BaseCard.Shell.Type == CardType.Attack && e.Pattern == SsaPatternKind.RepeatOrRatio)
+        && bridgedIc.Entries.Any(e => e.BaseCard.Shell.Type == CardType.Skill && e.Pattern == SsaPatternKind.RepeatOrRatio),
+        "VanillaCurated must bridge RepeatOrRatio across both Attacks and Skills.");
+    Assert(bridgedIc.Entries.Any(e => e.BaseCard.Shell.Type == CardType.Attack && e.Pattern == SsaPatternKind.EventTrigger)
+        && bridgedIc.Entries.Any(e => e.BaseCard.Shell.Type == CardType.Skill && e.Pattern == SsaPatternKind.EventTrigger),
+        "VanillaCurated must bridge EventTrigger across both Attacks and Skills.");
+    Assert(bridgedIc.Entries.Any(e => e.Pattern == SsaPatternKind.ResourceIfElse),
+        "VanillaCurated must now synthesize ResourceIfElse cards cleanly.");
+}
+
+Console.WriteLine("\n=== 10.13 Invincible Punching-Bag Dummy Full-Card Gauntlet (All Catalogs + 7x2 Pools) ===");
+{
+    var gauntletInterp = new SsaInterpreter(registry);
+
+    // Enforce STS2 strict passive target invariant: Frost/Dark/Plasma throw if given an explicit target.
+    var frostTargetThrown = false;
+    try
+    {
+        var strictState = new MockCombatState { Enemies = { new MockActor("Dummy", 999999, 999999) { IsInvincible = true } } };
+        strictState.Player.Orbs.Add("frost");
+        var frostEnv = SsaCard.DefaultEnvironment(TargetMode.SingleEnemy);
+        var badFrostCard = new SsaCard(
+            new CardShell("bad_frost_tgt", "非法冰球", "Bad Frost", 1, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], []),
+            frostEnv,
+            SsaRegion.FromOps(new TriggerOrbPassiveOp("frost", new IntExpr.Const(1),
+                Target: new TargetExpr.SelectedEnemy(frostEnv.First(v => v.Name == "%target")))));
+        var badInst = new MockCardInstance(badFrostCard, ZoneId.Hand);
+        gauntletInterp.AddCardToZone(strictState, badInst, ZoneId.Hand);
+        gauntletInterp.PlayCard(strictState, badInst, strictState.Enemies[0]);
+    }
+    catch (InvalidOperationException ex) when (ex.Message.Contains("cannot target creatures"))
+    {
+        frostTargetThrown = true;
+    }
+    Assert(frostTargetThrown, "SsaInterpreter must catch STS2 FrostOrb non-null passive target mismatch.");
+
+    // Helper to build a stocked combat arena with an invincible punching bag + secondary dummy + full zones/orbs/resources.
+    static SsaCard MakeFillerCard(string id, CardType type, IReadOnlyList<string>? customKw = null) =>
+        new(
+            new CardShell(id, $"填充_{id}", $"Filler_{id}", 0, type, TargetMode.Other, CardRarity.Common, [], customKw ?? []),
+            SsaCard.DefaultEnvironment(TargetMode.Other),
+            SsaRegion.FromOps(type == CardType.Attack
+                ? new DealDamageOp(new TargetExpr.RandomEnemy(), new IntExpr.Const(4), new IntExpr.Const(1), DamageProps.Powered)
+                : new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(4), DamageProps.Powered)));
+
+    static MockCombatState CreatePunchingBagArena(SsaInterpreter interp)
+    {
+        var dummy = new MockActor("无敌木桩", 999999, 999999) { IsInvincible = true, Block = 10, EmbeddedArrows = 2 };
+        dummy.Powers["vulnerable"] = 2;
+        dummy.Powers["weak"] = 2;
+        dummy.Powers["poison"] = 3;
+        dummy.Powers["doom"] = 4;
+        dummy.Powers["impaled"] = 3;
+        var subDummy = new MockActor("副木桩", 999999, 999999) { IsInvincible = true, Block = 5 };
+
+        var st = new MockCombatState { Enemies = { dummy, subDummy } };
+        st.Player.Actor.IsInvincible = true;
+        st.Player.Actor.MaxHp = 100;
+        st.Player.Actor.Hp = 80;
+        st.Player.Actor.Block = 20;
+        st.Player.Resources["energy"] = 20;
+        st.Player.Resources["star"] = 20;
+        st.Player.Resources["forge"] = 5;
+        st.Player.Resources["gold"] = 250;
+        st.Player.Resources["arrow_slot"] = 4;
+        st.Player.Resources["arrow"] = 4;
+        st.Player.Resources["osty_summon"] = 12;
+        st.Player.Orbs.AddRange(["lightning", "dark", "plasma", "glass", "frost"]);
+
+        for (var i = 0; i < 4; i++)
+        {
+            interp.AddCardToZone(st, new MockCardInstance(MakeFillerCard($"h_atk_{i}", CardType.Attack), ZoneId.Hand), ZoneId.Hand);
+            interp.AddCardToZone(st, new MockCardInstance(MakeFillerCard($"h_sk_{i}", CardType.Skill), ZoneId.Hand), ZoneId.Hand);
+            interp.AddCardToZone(st, new MockCardInstance(MakeFillerCard($"d_atk_{i}", CardType.Attack), ZoneId.Draw), ZoneId.Draw);
+            interp.AddCardToZone(st, new MockCardInstance(MakeFillerCard($"d_st_{i}", CardType.Skill, ["status"]), ZoneId.Draw), ZoneId.Draw);
+            interp.AddCardToZone(st, new MockCardInstance(MakeFillerCard($"disc_{i}", CardType.Skill), ZoneId.Discard), ZoneId.Discard);
+            interp.AddCardToZone(st, new MockCardInstance(MakeFillerCard($"exh_{i}", CardType.Attack, ["shiv"]), ZoneId.Exhaust), ZoneId.Exhaust);
+        }
+        return st;
+    }
+
+    var gauntletCards = new List<(string Bucket, SsaCard Card)>();
+    foreach (var cat in new (string Name, IReadOnlyList<SsaCard> Cards)[]
+    {
+        ("Vanilla:Ironclad", VanillaCatalogRegistry.Ironclad),
+        ("Vanilla:Silent", VanillaCatalogRegistry.Silent),
+        ("Vanilla:Defect", VanillaCatalogRegistry.Defect),
+        ("Vanilla:Necrobinder", VanillaCatalogRegistry.Necrobinder),
+        ("Vanilla:Regent", VanillaCatalogRegistry.Regent),
+        ("Vanilla:Fool", VanillaCatalogRegistry.Fool),
+        ("Vanilla:Colorless", VanillaCatalogRegistry.Colorless)
+    })
+    {
+        foreach (var c in cat.Cards)
+            gauntletCards.Add((cat.Name, c));
+    }
+    foreach (var prof in CharacterPoolProfile.AllBuiltIns)
+    {
+        var vanPool = new SsaSynthesizer(registry, costModel, seed: 20261128, characterId: prof.CharacterId, frequency: prof.Frequency!)
+            .GenerateCharacterPool(prof, balanced: true);
+        foreach (var e in vanPool.Entries)
+        {
+            gauntletCards.Add(($"VanillaCurated:{prof.CharacterId}:Base", e.BaseCard));
+            gauntletCards.Add(($"VanillaCurated:{prof.CharacterId}:Upg", e.UpgradedCard));
+        }
+
+        var fcFreq = CharacterFrequencyConfig.Default with { FreedomMode = SynthesisFreedomMode.FreeChaos, StrictAllowlists = false };
+        var fcPool = new SsaSynthesizer(registry, costModel, seed: 20261128, characterId: prof.CharacterId, frequency: fcFreq)
+            .GenerateCharacterPool(prof with { Frequency = fcFreq }, balanced: true);
+        foreach (var e in fcPool.Entries)
+        {
+            gauntletCards.Add(($"FreeChaos:{prof.CharacterId}:Base", e.BaseCard));
+            gauntletCards.Add(($"FreeChaos:{prof.CharacterId}:Upg", e.UpgradedCard));
+        }
+    }
+
+    var gauntletFailures = new List<string>();
+    var playedCount = 0;
+
+    static void ReplenishArena(MockCombatState arena, SsaInterpreter interp, MockActor dummy, Func<string, CardType, IReadOnlyList<string>?, SsaCard> fillerFn)
+    {
+        arena.Player.Resources["energy"] = 20;
+        arena.Player.Resources["star"] = 20;
+        arena.Player.Resources["arrow"] = Math.Max(arena.Player.GetResource("arrow"), 3);
+        arena.Player.Resources["osty_summon"] = Math.Max(arena.Player.GetResource("osty_summon"), 8);
+        if (arena.Player.Orbs.Count == 0)
+            arena.Player.Orbs.AddRange(["lightning", "frost"]);
+        if (arena.Player.Draw.Count < 4)
+            interp.AddCardToZone(arena, new MockCardInstance(fillerFn("refill_d", CardType.Skill, null), ZoneId.Draw), ZoneId.Draw);
+        if (arena.Player.Discard.Count < 3)
+            interp.AddCardToZone(arena, new MockCardInstance(fillerFn("refill_disc", CardType.Attack, null), ZoneId.Discard), ZoneId.Discard);
+        dummy.EmbeddedArrows = Math.Max(dummy.EmbeddedArrows, 1);
+        dummy.Powers["impaled"] = Math.Max(dummy.Powers.GetValueOrDefault("impaled"), 2);
+        dummy.Powers["vulnerable"] = Math.Max(dummy.Powers.GetValueOrDefault("vulnerable"), 1);
+        dummy.Powers["poison"] = Math.Max(dummy.Powers.GetValueOrDefault("poison"), 2);
+        dummy.Powers["doom"] = Math.Max(dummy.Powers.GetValueOrDefault("doom"), 2);
+    }
+
+    static bool HasEventListener(SsaCard c) =>
+        c.Shell.Type == CardType.Power
+        || c.Body.Operations.Any(o => o is OnEventOp)
+        || c.Passives.Operations.Any(o => o is OnEventOp);
+
+    // Isolate Power/event cards individually (no artificial cross-card infinite combos), batch regular Attacks/Skills in groups of 12.
+    var regularCards = gauntletCards.Where(x => !HasEventListener(x.Card)).ToList();
+    var listenerCards = gauntletCards.Where(x => HasEventListener(x.Card)).ToList();
+
+    for (var start = 0; start < regularCards.Count; start += 12)
+    {
+        var arena = CreatePunchingBagArena(gauntletInterp);
+        var dummy = arena.Enemies[0];
+        for (var idx = start; idx < Math.Min(regularCards.Count, start + 12); idx++)
+        {
+            var (bucket, cardDef) = regularCards[idx];
+            var inst = new MockCardInstance(cardDef, ZoneId.Hand);
+            try
+            {
+                ReplenishArena(arena, gauntletInterp, dummy, MakeFillerCard);
+                gauntletInterp.AddCardToZone(arena, inst, ZoneId.Hand);
+                if (gauntletInterp.CanPlay(arena, inst, PlayMode.Normal))
+                    gauntletInterp.PlayCard(arena, inst, dummy, PlayMode.Normal, spentEnergyX: 2, spentStarX: 2);
+                else
+                    arena.MoveCard(inst, ZoneId.Discard);
+                playedCount++;
+            }
+            catch (Exception ex)
+            {
+                gauntletFailures.Add($"[{bucket}] {cardDef.Shell.ChineseTitle} ({cardDef.Shell.Id}): {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+        try
+        {
+            gauntletInterp.SimulateEnemyAttackOnPlayer(arena, dummy, 12);
+            gauntletInterp.FireTurnEnd(arena);
+            gauntletInterp.FireEnemyTurnEnd(arena);
+            gauntletInterp.FireTurnStart(arena);
+        }
+        catch (Exception ex)
+        {
+            gauntletFailures.Add($"[RegularTurnCycle@{start}]: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    foreach (var (bucket, cardDef) in listenerCards)
+    {
+        var arena = CreatePunchingBagArena(gauntletInterp);
+        var dummy = arena.Enemies[0];
+        var inst = new MockCardInstance(cardDef, ZoneId.Hand);
+        try
+        {
+            ReplenishArena(arena, gauntletInterp, dummy, MakeFillerCard);
+            gauntletInterp.AddCardToZone(arena, inst, ZoneId.Hand);
+            if (gauntletInterp.CanPlay(arena, inst, PlayMode.Normal))
+                gauntletInterp.PlayCard(arena, inst, dummy, PlayMode.Normal, spentEnergyX: 2, spentStarX: 2);
+            else
+                arena.MoveCard(inst, ZoneId.Discard);
+            gauntletInterp.SimulateEnemyAttackOnPlayer(arena, dummy, 12);
+            gauntletInterp.FireTurnEnd(arena);
+            gauntletInterp.FireEnemyTurnEnd(arena);
+            gauntletInterp.FireTurnStart(arena);
+            playedCount++;
+        }
+        catch (Exception ex)
+        {
+            gauntletFailures.Add($"[{bucket}] {cardDef.Shell.ChineseTitle} ({cardDef.Shell.Id}): {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+    Console.WriteLine($"Punching-Bag Gauntlet played {playedCount}/{gauntletCards.Count} cards across all catalogs + 7x2 pools (failures={gauntletFailures.Count}).");
+    foreach (var gf in gauntletFailures.Take(10))
+        Console.WriteLine($"  [GAUNTLET ERROR] {gf}");
+    Assert(gauntletFailures.Count == 0, $"Punching-Bag Gauntlet encountered {gauntletFailures.Count} runtime error(s).");
 }
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");

@@ -66,9 +66,10 @@ public sealed class SsaFrequencyTracker
         }
 
         // Ensure every character-allowed parametric token & event keeps a positive floor even if absent from seed recipes.
-        foreach (var tk in registry.GetAllowedTokens(characterId, randomSlotOnly: true).Select(t => t.Id))
+        var scopeCharId = _config.FreedomMode == SynthesisFreedomMode.FreeChaos ? null : characterId;
+        foreach (var tk in registry.GetAllowedTokens(scopeCharId, randomSlotOnly: true).Select(t => t.Id))
             _tokenSourceCounts.TryAdd(tk, 1);
-        foreach (var ev in registry.GetAllowedEvents(characterId).Select(e => e.Id))
+        foreach (var ev in registry.GetAllowedEvents(scopeCharId).Select(e => e.Id))
             _eventSourceCounts.TryAdd(ev, 1);
     }
 
@@ -105,7 +106,13 @@ public sealed class SsaFrequencyTracker
         return Math.Max(0.01, baseWeight * ratio * ratio * (obsRate > targetRate * 1.3 ? ratio : 1.0));
     }
 
-    public double ActionWeight(string family) => Math.Max(0.0, _config.GetActionWeight(family));
+    public double ActionWeight(string family)
+    {
+        var w = Math.Max(0.0, _config.GetActionWeight(family));
+        if (w > 0.0 || _config.FreedomMode != SynthesisFreedomMode.FreeChaos)
+            return w;
+        return Math.Max(0.0, CharacterFrequencyConfig.Default.GetActionWeight(family));
+    }
 
     public double TokenSlotWeight(string tokenId)
     {
@@ -167,7 +174,10 @@ public sealed class SsaFrequencyTracker
     }
 
     public double RuleSlotWeight(string ruleId, double defaultWeight = 1.0) =>
-        _config.GetMultiplier(_config.RuleWeights, ruleId, _config.StrictAllowlists ? 0.0 : defaultWeight);
+        _config.GetMultiplier(
+            _config.RuleWeights,
+            ruleId,
+            (_config.StrictAllowlists && _config.FreedomMode != SynthesisFreedomMode.FreeChaos) ? 0.0 : defaultWeight);
 
     public double IdiomWeight(string idiomId, double defaultWeight = 1.0) =>
         _config.GetMultiplier(_config.IdiomWeights, idiomId, defaultWeight);

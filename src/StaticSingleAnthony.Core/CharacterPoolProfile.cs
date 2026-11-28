@@ -43,19 +43,19 @@ public sealed record CharacterPoolProfile(
         CorpusBlendWeight = 0.0,
         AttackPatternWeights = new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 79.0,
-            [SsaPatternKind.RepeatOrRatio] = 16.0,
-            [SsaPatternKind.ResourceIfElse] = 0.0,
-            [SsaPatternKind.ExhaustForEach] = 3.0,
-            [SsaPatternKind.EventTrigger] = 2.0
+            [SsaPatternKind.Direct] = 71.0,
+            [SsaPatternKind.RepeatOrRatio] = 15.0,
+            [SsaPatternKind.ResourceIfElse] = 5.0,
+            [SsaPatternKind.ExhaustForEach] = 4.0,
+            [SsaPatternKind.EventTrigger] = 5.0
         },
         SkillPatternWeights = new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 79.0,
-            [SsaPatternKind.ResourceIfElse] = 0.0,
+            [SsaPatternKind.Direct] = 71.0,
+            [SsaPatternKind.ResourceIfElse] = 5.0,
             [SsaPatternKind.EventTrigger] = 8.0,
-            [SsaPatternKind.ExhaustForEach] = 8.0,
-            [SsaPatternKind.RepeatOrRatio] = 5.0
+            [SsaPatternKind.ExhaustForEach] = 7.0,
+            [SsaPatternKind.RepeatOrRatio] = 9.0
         },
         PowerPatternWeights = new Dictionary<SsaPatternKind, double>
         {
@@ -119,19 +119,19 @@ public sealed record CharacterPoolProfile(
         CorpusBlendWeight = 0.0,
         AttackPatternWeights = new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 85.0,
+            [SsaPatternKind.Direct] = 76.0,
             [SsaPatternKind.RepeatOrRatio] = 13.0,
-            [SsaPatternKind.ResourceIfElse] = 0.0,
+            [SsaPatternKind.ResourceIfElse] = 5.0,
             [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.EventTrigger] = 2.0
+            [SsaPatternKind.EventTrigger] = 6.0
         },
         SkillPatternWeights = new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 85.0,
-            [SsaPatternKind.ResourceIfElse] = 0.0,
+            [SsaPatternKind.Direct] = 76.0,
+            [SsaPatternKind.ResourceIfElse] = 5.0,
             [SsaPatternKind.EventTrigger] = 9.0,
             [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.RepeatOrRatio] = 6.0
+            [SsaPatternKind.RepeatOrRatio] = 10.0
         },
         PowerPatternWeights = new Dictionary<SsaPatternKind, double>
         {
@@ -188,16 +188,16 @@ public sealed record CharacterPoolProfile(
         CorpusBlendWeight = 0.0,
         AttackPatternWeights = new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 85.0,
+            [SsaPatternKind.Direct] = 77.0,
             [SsaPatternKind.RepeatOrRatio] = 12.0,
-            [SsaPatternKind.ResourceIfElse] = 0.0,
+            [SsaPatternKind.ResourceIfElse] = 5.0,
             [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.EventTrigger] = 3.0
+            [SsaPatternKind.EventTrigger] = 6.0
         },
         SkillPatternWeights = new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 80.0,
-            [SsaPatternKind.ResourceIfElse] = 0.0,
+            [SsaPatternKind.Direct] = 74.0,
+            [SsaPatternKind.ResourceIfElse] = 6.0,
             [SsaPatternKind.EventTrigger] = 9.0,
             [SsaPatternKind.ExhaustForEach] = 0.0,
             [SsaPatternKind.RepeatOrRatio] = 11.0
@@ -262,19 +262,19 @@ public sealed record CharacterPoolProfile(
         CorpusBlendWeight = 0.0,
         AttackPatternWeights = new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 85.0,
+            [SsaPatternKind.Direct] = 76.0,
             [SsaPatternKind.RepeatOrRatio] = 13.0,
-            [SsaPatternKind.ResourceIfElse] = 0.0,
+            [SsaPatternKind.ResourceIfElse] = 5.0,
             [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.EventTrigger] = 2.0
+            [SsaPatternKind.EventTrigger] = 6.0
         },
         SkillPatternWeights = new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 85.0,
-            [SsaPatternKind.ResourceIfElse] = 0.0,
+            [SsaPatternKind.Direct] = 76.0,
+            [SsaPatternKind.ResourceIfElse] = 5.0,
             [SsaPatternKind.EventTrigger] = 9.0,
             [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.RepeatOrRatio] = 6.0
+            [SsaPatternKind.RepeatOrRatio] = 10.0
         },
         PowerPatternWeights = new Dictionary<SsaPatternKind, double>
         {
@@ -331,19 +331,19 @@ public sealed record CharacterPoolProfile(
         CorpusBlendWeight = 0.0,
         AttackPatternWeights = new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 84.0,
+            [SsaPatternKind.Direct] = 77.0,
             [SsaPatternKind.RepeatOrRatio] = 14.0,
-            [SsaPatternKind.ResourceIfElse] = 0.0,
+            [SsaPatternKind.ResourceIfElse] = 4.0,
             [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.EventTrigger] = 2.0
+            [SsaPatternKind.EventTrigger] = 5.0
         },
         SkillPatternWeights = new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 88.0,
-            [SsaPatternKind.ResourceIfElse] = 0.0,
-            [SsaPatternKind.EventTrigger] = 7.0,
+            [SsaPatternKind.Direct] = 79.0,
+            [SsaPatternKind.ResourceIfElse] = 5.0,
+            [SsaPatternKind.EventTrigger] = 8.0,
             [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.RepeatOrRatio] = 5.0
+            [SsaPatternKind.RepeatOrRatio] = 8.0
         },
         PowerPatternWeights = new Dictionary<SsaPatternKind, double>
         {
@@ -403,19 +403,19 @@ public sealed record CharacterPoolProfile(
         CorpusBlendWeight = 0.0,
         AttackPatternWeights = new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 84.0,
+            [SsaPatternKind.Direct] = 77.0,
             [SsaPatternKind.RepeatOrRatio] = 14.0,
-            [SsaPatternKind.ResourceIfElse] = 0.0,
+            [SsaPatternKind.ResourceIfElse] = 4.0,
             [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.EventTrigger] = 2.0
+            [SsaPatternKind.EventTrigger] = 5.0
         },
         SkillPatternWeights = new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 85.0,
-            [SsaPatternKind.ResourceIfElse] = 0.0,
+            [SsaPatternKind.Direct] = 77.0,
+            [SsaPatternKind.ResourceIfElse] = 5.0,
             [SsaPatternKind.EventTrigger] = 9.0,
             [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.RepeatOrRatio] = 6.0
+            [SsaPatternKind.RepeatOrRatio] = 9.0
         },
         PowerPatternWeights = new Dictionary<SsaPatternKind, double>
         {
@@ -474,19 +474,19 @@ public sealed record CharacterPoolProfile(
         CorpusBlendWeight = 0.0,
         AttackPatternWeights = new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 88.0,
+            [SsaPatternKind.Direct] = 82.0,
             [SsaPatternKind.RepeatOrRatio] = 12.0,
-            [SsaPatternKind.ResourceIfElse] = 0.0,
+            [SsaPatternKind.ResourceIfElse] = 3.0,
             [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.EventTrigger] = 0.0
+            [SsaPatternKind.EventTrigger] = 3.0
         },
         SkillPatternWeights = new Dictionary<SsaPatternKind, double>
         {
-            [SsaPatternKind.Direct] = 94.0,
-            [SsaPatternKind.ResourceIfElse] = 0.0,
+            [SsaPatternKind.Direct] = 85.0,
+            [SsaPatternKind.ResourceIfElse] = 4.0,
             [SsaPatternKind.EventTrigger] = 6.0,
             [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.RepeatOrRatio] = 0.0
+            [SsaPatternKind.RepeatOrRatio] = 5.0
         },
         PowerPatternWeights = new Dictionary<SsaPatternKind, double>
         {
@@ -550,7 +550,9 @@ public sealed record CharacterPoolProfile(
     public IReadOnlyList<(CardRarity Rarity, CardType Type, int Cost)> BuildShellPlan(int seed) =>
         BuildDetailedShellPlan(seed).Select(s => (s.Rarity, s.Type, s.Cost)).ToArray();
 
-    public IReadOnlyList<ShellSpec> BuildDetailedShellPlan(int seed)
+    public IReadOnlyList<ShellSpec> BuildDetailedShellPlan(
+        int seed,
+        SynthesisFreedomMode freedomMode = SynthesisFreedomMode.VanillaCurated)
     {
         var charHash = 2166136261u;
         foreach (var ch in CharacterId)
@@ -558,6 +560,7 @@ public sealed record CharacterPoolProfile(
         var rng = new Random(seed ^ unchecked((int)charHash));
         var plan = new List<ShellSpec>(TotalCards);
         var isRegent = string.Equals(CharacterId, "regent", StringComparison.OrdinalIgnoreCase);
+        var allowStars = isRegent || freedomMode == SynthesisFreedomMode.FreeChaos;
 
         foreach (var q in Quotas)
         {
@@ -568,30 +571,39 @@ public sealed record CharacterPoolProfile(
 
             while (a > 0 || s > 0 || p > 0)
             {
-                if (a > 0) { plan.Add(BuildSpec(q.Rarity, CardType.Attack, index++, rng, isRegent)); a--; }
-                if (s > 0) { plan.Add(BuildSpec(q.Rarity, CardType.Skill,  index++, rng, isRegent)); s--; }
-                if (p > 0) { plan.Add(BuildSpec(q.Rarity, CardType.Power,  index++, rng, isRegent)); p--; }
+                if (a > 0) { plan.Add(BuildSpec(q.Rarity, CardType.Attack, index++, rng, isRegent, allowStars)); a--; }
+                if (s > 0) { plan.Add(BuildSpec(q.Rarity, CardType.Skill,  index++, rng, isRegent, allowStars)); s--; }
+                if (p > 0) { plan.Add(BuildSpec(q.Rarity, CardType.Power,  index++, rng, isRegent, allowStars)); p--; }
             }
         }
 
         return plan;
     }
 
-    private static ShellSpec BuildSpec(CardRarity rarity, CardType type, int index, Random rng, bool isRegent)
+    private static ShellSpec BuildSpec(
+        CardRarity rarity,
+        CardType type,
+        int index,
+        Random rng,
+        bool isRegent,
+        bool allowStars)
     {
         if (type != CardType.Power && rarity is CardRarity.Uncommon or CardRarity.Rare && rng.Next(100) < 3)
         {
-            if (isRegent && rng.Next(2) == 0)
+            if (allowStars && rng.Next(2) == 0)
                 return new ShellSpec(rarity, type, Cost: 0, StarCost: -1, HasStarCostX: true);
             return new ShellSpec(rarity, type, Cost: 0, StarCost: -1, HasEnergyCostX: true);
         }
 
         var cost = SampleCost(rarity, type, index, rng);
-        if (!isRegent || (rarity == CardRarity.Common && index < 2))
+        if (!allowStars || (rarity == CardRarity.Common && index < 2))
             return new ShellSpec(rarity, type, cost);
 
-        // Vanilla Regent assigns Star costs to ~30-35% of Attacks/Skills and occasional Powers (0/1, 0/2, 0/3, 0/5, 1/1, 1/3, 1/4, 2/7)
-        var starProb = type == CardType.Power ? 0.14 : rarity >= CardRarity.Rare ? 0.36 : 0.30;
+        // Vanilla Regent assigns Star costs to ~30-35% of Attacks/Skills and occasional Powers;
+        // FreeChaos shares Star costs across all characters at ~12-16% so Energy and Stars coexist cleanly.
+        var starProb = isRegent
+            ? (type == CardType.Power ? 0.14 : rarity >= CardRarity.Rare ? 0.36 : 0.30)
+            : (type == CardType.Power ? 0.08 : rarity >= CardRarity.Rare ? 0.18 : 0.14);
         if (rng.NextDouble() < starProb)
         {
             var starCost = rarity switch
