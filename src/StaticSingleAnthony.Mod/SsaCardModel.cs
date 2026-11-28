@@ -186,7 +186,8 @@ public abstract class SsaCardModel : CardModel
         base.IsPlayable && SsaSts2Executor.EvaluatePreludeCanPlay(Owner, this, CurrentSsaCard);
 
     protected override bool ShouldGlowGoldInternal =>
-        Owner is { } owner
+        IsMutable
+        && Owner is { } owner
         && (CombatState ?? owner.Creature?.CombatState) is { } combatState
         && Pile?.Type == PileType.Hand
         && SsaSts2Executor.ShouldCardGlowGold(owner, combatState, this, CurrentSsaCard);
@@ -307,7 +308,7 @@ public abstract class SsaCardModel : CardModel
                             tips.AddRange(cuTips);
                         else if (cu is { Namespace: "sts2", Opcode: "shoot_arrow" or "dislodge_arrows" })
                         {
-                            if (Owner is not null) tips.Add(HoverTipFactory.ForArrow(Owner, false));
+                            if (IsMutable && Owner is not null) tips.Add(HoverTipFactory.ForArrow(Owner, false));
                             tips.Add(HoverTipFactory.FromPower<ImpaledPower>());
                         }
                         else if (cu is { Namespace: "sts2", Opcode: "vanilla_op" or "vanilla_dmg_op" })
@@ -364,7 +365,7 @@ public abstract class SsaCardModel : CardModel
             case "cho": tips.Add(HoverTipFactory.Static(StaticHoverTip.ChoMelody)); break;
             case "ki": tips.Add(HoverTipFactory.Static(StaticHoverTip.KiMelody)); break;
             case "shoot":
-                if (Owner is not null) tips.Add(HoverTipFactory.ForArrow(Owner, false));
+                if (IsMutable && Owner is not null) tips.Add(HoverTipFactory.ForArrow(Owner, false));
                 break;
         }
     }

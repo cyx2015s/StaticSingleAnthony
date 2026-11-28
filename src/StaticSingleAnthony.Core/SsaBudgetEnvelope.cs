@@ -120,7 +120,7 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
             // - If LongScore violates longCap (e.g. excessive Order-2/3 scaling), trim Order-2/3 ops specifically.
             SsaRegion scaledBody;
             SsaRegion scaledPassives;
-            if (inWeightedRange && current.Horizons is { } h && !inHorizonEnvelope)
+            if (current.Horizons is { } h && !inHorizonEnvelope && (inWeightedRange || h.ShortScore > shortCap))
             {
                 if (h.ShortScore > shortCap)
                 {
@@ -151,7 +151,8 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
             {
                 var riskMult = current.Dimensions is { } d ? d.RiskDownsideMultiplier : current.DownsideMultiplier;
                 var targetRaw = range.Center * riskMult - current.KeywordUtility;
-                var targetPositive = targetRaw + current.LinearDownside;
+                var effNeg = current.Orders is { } ord ? ord.TotalNegative : current.LinearDownside;
+                var targetPositive = targetRaw + effNeg;
                 if (targetPositive <= 1.0)
                 {
                     reconciled = card;

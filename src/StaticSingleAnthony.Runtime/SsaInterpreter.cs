@@ -115,37 +115,77 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         return Math.Max(0, effective);
     }
 
+    private sealed class MockReadOnlyBackend(SsaInterpreter interp, MockCombatState state) : ISsaReadOnlyBackend<MockCardInstance>
+    {
+        public bool TryQueryStat(TargetExpr target, string statId, Dictionary<string, object?> values, out int value)
+        {
+            if (statId == "top_of_draw")
+            {
+                value = state.Player.Draw.Count > 0 && values.GetValueOrDefault("%self") is MockCardInstance si && ReferenceEquals(state.Player.Draw[0], si) ? 1 : 0;
+                return true;
+            }
+            if (statId == "has_wah_or_ki") { value = (state.MelodyWahPlayedThisTurn > 0 || state.MelodyKiPlayedThisTurn > 0) ? 1 : 0; return true; }
+            if (statId == "has_cho_or_ki") { value = (state.MelodyChoPlayedThisTurn > 0 || state.MelodyKiPlayedThisTurn > 0) ? 1 : 0; return true; }
+            if (statId == "has_wah_or_cho") { value = (state.MelodyWahPlayedThisTurn > 0 || state.MelodyChoPlayedThisTurn > 0) ? 1 : 0; return true; }
+            if (statId == "hand_space") { value = Math.Max(0, 10 - state.Player.Hand.Count); return true; }
+            if (statId == "orb_count") { value = state.Player.Orbs.Count; return true; }
+            if (statId == "unique_orb_count") { value = state.Player.Orbs.Distinct(StringComparer.Ordinal).Count(); return true; }
+            if (statId == "osty_alive") { value = state.Player.GetResource("osty_summon") > 0 ? 1 : 0; return true; }
+            if (statId is "osty_hp" or "osty_max_hp") { value = state.Player.GetResource("osty_summon"); return true; }
+            if (statId == "enemies_count") { value = state.Enemies.Count(e => e.IsAlive); return true; }
+            if (target is TargetExpr.PlayerSelf || (target is TargetExpr.BoundActor ba && ba.ActorVar.Name == "%player"))
+            {
+                value = statId switch
+                {
+                    "block" => state.Player.Actor.Block,
+                    "hp" => state.Player.Actor.Hp,
+                    "max_hp" => state.Player.Actor.MaxHp,
+                    _ => 0
+                };
+                return true;
+            }
+            value = 0;
+            return false;
+        }
+        public int QueryResource(string resourceId) => state.Player.GetResource(resourceId);
+        public int QueryCounter(string counterId) => state.GetCounter(counterId);
+        public bool TryQueryPower(TargetExpr target, string powerId, Dictionary<string, object?> values, out int value)
+        {
+            if (target is TargetExpr.PlayerSelf || (target is TargetExpr.BoundActor ba && ba.ActorVar.Name == "%player"))
+            {
+                value = state.Player.Actor.Powers.GetValueOrDefault(powerId);
+                return true;
+            }
+            value = 0;
+            return false;
+        }
+        public bool HasOrb(string orbId) => state.Player.Orbs.Any(o => string.Equals(o, orbId, StringComparison.OrdinalIgnoreCase));
+        public IReadOnlyList<MockCardInstance> GetZoneCards(ZoneId zone) => state.Player.GetZone(zone);
+        public bool MatchesPredicate(MockCardInstance c, string predicateId) => interp.ResolvePredicate(state, predicateId, defaultIfUnknown: false)(c);
+        public IReadOnlyList<MockCardInstance> AsCardList(object? val) => val switch
+        {
+            List<MockCardInstance> list => list,
+            IReadOnlyList<MockCardInstance> ro => ro,
+            MockCardInstance single => [single],
+            _ => []
+        };
+    }
+
     private bool TryEvaluateConditionalCost(MockCombatState state, MockCardInstance card, int currentCost, out int modifiedCost)
     {
-        modifiedCost = currentCost;
-        var passives = card.CurrentCardDefinition.Passives;
-        if (!passives.Operations.OfType<ConditionalCostModOp>().Any())
-            return false;
-
-        var frame = new SsaRuntimeFrame(new Dictionary<string, object?>(StringComparer.Ordinal)
+        var values = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["%player"] = state.Player.Actor,
-            ["%all_enemies"] = state.Enemies.Where(e => e.IsAlive).ToList(),
             ["%self"] = card
-        }, PlayMode.Normal, -1);
-
-        var changed = false;
-        foreach (var op in passives.Operations)
+        };
+        var backend = new MockReadOnlyBackend(this, state);
+        if (SsaPureEvalEngine.TryEvalConditionalCostMod(card.CurrentCardDefinition, currentCost, values, backend, out var modDec))
         {
-            if (op is ConditionalCostModOp ccm)
-            {
-                if (frame.Values.TryGetValue(ccm.Condition.Name, out var condObj) && condObj is bool condVal && condVal)
-                {
-                    var amt = EvalInt(ccm.Amount, frame);
-                    modifiedCost = ccm.SetAbsolute ? Math.Max(0, amt) : Math.Max(0, modifiedCost + amt);
-                    changed = true;
-                }
-                continue;
-            }
-            if (op.IsPure)
-                _ = ExecuteRegion(state, card, SsaRegion.FromOps(op), frame);
+            modifiedCost = Math.Max(0, (int)modDec);
+            return true;
         }
-        return changed;
+        modifiedCost = currentCost;
+        return false;
     }
 
     private bool IsEnergyCostZeroByRule(MockCombatState state, MockCardInstance card) =>
@@ -648,6 +688,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                             "enemies_count" => state.Enemies.Count(e => e.IsAlive),
                             "has_any_arrow" => state.Player.GetResource("arrow") > 0 ? 1 : 0,
                             "has_wah_or_ki" => (state.MelodyWahPlayedThisTurn > 0 || state.MelodyKiPlayedThisTurn > 0) ? 1 : 0,
+                            "top_of_draw" => (state.Player.Draw.Count > 0 && frame.Values.GetValueOrDefault("%self") is MockCardInstance selfInst && ReferenceEquals(state.Player.Draw[0], selfInst)) ? 1 : 0,
                             "has_cho_or_ki" => (state.MelodyChoPlayedThisTurn > 0 || state.MelodyKiPlayedThisTurn > 0) ? 1 : 0,
                             "has_wah_or_cho" => (state.MelodyWahPlayedThisTurn > 0 || state.MelodyChoPlayedThisTurn > 0) ? 1 : 0,
                             "event_amount" => frame.Values.TryGetValue("%ev_amount", out var eva) ? Convert.ToInt32(eva) : 0,

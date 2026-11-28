@@ -278,7 +278,7 @@ public static class SsaDownsideComposer
         var isNecro = string.Equals(characterId, "necrobinder", StringComparison.OrdinalIgnoreCase);
         var isRegent = string.Equals(characterId, "regent", StringComparison.OrdinalIgnoreCase);
 
-        var allowHpLoss = isFreeChaos || isIronclad || rarity >= CardRarity.Uncommon;
+        var allowHpLoss = isFreeChaos || isIronclad;
         var allowExhaustHand = isFreeChaos || isIronclad || isNecro || rarity >= CardRarity.Uncommon;
         var allowDiscardHand = isFreeChaos || isSilent || rarity >= CardRarity.Common;
         var allowNoDraw = isFreeChaos || isIronclad || rarity >= CardRarity.Uncommon;

@@ -777,7 +777,7 @@ internal static class SsaSts2Executor
         }
         if (q.StatId is "hand_space" or "orb_count" or "unique_orb_count"
             or "all_poison_sum" or "osty_alive" or "osty_hp" or "osty_max_hp"
-            or "doom_applied_this_turn" or "enemies_count")
+            or "doom_applied_this_turn" or "enemies_count" or "top_of_draw")
         {
             value = EvaluateQueryStat(owner, combatState, q, known);
             return true;
@@ -849,6 +849,28 @@ internal static class SsaSts2Executor
         }
     }
 
+    private sealed class Sts2ReadOnlyBackend(Player owner, ICombatState combatState) : ISsaReadOnlyBackend<CardModel>
+    {
+        public bool TryQueryStat(TargetExpr target, string statId, Dictionary<string, object?> values, out int value) =>
+            TryEvaluateReadOnlyQueryStat(owner, combatState, new QueryStatOp(target, statId, new SsaValue("%_tmp", SsaType.Int)), values, out value);
+        public int QueryResource(string resourceId) => SsaSts2Executor.QueryResource(owner, resourceId);
+        public int QueryCounter(string counterId) => SsaSts2Executor.QueryCounter(owner, combatState, counterId);
+        public bool TryQueryPower(TargetExpr target, string powerId, Dictionary<string, object?> values, out int value)
+        {
+            if (TryResolveKnownActor(target, owner, combatState, values, out var powerActor))
+            {
+                value = QueryPowerAmount(powerActor, powerId);
+                return true;
+            }
+            value = 0;
+            return false;
+        }
+        public bool HasOrb(string orbId) => SsaSts2Executor.HasOrb(owner, orbId);
+        public IReadOnlyList<CardModel> GetZoneCards(ZoneId zone) => GetPileCards(owner, zone);
+        public bool MatchesPredicate(CardModel card, string predicateId) => SsaSts2Executor.MatchesPredicate(card, predicateId);
+        public IReadOnlyList<CardModel> AsCardList(object? val) => SsaSts2Executor.AsCardList(val);
+    }
+
     public static bool TryEvaluateConditionalCostMod(
         SsaCardModel cardModel,
         SsaCard ssaCard,
@@ -859,71 +881,9 @@ internal static class SsaSts2Executor
         var owner = cardModel.Owner;
         var combatState = cardModel.CombatState ?? owner?.Creature.CombatState;
         if (owner is null || combatState is null) return false;
-        if (!ssaCard.Passives.Operations.OfType<ConditionalCostModOp>().Any()) return false;
-
         var values = CreateBaseFrameValues(owner, cardModel, null);
-        var changed = false;
-        foreach (var op in ssaCard.Passives.Operations)
-        {
-            switch (op)
-            {
-                case QueryStatOp qs:
-                    if (TryEvaluateReadOnlyQueryStat(owner, combatState, qs, values, out var statVal))
-                        values[qs.Result.Name] = statVal;
-                    break;
-                case QueryResourceOp qr:
-                    values[qr.Result.Name] = QueryResource(owner, qr.ResourceId);
-                    break;
-                case QueryCounterOp qc:
-                    values[qc.Result.Name] = QueryCounter(owner, combatState, qc.CounterId);
-                    break;
-                case QueryPowerOp qp:
-                    if (TryResolveKnownActor(qp.Target, owner, combatState, values, out var powerActor))
-                        values[qp.Result.Name] = QueryPowerAmount(powerActor, qp.PowerId);
-                    break;
-                case HasOrbOp ho:
-                    values[ho.Result.Name] = HasOrb(owner, ho.OrbId);
-                    break;
-                case FilterZoneOp fz:
-                    values[fz.Result.Name] = GetPileCards(owner, fz.Zone).Where(c => MatchesPredicate(c, fz.PredicateId)).ToList();
-                    break;
-                case CheckCardOp chk:
-                    values[chk.Result.Name] = values.GetValueOrDefault(chk.Card.Name) is CardModel cm
-                        && MatchesPredicate(cm, chk.PredicateId);
-                    break;
-                case CountBagOp cb:
-                    values[cb.Result.Name] = AsCardList(values.GetValueOrDefault(cb.Bag.Name)).Count;
-                    break;
-                case CompareIntOp ci:
-                    values[ci.Result.Name] = EvaluateComparison(EvalStaticInt(ci.Left, values), ci.Op, EvalStaticInt(ci.Right, values));
-                    break;
-                case BoolConstOp bc:
-                    values[bc.Result.Name] = bc.Value;
-                    break;
-                case BoolCombineOp bco:
-                {
-                    var lv = values.TryGetValue(bco.Left.Name, out var lo) && lo is bool lb && lb;
-                    var rv = bco.Right is not null && values.TryGetValue(bco.Right.Name, out var ro) && ro is bool rb && rb;
-                    values[bco.Result.Name] = bco.Kind switch
-                    {
-                        BoolOpKind.And => lv && rv,
-                        BoolOpKind.Or => lv || rv,
-                        BoolOpKind.Not => !lv,
-                        _ => false
-                    };
-                    break;
-                }
-                case ConditionalCostModOp ccm:
-                    if (values.TryGetValue(ccm.Condition.Name, out var co) && co is bool cbv && cbv)
-                    {
-                        var amt = EvalStaticInt(ccm.Amount, values);
-                        modifiedCost = ccm.SetAbsolute ? Math.Max(0m, amt) : Math.Max(0m, modifiedCost + amt);
-                        changed = true;
-                    }
-                    break;
-            }
-        }
-        return changed;
+        var backend = new Sts2ReadOnlyBackend(owner, combatState);
+        return SsaPureEvalEngine.TryEvalConditionalCostMod(ssaCard, originalCost, values, backend, out modifiedCost);
     }
 
     public static async Task ExecutePassivesForEventAsync(
@@ -1796,7 +1756,7 @@ internal static class SsaSts2Executor
                 case AutoPlayOp au:
                     foreach (var c in AsCardList(values.GetValueOrDefault(au.CardOrBag.Name)))
                     {
-                        if (c == sourceCard) continue;
+                        if (c == sourceCard && c.Pile?.Type == PileType.Play) continue;
                         var autoTgt = (au.Target is not null
                             ? ResolveActors(au.Target, owner, combatState, values).FirstOrDefault(e => e.IsAlive)
                             : null) ?? combatState.HittableEnemies.FirstOrDefault(e => e.IsAlive);
@@ -2864,6 +2824,10 @@ internal static class SsaSts2Executor
                 .Any(e => e.HappenedThisTurn(combatState) && e.Applier == owner.Creature && e.Power is DoomPower && e.Amount > 0m) ? 1 : 0;
         if (q.StatId == "has_any_arrow")
             return ArrowCmd.PlayerHasAnyArrows(owner) ? 1 : 0;
+        if (q.StatId == "top_of_draw")
+            return GetPileCards(owner, ZoneId.Draw) is { Count: > 0 } drawPile
+                && values.GetValueOrDefault("%self") is CardModel selfCard
+                && ReferenceEquals(drawPile[0], selfCard) ? 1 : 0;
         if (q.StatId == "has_wah_or_ki")
             return MelodyCmd.PlayedWahThisTurn(owner) || MelodyCmd.PlayedKiThisTurn(owner) ? 1 : 0;
         if (q.StatId == "has_cho_or_ki")
@@ -3083,15 +3047,8 @@ internal static class SsaSts2Executor
         _ => PileType.Hand
     };
 
-    private static bool EvaluateComparison(int left, CompareOp op, int right) => op switch
-    {
-        CompareOp.GreaterThan => left > right,
-        CompareOp.GreaterOrEqual => left >= right,
-        CompareOp.Equal => left == right,
-        CompareOp.LessOrEqual => left <= right,
-        CompareOp.LessThan => left < right,
-        _ => false
-    };
+    private static bool EvaluateComparison(int left, CompareOp op, int right) =>
+        SsaPureEvalEngine.EvaluateComparison(left, op, right);
 
     private static List<CardModel> AsCardList(object? val) => val switch
     {
@@ -3132,6 +3089,9 @@ internal static class SsaSts2Executor
         SsaCard ssaCard,
         SsaCardRenderContext.Snapshot ctx)
     {
+        if (!cardModel.IsMutable)
+            return null;
+
         var hasEnchantment = cardModel.Enchantment is not null;
         var owner = cardModel.Owner;
         var combatState = cardModel.CombatState ?? owner?.Creature?.CombatState;

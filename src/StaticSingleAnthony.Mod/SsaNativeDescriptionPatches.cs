@@ -52,7 +52,7 @@ internal static class SsaCardRenderContext
             : (Snapshot?)null;
         _descStack.Push(new Snapshot(
             card,
-            target ?? vis?.Target ?? card.CurrentTarget,
+            target ?? vis?.Target ?? (card.IsMutable ? card.CurrentTarget : null),
             pileType != PileType.None ? pileType : (vis?.PileType ?? PileType.None),
             vis?.PreviewMode ?? (isUpgradePreview ? CardPreviewMode.Upgrade : CardPreviewMode.Normal),
             vis?.ForceUnpoweredPreview ?? false,
@@ -175,7 +175,7 @@ internal static class SsaNCardUpdateVisualsPatch
         var model = __instance.Model;
         var previewTarget = PreviewTargetField?.GetValue(__instance) as Creature;
         var forceUnpowered = ForceUnpoweredField?.GetValue(__instance) is true;
-        SsaCardRenderContext.PushVisual(model, previewTarget ?? model?.CurrentTarget, pileType, previewMode, forceUnpowered);
+        SsaCardRenderContext.PushVisual(model, previewTarget ?? (model is { IsMutable: true } ? model.CurrentTarget : null), pileType, previewMode, forceUnpowered);
     }
 
     private static void Finalizer()

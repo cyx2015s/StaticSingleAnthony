@@ -2048,6 +2048,42 @@ public static class CuratedAssemblyCatalog
                 ], [], ForceExhaust: c.Rng.Next(2) == 0);
             }));
 
+        list.Add(new("cur_sk_top_of_draw_autoplay", CardType.Skill, CardRarity.Rare, 1, 2, 1.4, 1,
+            c => c.IsChar("regent") || c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos,
+            c =>
+            {
+                var st = new SsaValue(c.Fresh("td_s"), SsaType.Int);
+                var cond = new SsaValue(c.Fresh("td_c"), SsaType.Bool);
+                var body = c.Rng.Next(2) == 0
+                    ? new List<SsaOp> { new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(9, 13)), DamageProps.Powered) }
+                    : new List<SsaOp> { new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(6, 9)), DamageProps.Powered), new DrawCardsOp(new IntExpr.Const(1)) };
+                return new(body, [
+                    new OnEventOp("turn_end", EventLifetime.WhileInZone, SsaRegion.FromOps(
+                        new QueryStatOp(c.Player, "top_of_draw", st),
+                        new CompareIntOp(new IntExpr.Var(st), CompareOp.GreaterThan, new IntExpr.Const(0, false), cond),
+                        new IfOp(cond, SsaRegion.FromOps(new AutoPlayOp(c.SelfRef)))), RequiredSelfZone: ZoneId.Draw)
+                ]);
+            }));
+
+        list.Add(new("cur_atk_exhaust_zone_autoplay", CardType.Attack, CardRarity.Rare, 2, 3, 1.4, 1,
+            c => c.IsChar("ironclad") || c.IsChar("regent") || c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos,
+            c =>
+            {
+                var isStart = c.IsChar("regent") || (c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos && c.Rng.Next(2) == 0);
+                var evId = isStart ? "turn_start" : "turn_end";
+                var tgt = isStart ? c.EnemyTarget : c.AllEnemies;
+                return new([new DealDamageOp(tgt, new IntExpr.Const(c.Rng.Next(15, 21)), new IntExpr.Const(1, false), DamageProps.Powered)], [
+                    new OnEventOp(evId, EventLifetime.WhileInZone, SsaRegion.FromOps(new AutoPlayOp(c.SelfRef)), RequiredSelfZone: ZoneId.Exhaust)
+                ], ForceExhaust: isStart);
+            }));
+
+        list.Add(new("cur_sk_particle_wall_return", CardType.Skill, CardRarity.Uncommon, 1, 2, 1.5, 2,
+            c => c.IsChar("regent") || c.Tracker.FreedomMode == SynthesisFreedomMode.FreeChaos,
+            c => new([
+                new GainBlockOp(c.Player, new IntExpr.Const(c.Rng.Next(7, 11)), DamageProps.Powered),
+                new MoveCardsOp(c.SelfRef, ZoneId.Hand, ZoneId.Play)
+            ], [], ForbidExhaust: true)));
+
         list.Add(new("cur_sk_exhausted_shivs", CardType.Skill, CardRarity.Rare, 1, 2, 1.4, 1,
             c => c.IsChar("silent") && c.HasToken("shiv"),
             c =>

@@ -4197,7 +4197,7 @@ Console.WriteLine("\n=== 13. Combat-Wide Passives, ConditionalCostModOp & NextNT
     Assert(lrEn.Contains("At the start of your next 2 turns", StringComparison.Ordinal) && lrEn.Contains("channel 1 Lightning", StringComparison.OrdinalIgnoreCase),
         $"LightningRod EN mismatch: {lrEn}");
     var lrEval = s13Cost.Evaluate(lrCard);
-    Assert(lrEval.EfficiencyScore > 1000.0 && lrEval.EfficiencyScore < 2600.0,
+    Assert(lrEval.EfficiencyScore > 400.0 && lrEval.EfficiencyScore < 1600.0,
         $"LightningRod cost evaluation out of expected range: {lrEval.EfficiencyScore}");
 
     // Runtime execution: fires on Turn 1 & Turn 2, removes self, does NOT fire on Turn 3
@@ -4711,6 +4711,103 @@ Console.WriteLine("\n=== 18. Enchantment Preview & Dynamic Expression Result Ren
         $"Upgrade preview on Nimble+2 card must diff 7 -> [green]10[/green]: {enchUpgDiff}");
 
     Console.WriteLine($"[Section 18] Bully ZH: {bullyZh.Replace("\n", " / ")} | Enchanted Upgrade Diff: {enchUpgDiff}");
+}
+
+
+// =========================================================================
+// 19. P0/P1/P2: top_of_draw Fix, 4 Card Passives, Unified Horizon Cost, Weighted Registry & SsaPureEvalEngine
+// =========================================================================
+Console.WriteLine("\n=== 19. P0/P1/P2: top_of_draw, Exhaust/Return Passives, Unified Cost & SsaPureEvalEngine ===");
+{
+    var s19Reg = SsaExtensionRegistry.CreateWithBuiltIns();
+    var s19Cost = new SsaCostModel(s19Reg);
+    var s19Interp = new SsaInterpreter(s19Reg);
+    var regentByEn = RegentCatalog.BuildAll().ToDictionary(c => c.Shell.EnglishTitle, c => c, StringComparer.Ordinal);
+    var ironByEn = IroncladCatalog.BuildAll().ToDictionary(c => c.Shell.EnglishTitle, c => c, StringComparer.Ordinal);
+
+    // 19.1 top_of_draw fix (I Am Invincible): only auto-plays when at Draw[0] on turn_end
+    var inv = regentByEn["I Am Invincible"];
+    var invState = new MockCombatState { Enemies = { new MockActor("Dummy", 80, 80) } };
+    var filler = new MockCardInstance(ironByEn["Strike"]) { CurrentZone = ZoneId.Draw };
+    var invInst = new MockCardInstance(inv) { CurrentZone = ZoneId.Draw };
+    invState.Player.Draw.Add(filler);
+    invState.Player.Draw.Add(invInst); // index 1 (NOT top of draw)
+    s19Interp.RegisterCard(invState, invInst);
+    s19Interp.FireTurnEnd(invState);
+    Assert(invState.Player.Actor.Block == 0, $"I Am Invincible at Draw[1] must NOT auto-play (block={invState.Player.Actor.Block}).");
+    invState.Player.Draw.RemoveAt(0); // now invInst is at Draw[0] (top of draw!)
+    s19Interp.FireTurnEnd(invState);
+    Assert(invState.Player.Actor.Block == 10, $"I Am Invincible at Draw[0] MUST auto-play for 10 Block (block={invState.Player.Actor.Block}).");
+
+    // 19.2 Exhaust-zone auto-play (Howl from Beyond on turn_end & Bombardment on turn_start)
+    var howl = ironByEn["Howl from Beyond"];
+    var bomb = regentByEn["Bombardment"];
+    var exState = new MockCombatState { Enemies = { new MockActor("DummyA", 80, 80), new MockActor("DummyB", 80, 80) } };
+    var howlInst = new MockCardInstance(howl) { CurrentZone = ZoneId.Exhaust };
+    var bombInst = new MockCardInstance(bomb) { CurrentZone = ZoneId.Exhaust };
+    exState.Player.Exhaust.AddRange([howlInst, bombInst]);
+    s19Interp.RegisterCard(exState, howlInst);
+    s19Interp.RegisterCard(exState, bombInst);
+    s19Interp.FireTurnEnd(exState);
+    Assert(exState.Enemies[0].Hp == 62 && exState.Enemies[1].Hp == 62,
+        $"Howl from Beyond in Exhaust must auto-play on turn_end for 18 AOE (hp={exState.Enemies[0].Hp}/{exState.Enemies[1].Hp}).");
+    s19Interp.FireTurnStart(exState);
+    Assert(exState.Enemies[0].Hp + exState.Enemies[1].Hp == 106,
+        $"Bombardment in Exhaust must auto-play on turn_start for 18 dmg (totalHp={exState.Enemies[0].Hp + exState.Enemies[1].Hp}).");
+
+    // 19.3 Particle Wall self-return-to-hand & cost-aware reusability pricing (0-cost return > 1-cost return)
+    var pWall = regentByEn["Particle Wall"];
+    var pwState = new MockCombatState { Enemies = { new MockActor("Dummy", 80, 80) } };
+    pwState.Player.AddResource("star", 4);
+    var pwInst = new MockCardInstance(pWall) { CurrentZone = ZoneId.Hand };
+    pwState.Player.Hand.Add(pwInst);
+    s19Interp.PlayCard(pwState, pwInst, null);
+    Assert(pwState.Player.Hand.Contains(pwInst) && pwState.Player.Actor.Block == 9,
+        $"Particle Wall must grant 9 Block and return directly to Hand (inHand={pwState.Player.Hand.Contains(pwInst)}, block={pwState.Player.Actor.Block}).");
+
+    var freeRet = new SsaCard(
+        new CardShell("test_free_ret", "零费回手", "Free Return", 0, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(5), DamageProps.Powered),
+            new MoveCardsOp(new SsaValue("%self", SsaType.CardRef), ZoneId.Hand, ZoneId.Play)));
+    var oneRet = freeRet with { Shell = freeRet.Shell with { Id = "test_one_ret", Cost = 1 }, Prelude = SsaPrelude.FromShell(freeRet.Shell with { Cost = 1 }) };
+    Assert(s19Cost.EvaluateDetailed(freeRet).NormalizedValue > s19Cost.EvaluateDetailed(oneRet).NormalizedValue * 1.4,
+        "0-cost self-return card must carry higher reusability valuation than 1-cost self-return card.");
+
+    // 19.4 Single source of truth: NormalizedValue == Horizons.WeightedScore
+    foreach (var sampleCard in new[] { ironByEn["Strike"], ironByEn["Inflame"], ironByEn["Demon Form"], regentByEn["Particle Wall"] })
+    {
+        var bd = s19Cost.EvaluateDetailed(sampleCard);
+        Assert(bd.Horizons is { } h && Math.Abs(bd.NormalizedValue - h.WeightedScore) < 1e-6,
+            $"NormalizedValue must equal Horizons.WeightedScore for {sampleCard.Shell.Id}.");
+    }
+
+    // 19.5 SsaPureEvalEngine comparison contract
+    Assert(SsaPureEvalEngine.EvaluateComparison(5, CompareOp.GreaterOrEqual, 5)
+        && !SsaPureEvalEngine.EvaluateComparison(4, CompareOp.GreaterOrEqual, 5)
+        && SsaPureEvalEngine.EvaluateComparison(3, CompareOp.LessThan, 4),
+        "SsaPureEvalEngine.EvaluateComparison must evaluate all comparison ops accurately.");
+
+    // 19.6 P1 Weighted Registry FreeChaos synthesis hits for top_of_draw, exhaust_zone_self_autoplay & self_return_hand
+    int hitTopDraw = 0, hitExhSelf = 0, hitSelfRet = 0;
+    foreach (var seed in new[] { 101, 202, 303, 404, 505, 606, 707, 808 })
+    {
+        var chaosProf = CharacterPoolProfile.Ironclad with
+        {
+            Frequency = CharacterFrequencyConfig.Default with { FreedomMode = SynthesisFreedomMode.FreeChaos, StrictAllowlists = false }
+        };
+        var gen = new SsaSynthesizer(s19Reg, s19Cost, seed: seed).GenerateCharacterPool(chaosProf);
+        foreach (var e in gen.Entries)
+        {
+            if (e.BaseCard.Passives.Operations.OfType<OnEventOp>().Any(ev => ev.RequiredSelfZone == ZoneId.Draw)) hitTopDraw++;
+            if (e.BaseCard.Passives.Operations.OfType<OnEventOp>().Any(ev => ev.RequiredSelfZone == ZoneId.Exhaust)) hitExhSelf++;
+            if (e.BaseCard.Body.Operations.OfType<MoveCardsOp>().Any(m => m.Cards.Name == "%self" && m.Destination == ZoneId.Hand)) hitSelfRet++;
+        }
+    }
+    Assert(hitTopDraw > 0 && hitExhSelf > 0 && hitSelfRet > 0,
+        $"Weighted FreeChaos registry must synthesize top_of_draw, exhaust_self, and self_return across 8 seeds (topDraw={hitTopDraw}, exhSelf={hitExhSelf}, selfRet={hitSelfRet}).");
+    Console.WriteLine($"[Section 19] 8-seed FreeChaos hits: TopOfDraw={hitTopDraw}, ExhaustSelfAutoPlay={hitExhSelf}, SelfReturnHand={hitSelfRet}");
 }
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");

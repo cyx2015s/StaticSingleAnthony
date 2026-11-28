@@ -226,15 +226,26 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             rawOrders.MetaPositive,
             rawOrders.MetaNegative);
 
+        // Self-return-to-hand reusability pricing (Particle Wall style; no hard ban on infinites):
+        // Cards returning themselves directly to Hand after play can be replayed multiple times per turn.
+        var selfReturnsToHand = card.Body.Operations.Any(o =>
+            o is MoveCardsOp { Cards.Name: "%self", Destination: ZoneId.Hand });
+        if (selfReturnsToHand && !isSingleUse)
+        {
+            var effPlayCost = SsaBudgetEnvelope.EffectiveCost(card);
+            var returnReuseMult = effPlayCost <= 0.01 ? 1.85 : (effPlayCost <= 1.01 ? 1.18 : 1.06);
+            effOrders = effOrders with
+            {
+                Order1Positive = effOrders.Order1Positive * returnReuseMult,
+                Order2Positive = effOrders.Order2Positive * returnReuseMult
+            };
+        }
+
         var slotTax = EstimateZeroOrderSlotTax(card);
         var horizons = ProjectThreeHorizons(effOrders, kwUtility, riskMultiplier, slotTax);
 
-        var preMult = (dims.EffectivePositive - linearDownside) + kwUtility;
-        var normalized = preMult > 0.0 ? preMult / riskMultiplier : preMult;
-        // Meta-progression combat tax: cards granting permanent cross-combat value (max HP, gold, rewards)
-        // must carry slightly leaner in-combat power unless already paid for in printed cost/rarity.
-        if (effOrders.MetaPositive > 0.0)
-            normalized += effOrders.MetaPositive * 0.35;
+        // Single source of truth: NormalizedValue is unified to the 3-horizon weighted projection.
+        var normalized = horizons.WeightedScore;
         var effectiveDownsideMult = oneShotImmediateDivisor * riskMultiplier;
         var efficiency = normalized - costUnits;
         return new CostEvaluationBreakdown(
