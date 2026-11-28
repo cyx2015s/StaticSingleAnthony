@@ -92,6 +92,9 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                 var support = c.RewriteKind switch
                 {
                     "ReduceCost" => learnedModel.GetSupport("ReduceCost", "Shell.Cost"),
+                    "BoostDamage" => learnedModel.GetSupport("ConstDelta", "DealDamage.Amount"),
+                    "BoostBlock" => learnedModel.GetSupport("ConstDelta", "GainBlock.Amount"),
+                    "BoostDraw" => learnedModel.GetSupport("ConstDelta", "DrawCards.Count"),
                     "UpgradeBeforeAutoPlay" => learnedModel.GetSupport("InsertOpBefore", "AutoPlay"),
                     "WidenSelectToAll" => learnedModel.GetSupport("WidenSelectToAll", "SelectCards:Hand"),
                     "AddKeyword" => learnedModel.GetSupport("AddKeyword", $"Keyword:{c.Description.TrimStart('+')}"),

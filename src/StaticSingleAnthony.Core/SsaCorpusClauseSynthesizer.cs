@@ -38,6 +38,10 @@ public sealed class SsaCorpusClauseBank
     public List<ExtractedSsaClause> PassiveClauses { get; } = [];
     public List<ExtractedEventContainer> EventContainers { get; } = [];
     public SsaCorpusModel CorpusModel { get; } = new();
+    public Dictionary<CardType, int> CardCountsByType { get; } = new();
+    public Dictionary<(CardType Type, CardKeyword Keyword), int> KeywordCountsByType { get; } = new();
+    public Dictionary<(string SemanticKey, CardKeyword Keyword), int> KeywordCountsByClause { get; } = new();
+    public Dictionary<(CardType Type, string CustomKeyword), int> CustomKeywordCountsByType { get; } = new();
 
     private static readonly HashSet<string> AmbientVars = new(StringComparer.Ordinal)
     {
@@ -55,9 +59,16 @@ public sealed class SsaCorpusClauseBank
         foreach (var card in cards)
         {
             bank.CorpusModel.Ingest(card);
+            bank.CardCountsByType[card.Shell.Type] = bank.CardCountsByType.GetValueOrDefault(card.Shell.Type) + 1;
+            foreach (var kw in card.Shell.Keywords)
+                bank.KeywordCountsByType[(card.Shell.Type, kw)] = bank.KeywordCountsByType.GetValueOrDefault((card.Shell.Type, kw)) + 1;
+            foreach (var ckw in card.Shell.CustomKeywords)
+                bank.CustomKeywordCountsByType[(card.Shell.Type, ckw)] = bank.CustomKeywordCountsByType.GetValueOrDefault((card.Shell.Type, ckw)) + 1;
 
             foreach (var clause in SplitClosedClauses(card.Body, isPassive: false, card.Shell.Type, registry))
             {
+                foreach (var kw in card.Shell.Keywords)
+                    bank.KeywordCountsByClause[(clause.SemanticKey, kw)] = bank.KeywordCountsByClause.GetValueOrDefault((clause.SemanticKey, kw)) + 1;
                 if (seenBody.Add(clause.Signature))
                     bank.BodyClauses.Add(clause);
 
@@ -450,9 +461,44 @@ public sealed class SsaCorpusClauseBank
         }
     }
 
+    private static IEnumerable<IntExpr> CollectDirectIntExprs(SsaOp op) => op switch
+    {
+        CompareIntOp c => [c.Left, c.Right],
+        AddIntOp a => [a.Left, a.Right],
+        SubIntOp s => [s.Left, s.Right],
+        SelectCardsOp s => [s.Count],
+        SampleZoneOp s => [s.Count],
+        PeekZoneOp p => [p.Count],
+        SamplePoolOp s => [s.Count],
+        SelectFromBagOp s => [s.Count],
+        InstantiateTokenOp t => [t.Count],
+        CloneCardOp c => [c.Copies],
+        DealDamageOp d => [d.Amount, d.Hits],
+        GainBlockOp g => [g.Amount],
+        DrawCardsOp d => [d.Count],
+        ModifyCardOp m => [m.Amount],
+        ModifyPowerOp m => [m.Amount],
+        GainResourceOp g => [g.Amount],
+        SpendResourceOp s => [s.Amount],
+        TrySpendResourceOp s => [s.Amount],
+        ChannelOrbOp c => [c.Count],
+        EvokeOrbOp e => [e.Times],
+        TriggerOrbPassiveOp t => [t.Times],
+        ReplayCardOp r => [r.ExtraTimes],
+        ApplyRuleOp a => a.Amount is null ? Array.Empty<IntExpr>() : [a.Amount],
+        ConditionalCostModOp c => [c.Amount],
+        ModifyCardCostRuleOp m => [m.NewCost],
+        DamageMultiplierRuleOp d => [d.PercentDelta],
+        TurnActionLimitOp t => [t.MaxRemaining],
+        TurnCardMultiplierOp t => [t.PercentDelta, t.MaxCardsPerTurn],
+        WriteStateOp w => [w.Value],
+        RepeatOp r => [r.Times],
+        CustomOp c => c.IntArgs.Values,
+        _ => Array.Empty<IntExpr>()
+    };
+
     private static IEnumerable<string> CollectVarRefs(SsaOp op)
     {
-        static IEnumerable<string> FromInt(IntExpr e) => e is IntExpr.Var v ? [v.Value.Name] : Array.Empty<string>();
         static IEnumerable<string> FromTgt(TargetExpr? t) => t switch
         {
             TargetExpr.SelectedEnemy se => [se.EnemyVar.Name],
@@ -467,56 +513,32 @@ public sealed class SsaCorpusClauseBank
             QueryStatOp q => FromTgt(q.Target),
             QueryPowerOp q => FromTgt(q.Target),
             BoolCombineOp b => b.Right is null ? [b.Left.Name] : [b.Left.Name, b.Right.Name],
-            CompareIntOp c => FromInt(c.Left).Concat(FromInt(c.Right)),
-            AddIntOp a => FromInt(a.Left).Concat(FromInt(a.Right)),
-            SubIntOp s => FromInt(s.Left).Concat(FromInt(s.Right)),
             RatioScaleOp r => [r.Input.Name],
-            SelectCardsOp s => FromInt(s.Count),
-            SampleZoneOp s => FromInt(s.Count),
-            PeekZoneOp p => FromInt(p.Count),
-            SamplePoolOp s => FromInt(s.Count),
-            SelectFromBagOp s => new[] { s.SourceBag.Name }.Concat(FromInt(s.Count)),
+            SelectFromBagOp s => [s.SourceBag.Name],
             CheckCardOp c => [c.Card.Name],
             CountBagOp c => [c.Bag.Name],
-            InstantiateTokenOp t => FromInt(t.Count),
-            CloneCardOp c => new[] { c.SourceCardOrBag.Name }.Concat(FromInt(c.Copies)),
-            DealDamageOp d => FromTgt(d.Target).Concat(FromInt(d.Amount)).Concat(FromInt(d.Hits)),
-            GainBlockOp g => FromTgt(g.Target).Concat(FromInt(g.Amount)),
-            DrawCardsOp d => FromInt(d.Count),
-            DrawUntilOp => Array.Empty<string>(),
+            CloneCardOp c => [c.SourceCardOrBag.Name],
+            DealDamageOp d => FromTgt(d.Target),
+            GainBlockOp g => FromTgt(g.Target),
             DiscardCardsOp d => [d.Cards.Name],
             ExhaustCardsOp e => [e.Cards.Name],
             MoveCardsOp m => [m.Cards.Name],
             UpgradeCardsOp u => [u.Cards.Name],
             TransformCardsOp t => t.TargetCardOrBag is null ? [t.Cards.Name] : [t.Cards.Name, t.TargetCardOrBag.Name],
-            ModifyCardOp m => new[] { m.CardOrBag.Name }.Concat(FromInt(m.Amount)),
-            ModifyPowerOp m => FromTgt(m.Target).Concat(FromInt(m.Amount)),
-            GainResourceOp g => FromInt(g.Amount),
-            SpendResourceOp s => FromInt(s.Amount),
-            TrySpendResourceOp s => FromInt(s.Amount),
-            ChannelOrbOp c => FromInt(c.Count),
-            EvokeOrbOp e => FromInt(e.Times),
-            TriggerOrbPassiveOp t => FromInt(t.Times),
+            ModifyCardOp m => [m.CardOrBag.Name],
+            ModifyPowerOp m => FromTgt(m.Target),
             AutoPlayOp a => new[] { a.CardOrBag.Name }.Concat(FromTgt(a.Target)),
-            ReplayCardOp r => new[] { r.CardOrBag.Name }.Concat(FromInt(r.ExtraTimes)),
-            ApplyRuleOp a => a.Amount is null ? Array.Empty<string>() : FromInt(a.Amount),
-            ConditionalCostModOp c => new[] { c.Condition.Name }.Concat(FromInt(c.Amount)),
-            ModifyCardCostRuleOp m => FromInt(m.NewCost),
-            DamageMultiplierRuleOp d => FromInt(d.PercentDelta),
-            TurnActionLimitOp t => FromInt(t.MaxRemaining),
-            TurnCardMultiplierOp t => FromInt(t.PercentDelta).Concat(FromInt(t.MaxCardsPerTurn)),
-            WriteStateOp w => FromInt(w.Value),
+            ReplayCardOp r => [r.CardOrBag.Name],
+            ConditionalCostModOp c => [c.Condition.Name],
             YieldOp y => [y.Value.Name],
             IfOp i => [i.Condition.Name],
-            RepeatOp r => FromInt(r.Times),
             ForEachOp f => [f.Items.Name],
-            CustomOp c => c.IntArgs.Values.SelectMany(FromInt)
-                .Concat(c.ValueArgs.Values.Select(v => v.Name))
+            CustomOp c => c.ValueArgs.Values.Select(v => v.Name)
                 .Concat(c.TargetArgs?.Values.SelectMany(FromTgt) ?? Array.Empty<string>()),
             _ => Array.Empty<string>()
         };
 
-        var list = direct.ToList();
+        var list = direct.Concat(CollectDirectIntExprs(op).OfType<IntExpr.Var>().Select(v => v.Value.Name)).ToList();
         foreach (var child in op.ChildRegions())
         {
             var bound = new HashSet<string>(child.Region.Parameters.Select(p => p.Name), StringComparer.Ordinal);
@@ -542,13 +564,9 @@ public sealed class SsaCorpusClauseBank
         _ => op.ChildRegions().Any(c => c.Region.Operations.Any(UsesSelectedEnemyTarget))
     };
 
-    private static bool UsesXParam(SsaOp op, string resId) => op switch
-    {
-        DealDamageOp d => (d.Amount is IntExpr.XParam xa && xa.ResourceId == resId) || (d.Hits is IntExpr.XParam xh && xh.ResourceId == resId),
-        GainBlockOp g => g.Amount is IntExpr.XParam xg && xg.ResourceId == resId,
-        RepeatOp r => r.Times is IntExpr.XParam xr && xr.ResourceId == resId,
-        _ => op.ChildRegions().Any(c => c.Region.Operations.Any(o => UsesXParam(o, resId)))
-    };
+    private static bool UsesXParam(SsaOp op, string resId) =>
+        CollectDirectIntExprs(op).Any(e => e is IntExpr.XParam xp && xp.ResourceId == resId)
+        || op.ChildRegions().Any(c => c.Region.Operations.Any(o => UsesXParam(o, resId)));
 
     /// <summary>
     /// Synthesizes a fresh SSA card blueprint purely from the extracted clause bank using
@@ -571,7 +589,7 @@ public sealed class SsaCorpusClauseBank
     {
         // 1. Power cross-breeding: wrap any compatible non-target corpus payoff clause inside any corpus Combat Event container
         if (requestedType == CardType.Power && !hasEnergyX && !hasStarX
-            && EventContainers.Count > 0 && rng.NextDouble() < Math.Clamp(0.35 * temperature, 0.20, 0.68))
+            && EventContainers.Count > 0 && rng.NextDouble() < Math.Clamp(0.35 * temperature, 0.14, 0.68))
         {
             var container = EventContainers[rng.Next(EventContainers.Count)];
             var payoffPool = BodyClauses
@@ -666,6 +684,11 @@ public sealed class SsaCorpusClauseBank
             var xVar = hasStarX ? SsaPrelude.StarXValue : SsaPrelude.EnergyXValue;
             var xExpr = new IntExpr.Var(xVar);
             var renamed = AlphaRename(xClause.Ops, fresh);
+            for (var ri = 0; ri < renamed.Length; ri++)
+            {
+                if (renamed[ri] is DealDamageOp dd0 && dd0.Amount is IntExpr.Const { Value: > 10 } dc0)
+                    renamed[ri] = dd0 with { Amount = dc0 with { Value = 8 } };
+            }
             if (renamed.Length == 1 && renamed[0] is DealDamageOp dd && dd.Hits is IntExpr.Const { Value: 1 })
                 return new SynthesisBlueprint([dd with { Hits = xExpr }], [], CuratedId: $"corpus:x:{xClause.SemanticKey}");
             return new SynthesisBlueprint([new RepeatOp(xExpr, SsaRegion.FromOps(renamed))], [], CuratedId: $"corpus:x:{xClause.SemanticKey}");
@@ -679,9 +702,11 @@ public sealed class SsaCorpusClauseBank
         var passives = new List<SsaOp>();
 
         // Clause 2 (and optional Clause 3 for Rare/high-cost): sampled via Clause Bigram^(1/T) + coherence
-        var targetClauses = requestedType == CardType.Power
-            ? (rarity >= CardRarity.Rare && rng.Next(3) == 0 ? 2 : 1)
-            : (baseCost >= 2 || rarity >= CardRarity.Rare ? rng.Next(2, 4) : (rng.Next(3) == 0 ? 1 : 2));
+        var targetClauses = (hasEnergyX || hasStarX)
+            ? (requestedType == CardType.Attack ? 1 : rng.Next(1, 3))
+            : requestedType == CardType.Power
+                ? (rarity >= CardRarity.Rare && rng.Next(3) == 0 ? 2 : 1)
+                : (baseCost >= 2 || rarity >= CardRarity.Rare ? rng.Next(2, 4) : (rng.Next(3) == 0 ? 1 : 2));
 
         var prevKey = first.SemanticKey;
         var usedSigs = new HashSet<string>(StringComparer.Ordinal) { first.Signature };
@@ -733,6 +758,32 @@ public sealed class SsaCorpusClauseBank
         var forbidExhaust = ops.Any(o => o is MoveCardsOp { Cards.Name: "%self", Destination: ZoneId.Hand });
         var forceExhaust = !forbidExhaust && requestedType != CardType.Power && rarity >= CardRarity.Rare && ops.Count >= 4 && rng.Next(3) == 0;
         return new SynthesisBlueprint(ops, passives, ForceExhaust: forceExhaust, ForbidExhaust: forbidExhaust, CuratedId: $"corpus:{first.SemanticKey}");
+    }
+
+    /// <summary>
+    /// Estimates empirical probability of attaching <paramref name="keyword"/> to a card of
+    /// <paramref name="type"/> directly from corpus keyword co-occurrence, scaled by temperature.
+    /// Returns 0 when the corpus never uses this keyword for this card type.
+    /// </summary>
+    public double EstimateKeywordProbability(CardType type, CardKeyword keyword, string? primarySemanticKey, double temperature)
+    {
+        var typeCount = KeywordCountsByType.GetValueOrDefault((type, keyword));
+        var clauseCount = primarySemanticKey is not null
+            ? KeywordCountsByClause.GetValueOrDefault((primarySemanticKey, keyword))
+            : 0;
+        if (typeCount == 0 && clauseCount == 0) return 0.0;
+        var total = Math.Max(1, CardCountsByType.GetValueOrDefault(type, 1));
+        var emp = (typeCount + 0.35 * clauseCount) / (total + 1.0);
+        return Math.Clamp(emp * Math.Pow(Math.Clamp(temperature, 0.25, 3.0), 0.35), 0.0, 0.32);
+    }
+
+    public double EstimateCustomKeywordProbability(CardType type, string customKeywordId, double temperature)
+    {
+        var count = CustomKeywordCountsByType.GetValueOrDefault((type, customKeywordId));
+        if (count == 0) return 0.0;
+        var total = Math.Max(1, CardCountsByType.GetValueOrDefault(type, 1));
+        var emp = (double)count / total;
+        return Math.Clamp(emp * Math.Pow(Math.Clamp(temperature, 0.25, 3.0), 0.35), 0.02, 0.45);
     }
 
     public static SsaPatternKind InferPatternFromOps(IReadOnlyList<SsaOp> ops)

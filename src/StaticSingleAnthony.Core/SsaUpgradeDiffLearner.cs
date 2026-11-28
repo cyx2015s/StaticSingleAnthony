@@ -26,6 +26,28 @@ public sealed class SsaUpgradeDiffModel
         return model;
     }
 
+    /// <summary>
+    /// Bootstraps an upgrade diff model directly from a corpus of base SSA cards by sampling
+    /// representative cards and ingesting their top validated rewrites.
+    /// </summary>
+    public static SsaUpgradeDiffModel LearnFromCorpus(
+        IEnumerable<SsaCard> cards,
+        SsaUpgradeRewriter upgrader,
+        int maxSampleCards = 48)
+    {
+        var model = new SsaUpgradeDiffModel();
+        var list = cards as IReadOnlyList<SsaCard> ?? cards.ToArray();
+        if (list.Count == 0) return model;
+        var step = Math.Max(1, list.Count / Math.Max(1, maxSampleCards));
+        for (var i = 0; i < list.Count && model.TrainedPairCount < maxSampleCards; i += step)
+        {
+            var cands = upgrader.GenerateCandidates(list[i], learnedModel: null);
+            if (cands.Count > 0)
+                model.IngestPair(list[i], cands[0].UpgradedCard);
+        }
+        return model;
+    }
+
     public void IngestPair(SsaCard baseCard, SsaCard upgradedCard)
     {
         TrainedPairCount++;

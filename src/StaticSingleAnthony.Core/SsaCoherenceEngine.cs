@@ -158,6 +158,10 @@ public static class SsaCoherenceAnalyzer
                     if (fz.Zone == ZoneId.Exhaust) requires.Add("mechanic:exhaust");
                     break;
 
+                case ModifyPowerOp mp when mp.PowerId == "focus":
+                    requires.Add("orb:any");
+                    break;
+
                 case SelectCardsOp sc:
                     AddPredicateRequirement(sc.PredicateId, requires);
                     if (sc.Zone == ZoneId.Exhaust) requires.Add("mechanic:exhaust");
