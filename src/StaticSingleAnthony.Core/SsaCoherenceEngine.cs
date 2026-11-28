@@ -118,6 +118,7 @@ public static class SsaCoherenceAnalyzer
                 case GainResourceOp gr:
                     if (gr.ResourceId == "star") provides.Add("resource:star");
                     else if (gr.ResourceId == "osty_summon") provides.Add("mechanic:osty");
+                    else if (gr.ResourceId == "arrow_slot") provides.Add("mechanic:arrow");
                     else if (gr.ResourceId == "orb_slot") requires.Add("orb:any");
                     break;
 
@@ -190,6 +191,10 @@ public static class SsaCoherenceAnalyzer
                         requires.Add("keyword:ethereal");
                     else if (ev.EventId.StartsWith("melody_", StringComparison.Ordinal) || ev.EventId == "all_melodies_collected")
                         requires.Add("mechanic:melody");
+                    break;
+
+                case CustomOp cu when cu.Opcode == "shoot_arrow":
+                    requires.Add("mechanic:arrow");
                     break;
 
                 case CustomOp cu when cu.SymbolArgs.GetValueOrDefault("id") is "osty_damage" or "osty_damage_bonus_hp" or "osty_damage_bonus_max_hp" or "osty_all_damage" or "heal_osty":

@@ -11,6 +11,9 @@ public sealed record ExtractedSsaClause(
     bool UsesSelfCard,
     bool UsesEnergyX,
     bool UsesStarX,
+    bool HasImmediateDamage,
+    bool IsPersistentPower,
+    bool HasCombatEvent,
     CardType SourceCardType,
     IReadOnlySet<string> Provides,
     IReadOnlySet<string> Requires);
@@ -42,7 +45,7 @@ public sealed class SsaCorpusClauseBank
         SsaPrelude.EnergyXValue.Name, SsaPrelude.StarXValue.Name
     };
 
-    public static SsaCorpusClauseBank BuildFrom(IEnumerable<SsaCard> cards, SsaExtensionRegistry registry)
+    public static SsaCorpusClauseBank BuildFrom(IEnumerable<SsaCard> cards, SsaExtensionRegistry registry, string? strictCharacterId = null)
     {
         var bank = new SsaCorpusClauseBank();
         var seenBody = new HashSet<string>(StringComparer.Ordinal);
@@ -60,7 +63,7 @@ public sealed class SsaCorpusClauseBank
 
                 foreach (var ev in clause.Ops.OfType<OnEventOp>())
                 {
-                    if (ev.Lifetime == EventLifetime.Combat && ev.RequiredSelfZone is null && ev.StateSlots is null)
+                    if (ev.Lifetime == EventLifetime.Combat && ev.RequiredSelfZone is null && (ev.StateSlots is null || ev.EventId == "energy_spent"))
                     {
                         var cSig = $"{ev.EventId}|{ev.Lifetime}|{ev.Algebra}";
                         if (seenContainers.Add(cSig))
@@ -79,7 +82,59 @@ public sealed class SsaCorpusClauseBank
             }
         }
 
+        if (strictCharacterId is not null)
+        {
+            bank.BodyClauses.RemoveAll(c => !IsClauseAllowedForCharacter(c.Ops, strictCharacterId, registry));
+            bank.PassiveClauses.RemoveAll(c => !IsClauseAllowedForCharacter(c.Ops, strictCharacterId, registry));
+
+            // Seed closed token-production clauses for character-exclusive registered tokens (e.g. 3rd-party mod tokens without referenceCards)
+            foreach (var tok in registry.GetAllowedTokens(strictCharacterId).Where(t => t.AllowedCharacters is { Count: > 0 }))
+            {
+                var bag = new SsaValue("%mod_tok", SsaType.CardBag);
+                var tokOps = new SsaOp[]
+                {
+                    new InstantiateTokenOp(tok.Id, null, false, new IntExpr.Const(2), bag),
+                    new MoveCardsOp(bag, ZoneId.Hand)
+                };
+                foreach (var c in SplitClosedClauses(SsaRegion.FromOps(tokOps), isPassive: false, CardType.Skill, registry))
+                {
+                    if (seenBody.Add(c.Signature))
+                    {
+                        bank.BodyClauses.Add(c);
+                        bank.CorpusModel.ClauseFrequencies[c.SemanticKey] = bank.CorpusModel.ClauseFrequencies.GetValueOrDefault(c.SemanticKey, 0) + 60;
+                    }
+                }
+            }
+        }
+
         return bank;
+    }
+
+    private static bool IsClauseAllowedForCharacter(IReadOnlyList<SsaOp> ops, string charId, SsaExtensionRegistry registry)
+    {
+        foreach (var op in ops)
+        {
+            switch (op)
+            {
+                case InstantiateTokenOp tk when registry.Tokens.TryGetValue(tk.TokenId, out var td)
+                    && !SsaExtensionRegistry.IsAllowedForCharacter(td.AllowedCharacters, charId):
+                    return false;
+                case ModifyPowerOp mp when registry.Powers.TryGetValue(mp.PowerId, out var pd)
+                    && !SsaExtensionRegistry.IsAllowedForCharacter(pd.AllowedCharacters, charId):
+                    return false;
+                case GainResourceOp gr when registry.Resources.TryGetValue(gr.ResourceId, out var rd)
+                    && !SsaExtensionRegistry.IsAllowedForCharacter(rd.AllowedCharacters, charId):
+                    return false;
+                case SpendResourceOp sr when registry.Resources.TryGetValue(sr.ResourceId, out var rd)
+                    && !SsaExtensionRegistry.IsAllowedForCharacter(rd.AllowedCharacters, charId):
+                    return false;
+                case ChannelOrbOp or EvokeOrbOp or TriggerOrbPassiveOp when !string.Equals(charId, "defect", StringComparison.OrdinalIgnoreCase):
+                    return false;
+            }
+            if (op.ChildRegions().Any(r => !IsClauseAllowedForCharacter(r.Region.Operations, charId, registry)))
+                return false;
+        }
+        return true;
     }
 
     /// <summary>
@@ -154,6 +209,9 @@ public sealed class SsaCorpusClauseBank
             var usesSelf = allRefs.Contains("%self");
             var usesEnergyX = allRefs.Contains(SsaPrelude.EnergyXValue.Name) || clauseOps.Any(o => UsesXParam(o, "energy"));
             var usesStarX = allRefs.Contains(SsaPrelude.StarXValue.Name) || clauseOps.Any(o => UsesXParam(o, "star"));
+            var hasImmediateDmg = HasImmediateDamageOps(clauseOps, registry);
+            var isPersistentPwr = clauseOps.Any(op => IsPersistentPowerOp(op, registry));
+            var hasCombatEvent = clauseOps.Any(o => o is OnEventOp { Lifetime: EventLifetime.Combat } ev && !SsaEventTriggerComposer.TryMatchNextNTurnsGuard(ev, ev.Body, out _, out _));
 
             var sig = SsaCanonicalizer.RegionSignature(SsaRegion.FromOps(clauseOps));
             var semKey = SsaCorpusModel.OpSemanticKey(clauseOps[^1]);
@@ -168,10 +226,64 @@ public sealed class SsaCorpusClauseBank
 
             result.Add(new ExtractedSsaClause(
                 sig, semKey, clauseOps, isPassive, usesTarget, usesSelf, usesEnergyX, usesStarX,
+                hasImmediateDmg, isPersistentPwr, hasCombatEvent,
                 sourceType, tags.Provides, tags.Requires));
         }
 
         return result;
+    }
+
+    private static bool HasImmediateDamageOps(IReadOnlyList<SsaOp> ops, SsaExtensionRegistry registry) =>
+        ops.Any(op => op is DealDamageOp
+            || (op is CustomOp cu && registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var ch) && ch.ProducesImmediateDamage)
+            || (op is IfOp ifOp && (HasImmediateDamageOps(ifOp.Then.Operations, registry) || (ifOp.Else is not null && HasImmediateDamageOps(ifOp.Else.Operations, registry))))
+            || (op is RepeatOp rep && HasImmediateDamageOps(rep.Body.Operations, registry))
+            || (op is ForEachOp fe && HasImmediateDamageOps(fe.Body.Operations, registry))
+            || (op is CallSnippetOp cs && cs.ChildRegions().Any(r => HasImmediateDamageOps(r.Region.Operations, registry))));
+
+    private static bool IsPersistentPowerOp(SsaOp op, SsaExtensionRegistry registry) => op switch
+    {
+        ModifyPowerOp mp => mp.Target is TargetExpr.PlayerSelf
+            && registry.Powers.TryGetValue(mp.PowerId, out var pd)
+            && !pd.DiminishingDuration
+            && VanillaExtensionDefinitions.IsOngoingPowerBuff(pd),
+        GainResourceOp gr => gr.ResourceId is "orb_slot" or "arrow_slot",
+        ApplyRuleOp ar => ar.RuleId != "keep_block_next_turn",
+        OnEventOp ev => ev.Lifetime == EventLifetime.Combat,
+        ModifyCardCostRuleOp mr => mr.Lifetime == EventLifetime.Combat,
+        DamageMultiplierRuleOp dr => dr.Lifetime == EventLifetime.Combat,
+        TurnCardMultiplierOp tr => tr.Lifetime == EventLifetime.Combat,
+        _ => false
+    };
+
+    private static bool CreatesSelfTriggerLoop(string eventId, IReadOnlyList<SsaOp> ops)
+    {
+        foreach (var op in ops)
+        {
+            var loop = eventId switch
+            {
+                "block_gained" or "on_block_gained" => op is GainBlockOp,
+                "card_drawn" or "card_drawn_during_turn" or "ethereal_drawn" or "status_drawn_first" or "on_card_drawn" => op is DrawCardsOp or DrawUntilOp,
+                "card_exhausted" or "on_card_exhausted" => op is ExhaustCardsOp,
+                "card_discarded" or "on_card_discarded" => op is DiscardCardsOp,
+                "attack_damages_enemy" or "attack_unblocked_damage" or "damage_dealt" or "on_damage_dealt" or "on_attack_damage_dealt" => op is DealDamageOp or CustomOp { Opcode: "vanilla_dmg_op" },
+                "orb_channeled" or "on_orb_channeled" => op is ChannelOrbOp,
+                "orb_evoked" or "lightning_evoked" or "on_orb_evoked" => op is EvokeOrbOp or ChannelOrbOp,
+                "debuff_applied" or "doom_applied" or "power_applied" or "on_power_applied" => op is ModifyPowerOp,
+                "star_gained" => op is GainResourceOp { ResourceId: "star" },
+                "star_spent" => op is SpendResourceOp { ResourceId: "star" } or TrySpendResourceOp { ResourceId: "star" },
+                "energy_spent" => op is SpendResourceOp { ResourceId: "energy" } or TrySpendResourceOp { ResourceId: "energy" },
+                "status_generated" => op is InstantiateTokenOp,
+                "melody_gained" or "all_melodies_collected" => op is CustomOp or GainResourceOp,
+                "draw_pile_shuffled" => op is DrawCardsOp or DrawUntilOp or MoveCardsOp,
+                "card_played" or "attack_played" or "skill_played" or "power_played" or "soul_played" or "ethereal_played" or "on_card_played" or "on_attack_played" or "on_skill_played" or "on_power_played" => op is AutoPlayOp or ReplayCardOp,
+                _ => false
+            };
+            if (loop) return true;
+            if (op.ChildRegions().Any(r => CreatesSelfTriggerLoop(eventId, r.Region.Operations)))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -452,95 +564,185 @@ public sealed class SsaCorpusClauseBank
         Random rng,
         Func<string, string> fresh,
         double temperature,
-        PoolCoherenceState? coherence = null)
+        PoolCoherenceState? coherence = null,
+        SsaExtensionRegistry? registry = null,
+        bool allowCurseDownside = false,
+        SsaFrequencyTracker? tracker = null)
     {
-        var candidates = BodyClauses
-            .Where(c => c.UsesEnergyX == hasEnergyX && c.UsesStarX == hasStarX)
-            .Where(c => requestedType != CardType.Power || !c.UsesSelectedTarget)
-            .Where(c => requestedType != CardType.Attack || c.SourceCardType == CardType.Attack || c.Ops.Any(o => o is DealDamageOp or CustomOp))
-            .ToList();
-
-        if (candidates.Count == 0)
-            candidates = BodyClauses.Where(c => !c.UsesEnergyX && !c.UsesStarX && (requestedType != CardType.Power || !c.UsesSelectedTarget)).ToList();
-        if (candidates.Count == 0) return null;
-
-        // Power cross-breeding: wrap any compatible non-target corpus payoff clause inside any corpus Combat Event container!
-        if (requestedType == CardType.Power && EventContainers.Count > 0 && rng.NextDouble() < Math.Clamp(0.35 * temperature, 0.20, 0.70))
+        // 1. Power cross-breeding: wrap any compatible non-target corpus payoff clause inside any corpus Combat Event container
+        if (requestedType == CardType.Power && !hasEnergyX && !hasStarX
+            && EventContainers.Count > 0 && rng.NextDouble() < Math.Clamp(0.35 * temperature, 0.20, 0.68))
         {
             var container = EventContainers[rng.Next(EventContainers.Count)];
             var payoffPool = BodyClauses
                 .Where(c => !c.UsesSelectedTarget && !c.UsesSelfCard && !c.UsesEnergyX && !c.UsesStarX
+                    && !c.HasCombatEvent
                     && !c.Ops.Any(o => o is OnEventOp)
-                    && !c.Ops.Any(ContainsOstyAttackOp)
+                    && !CreatesSelfTriggerLoop(container.EventId, c.Ops)
                     && c.Ops.Count <= 3)
                 .ToList();
             if (payoffPool.Count > 0)
             {
-                var payoff = PickClauseWeighted(payoffPool, prevKey: null, requestedType, rng, temperature, coherence);
+                var payoff = PickClauseWeighted(payoffPool, prevKey: null, requestedType, rng, temperature, coherence, tracker, registry);
                 var renamedPayoff = AlphaRename(payoff.Ops, fresh);
-                var evOp = new OnEventOp(container.EventId, container.Lifetime,
-                    new SsaRegion(container.PayloadParams, renamedPayoff),
-                    Algebra: container.Algebra,
-                    StateSlots: container.StateSlots,
-                    RequiredSelfZone: container.RequiredSelfZone);
-                return new SynthesisBlueprint([evOp], []);
+                OnEventOp evOp;
+                if (container.EventId == "energy_spent" && registry is not null && registry.Events.TryGetValue("energy_spent", out var esDesc))
+                {
+                    evOp = SsaEventTriggerComposer.BuildGuardedEventOp(esDesc, container.Lifetime, renamedPayoff, fresh, cadence: EventCadenceKind.EveryNAmount, cadenceCount: rng.Next(3, 6));
+                }
+                else if (temperature >= 1.0 && container.EventId == "card_played" && registry is not null && registry.Events.TryGetValue("card_played", out var cpDesc) && rng.NextDouble() < 0.65)
+                {
+                    var predId = rng.Next(3) switch { 0 => "attack", 1 => "skill", _ => "power" };
+                    evOp = SsaEventTriggerComposer.BuildGuardedEventOp(cpDesc, container.Lifetime, renamedPayoff, fresh, cardPredicateId: predId);
+                }
+                else if (temperature >= 1.0 && registry is not null && registry.Events.TryGetValue(container.EventId, out var evDesc)
+                    && container.PayloadParams.Count == 0 && rng.NextDouble() < 0.50)
+                {
+                    var cadence = rng.Next(2) == 0 ? EventCadenceKind.EveryNTimes : EventCadenceKind.FirstNTimesPerTurn;
+                    var count = cadence == EventCadenceKind.EveryNTimes ? rng.Next(2, 4) : rng.Next(1, 3);
+                    evOp = SsaEventTriggerComposer.BuildGuardedEventOp(evDesc, container.Lifetime, renamedPayoff, fresh, cadence: cadence, cadenceCount: count);
+                }
+                else
+                {
+                    evOp = new OnEventOp(container.EventId, container.Lifetime,
+                        new SsaRegion(container.PayloadParams, renamedPayoff),
+                        Algebra: container.Algebra,
+                        StateSlots: container.StateSlots,
+                        RequiredSelfZone: container.RequiredSelfZone);
+                }
+                var pwrOps = new List<SsaOp> { evOp };
+                if ((rarity >= CardRarity.Rare || (temperature >= 1.2 && rarity >= CardRarity.Uncommon)) && EventContainers.Count > 1 && rng.NextDouble() < 0.55)
+                {
+                    var c2 = EventContainers[rng.Next(EventContainers.Count)];
+                    if (c2.EventId != container.EventId)
+                    {
+                        var p2Pool = payoffPool.Where(p => !CreatesSelfTriggerLoop(c2.EventId, p.Ops)).ToList();
+                        if (p2Pool.Count > 0)
+                        {
+                            var p2 = PickClauseWeighted(p2Pool, prevKey: null, requestedType, rng, temperature, coherence, tracker, registry);
+                            pwrOps.Add(new OnEventOp(c2.EventId, c2.Lifetime,
+                                new SsaRegion(c2.PayloadParams, AlphaRename(p2.Ops, fresh)),
+                                Algebra: c2.Algebra,
+                                StateSlots: c2.StateSlots,
+                                RequiredSelfZone: c2.RequiredSelfZone));
+                        }
+                    }
+                }
+                return new SynthesisBlueprint(pwrOps, [], CuratedId: $"corpus:event:{container.EventId}");
             }
         }
 
+        // 2. Select primary clause pool strictly aligned to CardType & X-cost
+        List<ExtractedSsaClause> candidates = requestedType switch
+        {
+            CardType.Attack => BodyClauses
+                .Where(c => c.UsesEnergyX == hasEnergyX && c.UsesStarX == hasStarX && c.HasImmediateDamage && !c.HasCombatEvent)
+                .ToList(),
+            CardType.Skill => BodyClauses
+                .Where(c => c.UsesEnergyX == hasEnergyX && c.UsesStarX == hasStarX && !c.HasImmediateDamage && !c.HasCombatEvent)
+                .ToList(),
+            CardType.Power => BodyClauses
+                .Where(c => c.UsesEnergyX == hasEnergyX && c.UsesStarX == hasStarX && !c.UsesSelectedTarget && c.IsPersistentPower)
+                .ToList(),
+            _ => BodyClauses.Where(c => c.UsesEnergyX == hasEnergyX && c.UsesStarX == hasStarX).ToList()
+        };
+
+        // If an X-cost card is requested but this character's corpus has no native X-cost clause of that CardType,
+        // compose a corpus-driven RepeatOp(X, <corpus clause>) directly from the corpus!
+        if (candidates.Count == 0 && (hasEnergyX || hasStarX))
+        {
+            var basePool = requestedType switch
+            {
+                CardType.Attack => BodyClauses.Where(c => !c.UsesEnergyX && !c.UsesStarX && c.HasImmediateDamage && !c.HasCombatEvent && c.Ops.Count <= 2).ToList(),
+                CardType.Skill => BodyClauses.Where(c => !c.UsesEnergyX && !c.UsesStarX && !c.HasImmediateDamage && !c.HasCombatEvent && !c.UsesSelfCard && c.Ops.Count <= 2).ToList(),
+                CardType.Power => BodyClauses.Where(c => !c.UsesEnergyX && !c.UsesStarX && !c.UsesSelectedTarget && c.IsPersistentPower && c.Ops.Count <= 2).ToList(),
+                _ => []
+            };
+            if (basePool.Count == 0)
+                basePool = BodyClauses.Where(c => !c.UsesEnergyX && !c.UsesStarX && (requestedType != CardType.Power || !c.UsesSelectedTarget)).ToList();
+            if (basePool.Count == 0) return null;
+
+            var xClause = PickClauseWeighted(basePool, prevKey: null, requestedType, rng, temperature, coherence, tracker, registry);
+            var xVar = hasStarX ? SsaPrelude.StarXValue : SsaPrelude.EnergyXValue;
+            var xExpr = new IntExpr.Var(xVar);
+            var renamed = AlphaRename(xClause.Ops, fresh);
+            if (renamed.Length == 1 && renamed[0] is DealDamageOp dd && dd.Hits is IntExpr.Const { Value: 1 })
+                return new SynthesisBlueprint([dd with { Hits = xExpr }], [], CuratedId: $"corpus:x:{xClause.SemanticKey}");
+            return new SynthesisBlueprint([new RepeatOp(xExpr, SsaRegion.FromOps(renamed))], [], CuratedId: $"corpus:x:{xClause.SemanticKey}");
+        }
+
+        if (candidates.Count == 0) return null;
+
         // Clause 1: temperature-scaled frequency + coherence supply/demand boost
-        var first = PickClauseWeighted(candidates, prevKey: null, requestedType, rng, temperature, coherence);
+        var first = PickClauseWeighted(candidates, prevKey: null, requestedType, rng, temperature, coherence, tracker, registry);
         var ops = new List<SsaOp>(AlphaRename(first.Ops, fresh));
         var passives = new List<SsaOp>();
 
-        // Clause 2 (and optional Clause 3 for Rare/high-cost): sampled via Clause Bigram^(1/T) + coherence!
+        // Clause 2 (and optional Clause 3 for Rare/high-cost): sampled via Clause Bigram^(1/T) + coherence
         var targetClauses = requestedType == CardType.Power
             ? (rarity >= CardRarity.Rare && rng.Next(3) == 0 ? 2 : 1)
             : (baseCost >= 2 || rarity >= CardRarity.Rare ? rng.Next(2, 4) : (rng.Next(3) == 0 ? 1 : 2));
 
         var prevKey = first.SemanticKey;
         var usedSigs = new HashSet<string>(StringComparer.Ordinal) { first.Signature };
-        var secondaryPool = BodyClauses
-            .Where(c => !c.UsesEnergyX && !c.UsesStarX
-                && (requestedType != CardType.Power || !c.UsesSelectedTarget)
-                && (first.UsesSelectedTarget || !c.UsesSelectedTarget))
-            .ToList();
+        var secondaryPool = requestedType switch
+        {
+            CardType.Attack => BodyClauses
+                .Where(c => !c.UsesEnergyX && !c.UsesStarX && !c.HasCombatEvent)
+                .ToList(),
+            CardType.Skill => BodyClauses
+                .Where(c => !c.UsesEnergyX && !c.UsesStarX && !c.HasImmediateDamage && !c.HasCombatEvent)
+                .ToList(),
+            CardType.Power => BodyClauses
+                .Where(c => !c.UsesEnergyX && !c.UsesStarX && !c.UsesSelectedTarget && c.IsPersistentPower)
+                .ToList(),
+            _ => BodyClauses.Where(c => !c.UsesEnergyX && !c.UsesStarX).ToList()
+        };
 
         for (var step = 1; step < targetClauses && secondaryPool.Count > 0; step++)
         {
             var avail = secondaryPool.Where(c => !usedSigs.Contains(c.Signature)).ToList();
             if (avail.Count == 0) break;
-            var next = PickClauseWeighted(avail, prevKey, requestedType, rng, temperature, coherence);
+            var next = PickClauseWeighted(avail, prevKey, requestedType, rng, temperature, coherence, tracker, registry);
             usedSigs.Add(next.Signature);
             ops.AddRange(AlphaRename(next.Ops, fresh));
             prevKey = next.SemanticKey;
         }
 
         // Optional corpus Passive clause (ConditionalCostModOp, Exhaust/Draw auto-play, In-hand cost-down, etc.)
-        if (requestedType != CardType.Power && PassiveClauses.Count > 0 && rng.NextDouble() < Math.Clamp(0.10 * temperature, 0.06, 0.22))
+        if (requestedType != CardType.Power && !hasEnergyX && !hasStarX
+            && PassiveClauses.Count > 0 && rng.NextDouble() < Math.Clamp(0.10 * temperature, 0.06, 0.22))
         {
             var pClause = PassiveClauses[rng.Next(PassiveClauses.Count)];
             passives.AddRange(AlphaRename(pClause.Ops, fresh));
         }
 
-        var usesOstyAttack = ops.Any(ContainsOstyAttackOp);
-        var hasOstySummon = ops.Any(o => o is GainResourceOp { ResourceId: "osty_summon" });
-        if (usesOstyAttack) return null;
-        if (usesOstyAttack && !hasOstySummon && requestedType != CardType.Power)
+        if (allowCurseDownside && registry is not null && requestedType != CardType.Power && !hasEnergyX && !hasStarX
+            && rarity >= CardRarity.Uncommon && rng.NextDouble() < 0.035)
         {
-            // Keep Osty attack cards focused (summon + Osty clause) so budget scaling never crushes Osty damage < 5
-            ops = [new GainResourceOp("osty_summon", new IntExpr.Const(3)), .. AlphaRename(first.Ops, fresh)];
-            if (!ops.Any(ContainsOstyAttackOp))
-                return null;
+            var curses = registry.Tokens.Values.Where(t => t.Category == DerivedCardCategory.Curse).ToArray();
+            if (curses.Length > 0)
+            {
+                var curse = curses[rng.Next(curses.Length)];
+                var cBag = new SsaValue(fresh("curse"), SsaType.CardBag);
+                ops.Add(new InstantiateTokenOp(curse.Id, null, false, new IntExpr.Const(1, false), cBag));
+                ops.Add(new MoveCardsOp(cBag, ZoneId.Discard));
+            }
         }
 
         var forbidExhaust = ops.Any(o => o is MoveCardsOp { Cards.Name: "%self", Destination: ZoneId.Hand });
         var forceExhaust = !forbidExhaust && requestedType != CardType.Power && rarity >= CardRarity.Rare && ops.Count >= 4 && rng.Next(3) == 0;
-        return new SynthesisBlueprint(ops, passives, ForceExhaust: forceExhaust, ForbidExhaust: forbidExhaust);
+        return new SynthesisBlueprint(ops, passives, ForceExhaust: forceExhaust, ForbidExhaust: forbidExhaust, CuratedId: $"corpus:{first.SemanticKey}");
     }
 
-    private static bool ContainsOstyAttackOp(SsaOp op) =>
-        (op is CustomOp cu && cu.SymbolArgs.GetValueOrDefault("id") is "osty_damage" or "osty_damage_bonus_hp" or "osty_damage_bonus_max_hp" or "osty_all_damage" or "kill_osty")
-        || op.ChildRegions().Any(c => c.Region.Operations.Any(ContainsOstyAttackOp));
+    public static SsaPatternKind InferPatternFromOps(IReadOnlyList<SsaOp> ops)
+    {
+        if (ops.Any(o => o is OnEventOp)) return SsaPatternKind.EventTrigger;
+        if (ops.Any(o => o is IfOp)) return SsaPatternKind.ResourceIfElse;
+        if (ops.Any(o => o is ForEachOp)) return SsaPatternKind.ExhaustForEach;
+        if (ops.Any(o => o is RepeatOp or RatioScaleOp)) return SsaPatternKind.RepeatOrRatio;
+        return SsaPatternKind.Direct;
+    }
 
     private ExtractedSsaClause PickClauseWeighted(
         IReadOnlyList<ExtractedSsaClause> pool,
@@ -548,7 +750,8 @@ public sealed class SsaCorpusClauseBank
         CardType cardType,
         Random rng,
         double temperature,
-        PoolCoherenceState? coherence)
+        PoolCoherenceState? coherence,
+        SsaFrequencyTracker? tracker = null, SsaExtensionRegistry? registry = null)
     {
         var invT = 1.0 / Math.Clamp(temperature, 0.25, 3.0);
         var weights = new double[pool.Count];
@@ -557,7 +760,9 @@ public sealed class SsaCorpusClauseBank
         {
             var c = pool[i];
             var freq = Math.Max(1, CorpusModel.ClauseFrequencies.GetValueOrDefault(c.SemanticKey, 1));
-            var w = Math.Pow(freq, invT);
+            var w = Math.Pow(1.0 + Math.Log2(freq), invT);
+            if (c.Ops.OfType<InstantiateTokenOp>().Any(t => t.Result.Name == "%mod_tok"))
+                w *= 12.0;
             if (prevKey is not null)
             {
                 var pTrans = CorpusModel.TransitionProbability(CorpusModel.ClauseBigrams, $"{cardType}:{prevKey}", c.SemanticKey, temperature);
@@ -567,14 +772,21 @@ public sealed class SsaCorpusClauseBank
             if (coherence is not null)
             {
                 foreach (var pTag in c.Provides)
+                {
                     w *= coherence.SupplyBoostForTag(pTag);
+                    if (cardType != CardType.Power && pTag.StartsWith("orb:", StringComparison.Ordinal) && coherence.Supply.GetValueOrDefault("orb:any") < 4)
+                        w *= 2.2;
+                }
                 foreach (var rTag in c.Requires)
                     w *= coherence.PayoffSynergyBoostForTag(rTag);
             }
-            weights[i] = Math.Max(0.01, w);
+            if (tracker is not null && c.Ops.OfType<InstantiateTokenOp>().Any(tk => tracker.TokenSlotWeight(tk.TokenId) <= 0.0))
+                w = 0.0;
+            weights[i] = w > 0.0 ? Math.Max(0.01, w) : 0.0;
             total += weights[i];
         }
 
+        if (total <= 0.0) return pool[rng.Next(pool.Count)];
         var roll = rng.NextDouble() * total;
         var acc = 0.0;
         for (var i = 0; i < pool.Count; i++)

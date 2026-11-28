@@ -21,6 +21,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
     private const int MaximumPlayDepth = 24;
     private int _triggerDepth;
     private int _playDepth;
+    private readonly HashSet<MockCardInstance> _inFlightAutoPlay = new(ReferenceEqualityComparer.Instance);
     private int _dynVarCounter;
     private readonly Dictionary<string, Func<CustomOp, CustomOpRuntimeContext, object?>> _customOpExecutors = new(StringComparer.Ordinal);
 
@@ -1331,8 +1332,18 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                         var tgt = au.Target is not null
                             ? ResolveActors(au.Target, state, frame).FirstOrDefault(e => e.IsAlive)
                             : state.Enemies.FirstOrDefault(e => e.IsAlive);
-                        if (CanPlay(state, c, PlayMode.AutoPlay))
-                            PlayCard(state, c, tgt, PlayMode.AutoPlay);
+                        if (_inFlightAutoPlay.Add(c))
+                        {
+                            try
+                            {
+                                if (CanPlay(state, c, PlayMode.AutoPlay))
+                                    PlayCard(state, c, tgt, PlayMode.AutoPlay);
+                            }
+                            finally
+                            {
+                                _inFlightAutoPlay.Remove(c);
+                            }
+                        }
                     }
                     break;
                 }

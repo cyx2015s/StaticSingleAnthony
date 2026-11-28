@@ -34,7 +34,8 @@ public sealed class SsaSynthesizer(
     private SsaCorpusModel? _activeCorpus;
     private SsaCorpusClauseBank? _activeClauseBank;
     private double _activeTemperature = 1.0;
-    private bool _pureCorpusMode;
+    private string? _overrideCharacterId;
+    private string? EffectiveCharacterId => _overrideCharacterId ?? characterId;
 
     private static readonly Lazy<IReadOnlyList<SsaCard>> AllVanillaCardsCache = new(() =>
         IroncladCatalog.BuildAll()
@@ -45,6 +46,18 @@ public sealed class SsaSynthesizer(
             .Concat(FoolCatalog.BuildAll())
             .Concat(ColorlessCatalog.BuildAll())
             .ToArray());
+
+    private static IReadOnlyList<SsaCard> GetVanillaCatalogForCharacter(string? charId) => charId?.ToLowerInvariant() switch
+    {
+        "ironclad" => IroncladCatalog.BuildAll(),
+        "silent" => SilentCatalog.BuildAll(),
+        "defect" => DefectCatalog.BuildAll(),
+        "necrobinder" => NecrobinderCatalog.BuildAll(),
+        "regent" => RegentCatalog.BuildAll(),
+        "fool" => FoolCatalog.BuildAll(),
+        "colorless" => ColorlessCatalog.BuildAll(),
+        _ => AllVanillaCardsCache.Value
+    };
 
     /// <summary>
     /// Pure 100% corpus-driven pool synthesis: extracts closed Def-Use SSA clauses & event containers
@@ -70,7 +83,6 @@ public sealed class SsaSynthesizer(
         _activeClauseBank = SsaCorpusClauseBank.BuildFrom(refList, registry);
         _activeCorpus = _activeClauseBank.CorpusModel;
         _activeTemperature = Math.Clamp(temperature, 0.25, 3.0);
-        _pureCorpusMode = true;
         try
         {
             return GeneratePoolWithTracker(shellPlan,
@@ -81,7 +93,6 @@ public sealed class SsaSynthesizer(
         {
             _activeClauseBank = null;
             _activeCorpus = null;
-            _pureCorpusMode = false;
         }
     }
     private readonly HashSet<string> _seenSignatures = new(StringComparer.Ordinal);
@@ -94,23 +105,52 @@ public sealed class SsaSynthesizer(
     public SsaCard SynthesizeValidCard(CardType cardType, CardRarity rarity, int cost)
     {
         var tracker = new SsaFrequencyTracker(SsaFrequencyTracker.BuildDefaultSeedCorpus(), registry, characterId, frequency);
-        return SynthesizeWithPolicy(cardType, rarity, cost, tracker, new PoolVarietyState(), balanced: true, out _, out _).BaseCard;
+        var ownsBank = _activeClauseBank is null;
+        if (ownsBank)
+        {
+            var isChaos = tracker.FreedomMode == SynthesisFreedomMode.FreeChaos;
+            var corpusCards = isChaos ? AllVanillaCardsCache.Value : GetVanillaCatalogForCharacter(characterId);
+            _activeClauseBank = SsaCorpusClauseBank.BuildFrom(corpusCards, registry);
+            _activeCorpus = _activeClauseBank.CorpusModel;
+            _activeTemperature = (frequency?.SamplingTemperature is > 0.0) ? frequency.SamplingTemperature : (isChaos ? 1.45 : 0.65);
+        }
+        try
+        {
+            return SynthesizeWithPolicy(cardType, rarity, cost, tracker, new PoolVarietyState(), balanced: true, out _, out _).BaseCard;
+        }
+        finally
+        {
+            if (ownsBank)
+            {
+                _activeClauseBank = null;
+                _activeCorpus = null;
+            }
+        }
     }
 
     private string? ScopeCharacterId(SsaFrequencyTracker tracker) =>
-        tracker.FreedomMode == SynthesisFreedomMode.FreeChaos ? null : characterId;
+        tracker.FreedomMode == SynthesisFreedomMode.FreeChaos ? null : EffectiveCharacterId;
 
     public GeneratedPoolReport GenerateCharacterPool(
         CharacterPoolProfile profile,
         IEnumerable<SsaCard>? referenceCards = null,
         bool balanced = true)
     {
-        var freq = profile.Frequency ?? frequency;
-        var freedomMode = freq?.FreedomMode ?? SynthesisFreedomMode.VanillaCurated;
-        var plan = profile.BuildDetailedShellPlan(seed, freedomMode);
-        return referenceCards is null
-            ? GeneratePool(plan, balanced: balanced, frequencyConfig: freq)
-            : GeneratePoolFromCards(plan, referenceCards, balanced: balanced, frequencyConfig: freq);
+        var prevCharId = _overrideCharacterId;
+        _overrideCharacterId = profile.CharacterId;
+        try
+        {
+            var freq = profile.Frequency ?? frequency;
+            var freedomMode = freq?.FreedomMode ?? SynthesisFreedomMode.VanillaCurated;
+            var plan = profile.BuildDetailedShellPlan(seed, freedomMode);
+            return referenceCards is null
+                ? GeneratePool(plan, balanced: balanced, frequencyConfig: freq)
+                : GeneratePoolFromCards(plan, referenceCards, balanced: balanced, frequencyConfig: freq);
+        }
+        finally
+        {
+            _overrideCharacterId = prevCharId;
+        }
     }
 
     public GeneratedPoolReport GeneratePool(
@@ -144,8 +184,11 @@ public sealed class SsaSynthesizer(
     {
         var refList = referenceCards as IReadOnlyList<SsaCard> ?? referenceCards.ToArray();
         var cfg = frequencyConfig ?? frequency;
-        _activeCorpus = SsaCorpusModel.LearnFrom(refList);
-        _activeTemperature = (cfg?.FreedomMode ?? SynthesisFreedomMode.VanillaCurated) == SynthesisFreedomMode.FreeChaos ? 1.45 : 0.65;
+        var isChaos = (cfg?.FreedomMode ?? SynthesisFreedomMode.VanillaCurated) == SynthesisFreedomMode.FreeChaos;
+        var bankSource = isChaos ? AllVanillaCardsCache.Value.Concat(refList) : refList;
+        _activeClauseBank = SsaCorpusClauseBank.BuildFrom(bankSource, registry);
+        _activeCorpus = _activeClauseBank.CorpusModel;
+        _activeTemperature = (cfg?.SamplingTemperature is > 0.0) ? cfg.SamplingTemperature : (isChaos ? 1.45 : 0.65);
         try
         {
             return GeneratePoolWithTracker(shellPlan,
@@ -154,6 +197,7 @@ public sealed class SsaSynthesizer(
         }
         finally
         {
+            _activeClauseBank = null;
             _activeCorpus = null;
         }
     }
@@ -170,11 +214,16 @@ public sealed class SsaSynthesizer(
         var coherence = new PoolCoherenceState(registry);
         _activeCoherence = coherence;
         var ownsClauseBank = false;
-        if (_activeClauseBank is null && tracker.FreedomMode == SynthesisFreedomMode.FreeChaos)
+        if (_activeClauseBank is null)
         {
-            _activeClauseBank = SsaCorpusClauseBank.BuildFrom(AllVanillaCardsCache.Value, registry);
+            var isChaos = tracker.FreedomMode == SynthesisFreedomMode.FreeChaos;
+            var effChar = EffectiveCharacterId;
+            var isKnownVanilla = effChar?.ToLowerInvariant() is "ironclad" or "silent" or "defect" or "necrobinder" or "regent" or "fool" or "colorless";
+            var corpusSource = isChaos ? AllVanillaCardsCache.Value : GetVanillaCatalogForCharacter(effChar);
+            var strictChar = (!isChaos && !isKnownVanilla && effChar is not null) ? effChar : null;
+            _activeClauseBank = SsaCorpusClauseBank.BuildFrom(corpusSource, registry, strictCharacterId: strictChar);
             _activeCorpus ??= _activeClauseBank.CorpusModel;
-            _activeTemperature = (frequency?.SamplingTemperature is > 0.0) ? frequency.SamplingTemperature : 1.45;
+            _activeTemperature = (frequency?.SamplingTemperature is > 0.0) ? frequency.SamplingTemperature : (isChaos ? 1.45 : 0.65);
             ownsClauseBank = true;
         }
         var inBudget = 0;
@@ -194,10 +243,10 @@ public sealed class SsaSynthesizer(
                 inBudget++;
         }
 
-        // Pass 3 Coherence Closure (FreeChaos): repair any orphan demand tags (Demand > 0 && Supply == 0)
+        // Pass 3 Coherence Closure: repair any orphan demand tags (Demand > 0 && Supply == 0)
         // by swapping a low-synergy filler Skill slot with a clean budget-reconciled enabler card.
         var repairedOrphans = 0;
-        if (tracker.FreedomMode == SynthesisFreedomMode.FreeChaos)
+        if (coherence.GetOrphanTags().Count > 0)
         {
             var orphans = coherence.GetOrphanTags();
             foreach (var orphanTag in orphans)
@@ -264,51 +313,29 @@ public sealed class SsaSynthesizer(
             var allEnemies = new TargetExpr.AllEnemies(singleEnv.First(v => v.Name == "%all_enemies"));
             var enemyTarget = new TargetExpr.SelectedEnemy(singleEnv.First(v => v.Name == "%target"));
 
-            SynthesisBlueprint bp;
-            if (_activeClauseBank is not null && (_pureCorpusMode || (tracker.FreedomMode == SynthesisFreedomMode.FreeChaos && !isXCard && attempt < 260 && _rng.Next(100) < 55)))
+            SynthesisBlueprint? extBp = null;
+            if (registry.CuratedRecipes.Count > 0 && attempt < 64)
             {
-                bp = _activeClauseBank.SynthesizeBlueprint(
-                    requestedType, rarity, baseCost, spec.HasEnergyCostX, spec.HasStarCostX,
-                    _rng, Fresh, _activeTemperature, _activeCoherence)
-                    ?? new SynthesisBlueprint([], []);
-            }
-            else if (isXCard)
-            {
-                var ctx = new SsaSynthesisContext(registry, tracker, _rng, characterId, rarity, requestedType, baseCost,
+                var extCtx = new SsaSynthesisContext(registry, tracker, _rng, EffectiveCharacterId, rarity, requestedType, baseCost,
                     player, allEnemies, enemyTarget, singleEnv, Fresh, spec.StarCost, spec.HasEnergyCostX, spec.HasStarCostX);
-                bp = CuratedAssemblyCatalog.TryBuild(ctx, variety, relaxCaps: attempt >= 200)
-                    ?? BuildXCostFallbackBlueprint(ctx);
-            }
-            else if (tracker.FreedomMode == SynthesisFreedomMode.VanillaCurated)
-            {
-                if (pattern == SsaPatternKind.ResourceIfElse)
-                    bp = BuildResourceIfElseBlueprint(requestedType, player, allEnemies, enemyTarget, tracker);
-                else if (pattern == SsaPatternKind.ExhaustForEach)
-                    bp = BuildExhaustForEachBlueprint(requestedType, player, allEnemies, enemyTarget, tracker);
-                else if (pattern == SsaPatternKind.EventTrigger && requestedType != CardType.Power)
-                    bp = BuildEventTriggerCardBlueprint(requestedType, player, allEnemies, enemyTarget, tracker);
-                else
+                var eligible = registry.CuratedRecipes.Where(r =>
+                    r.Type == requestedType && r.MinRarity <= rarity
+                    && baseCost >= r.MinCost && baseCost <= r.MaxCost
+                    && variety.CuratedIdCounts.GetValueOrDefault(r.Id) < r.MaxPerPool
+                    && (r.Eligible is null || r.Eligible(extCtx))).ToList();
+                if (eligible.Count > 0)
                 {
-                    var ctx = new SsaSynthesisContext(registry, tracker, _rng, characterId, rarity, requestedType, baseCost,
-                        player, allEnemies, enemyTarget, singleEnv, Fresh, spec.StarCost, spec.HasEnergyCostX, spec.HasStarCostX);
-                    var curated = CuratedAssemblyCatalog.TryBuild(ctx, variety, relaxCaps: attempt >= 320);
-                    if (curated is not null)
-                    {
-                        var wrapped = WrapOptionalGuardSnippet(curated.Body, tracker);
-                        bp = ReferenceEquals(wrapped, curated.Body) ? curated : curated with { Body = wrapped };
-                    }
-                    else
-                    {
-                        bp = requestedType == CardType.Power
-                            ? BuildPowerBlueprint(rarity, baseCost, player, allEnemies, tracker, variety)
-                            : BuildBlueprint(pattern, requestedType, rarity, baseCost, player, allEnemies, enemyTarget, singleEnv, tracker, variety);
-                    }
+                    var picked = eligible[_rng.Next(eligible.Count)];
+                    var lowered = picked.Lower(extCtx); if (lowered is not null) extBp = lowered with { CuratedId = picked.Id };
                 }
             }
-            else
-            {
-                bp = BuildBlueprint(pattern, requestedType, rarity, baseCost, player, allEnemies, enemyTarget, singleEnv, tracker, variety);
-            }
+            var bp = extBp ?? (_activeClauseBank!.SynthesizeBlueprint(
+                requestedType, rarity, baseCost, spec.HasEnergyCostX, spec.HasStarCostX,
+                _rng, Fresh, _activeTemperature, _activeCoherence,
+                registry: registry,
+                allowCurseDownside: tracker.FreedomMode == SynthesisFreedomMode.FreeChaos, tracker: tracker)
+                ?? new SynthesisBlueprint([], []));
+            pattern = SsaCorpusClauseBank.InferPatternFromOps(bp.Body);
             if (bp.Body.Count == 0 && bp.Passives.Count == 0)
                 continue;
             if (requestedType == CardType.Power && !bp.Body.Any(costModel.IsPersistentCombatOp))
@@ -2323,6 +2350,8 @@ public sealed class SsaSynthesizer(
             return true;
         if (ContainsCurseToken(bp.Body, registry) && variety.CurseCount >= 2)
             return true;
+        if (ContainsOstyAttack(bp.Body) && variety.OstyAttackCount >= 5)
+            return true;
         return false;
     }
 
@@ -2333,6 +2362,8 @@ public sealed class SsaSynthesizer(
         var ops = card.Body.Operations;
         if (ContainsCurseToken(ops, registry))
             variety.CurseCount++;
+        if (ContainsOstyAttack(ops))
+            variety.OstyAttackCount++;
         if (card.Passives.Operations.Count == 0 && ops.Count == 1)
         {
             if (card.Shell.Type == CardType.Attack && ops[0] is DealDamageOp { Hits: IntExpr.Const { Value: 1 }, FatalCountResult: null })
@@ -2363,6 +2394,12 @@ public sealed class SsaSynthesizer(
         ops.Any(op =>
             (op is GainResourceOp gr && string.Equals(gr.ResourceId, resourceId, StringComparison.Ordinal))
             || op.ChildRegions().Any(r => ContainsResourceGain(r.Region.Operations, resourceId)));
+
+    private static bool ContainsOstyAttack(IEnumerable<SsaOp> ops) =>
+        ops.Any(op =>
+            (op is CustomOp cu && cu.Namespace == "sts2" && cu.Opcode == "vanilla_dmg_op"
+             && cu.SymbolArgs.GetValueOrDefault("id") is "osty_damage" or "osty_all_damage")
+            || op.ChildRegions().Any(r => ContainsOstyAttack(r.Region.Operations)));
 
     private static bool ContainsCurseToken(IEnumerable<SsaOp> ops, SsaExtensionRegistry registry) =>
         ops.Any(op =>
@@ -2415,6 +2452,8 @@ public sealed class SsaSynthesizer(
         ops.Any(op => op is DealDamageOp
             || (op is CustomOp cu && registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var ch) && ch.ProducesImmediateDamage)
             || (op is IfOp ifOp && (ContainsImmediateDamage(ifOp.Then.Operations) || (ifOp.Else is not null && ContainsImmediateDamage(ifOp.Else.Operations))))
+            || (op is RepeatOp rep && ContainsImmediateDamage(rep.Body.Operations))
+            || (op is ForEachOp fe && ContainsImmediateDamage(fe.Body.Operations))
             || (op is CallSnippetOp cs && cs.ChildRegions().Any(r => ContainsImmediateDamage(r.Region.Operations))));
 
     private static bool UsesSelectedEnemy(IReadOnlyList<SsaOp> ops) =>
@@ -2503,6 +2542,26 @@ public sealed class SsaSynthesizer(
         {
             customKws.Add("wah");
             ops.Add(new GainBlockOp(player, new IntExpr.Const(cost == 0 ? 5 : 8), DamageProps.Powered));
+        }
+        else if (orphanTag == "resource:forge")
+        {
+            ops.Add(new GainBlockOp(player, new IntExpr.Const(cost == 0 ? 4 : 6), DamageProps.Powered));
+            ops.Add(new GainResourceOp("forge", new IntExpr.Const(5)));
+        }
+        else if (orphanTag == "mechanic:arrow")
+        {
+            ops.Add(new GainBlockOp(player, new IntExpr.Const(cost == 0 ? 4 : 6), DamageProps.Powered));
+            ops.Add(new GainResourceOp("arrow_slot", new IntExpr.Const(1)));
+        }
+        else if (orphanTag.StartsWith("power:", StringComparison.Ordinal))
+        {
+            var pwrId = orphanTag["power:".Length..];
+            if (!registry.Powers.TryGetValue(pwrId, out var pd)) return false;
+            var tgt = pd.IsDebuff
+                ? (TargetExpr)new TargetExpr.AllEnemies(env.First(v => v.Name == "%all_enemies"))
+                : player;
+            ops.Add(new GainBlockOp(player, new IntExpr.Const(cost == 0 ? 4 : 6), DamageProps.Powered));
+            ops.Add(new ModifyPowerOp(tgt, pwrId, new IntExpr.Const(pd.IsDebuff ? 3 : 1)));
         }
         else
         {

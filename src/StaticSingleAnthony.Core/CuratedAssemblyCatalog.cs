@@ -25,6 +25,7 @@ public sealed class PoolVarietyState
     public Dictionary<string, int> SingleEventPowerCounts { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, int> CuratedIdCounts { get; } = new(StringComparer.Ordinal);
     public int CurseCount;
+    public int OstyAttackCount;
 }
 
 public sealed class SsaSynthesisContext(
