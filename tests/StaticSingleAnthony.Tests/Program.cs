@@ -3965,6 +3965,100 @@ Console.WriteLine("\n=== 11. Decomposed Event Guards, Multi-Trigger Powers, Gene
     Assert(stFoc.Player.Actor.Powers.GetValueOrDefault("focus_this_turn") == 0, $"Expected focus_this_turn cleared on FireTurnEnd, got {stFoc.Player.Actor.Powers.GetValueOrDefault("focus_this_turn")}");
 }
 
+Console.WriteLine("\n=== 12. All-Orb Channeled Counters, Thunder Strike / Blizzard / Cross-Orb Synergy & SsaIrFormatter ===");
+{
+    var orbReg = SsaExtensionRegistry.CreateWithBuiltIns();
+    var orbCost = new SsaCostModel(orbReg);
+    var orbPrint = new SsaPrettyPrinter(orbReg);
+    var orbInterp = new SsaInterpreter(orbReg);
+
+    foreach (var orbId in new[] { "lightning", "frost", "dark", "plasma", "glass" })
+        Assert(orbReg.Counters.ContainsKey($"{orbId}_channeled_combat"), $"Missing orb counter {orbId}_channeled_combat.");
+
+    // 12.1 Cross-Orb Synergy ("球球相生"): Channel Glass equal to Frost Channeled this combat
+    var fCnt = new SsaValue("%f_cnt", SsaType.Int);
+    var frostToGlass = new SsaCard(
+        new CardShell("test_frost_to_glass", "冰晶折射", "Glacial Refraction", 2, CardType.Skill, TargetMode.Other, CardRarity.Rare, [CardKeyword.Exhaust], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new QueryCounterOp("frost_channeled_combat", fCnt),
+            new ChannelOrbOp("glass", new IntExpr.Var(fCnt))));
+    Assert(SsaValidator.Validate(frostToGlass).IsValid, "Cross-orb synergy card must validate.");
+    var fgZh = orbPrint.RenderChinese(frostToGlass);
+    var fgEn = orbPrint.RenderEnglish(frostToGlass);
+    Assert(fgZh.Contains("本场战斗生成的冰霜充能球数", StringComparison.Ordinal) && fgZh.Contains("玻璃充能球", StringComparison.Ordinal),
+        $"Cross-orb ZH mismatch: {fgZh}");
+    Assert(fgEn.Contains("Frost Channeled this combat", StringComparison.Ordinal) && fgEn.Contains("Glass", StringComparison.Ordinal),
+        $"Cross-orb EN mismatch: {fgEn}");
+
+    // 12.2 Blizzard archetype: deal 2 * (Frost Channeled this combat) damage to ALL enemies
+    var bCnt = new SsaValue("%b_cnt", SsaType.Int);
+    var bDmg = new SsaValue("%b_dmg", SsaType.Int);
+    var blizzard = new SsaCard(
+        new CardShell("test_blizzard", "暴雪", "Blizzard", 1, CardType.Attack, TargetMode.Other, CardRarity.Uncommon, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new QueryCounterOp("frost_channeled_combat", bCnt),
+            new RatioScaleOp(bCnt, 2, 1, bDmg),
+            new DealDamageOp(new TargetExpr.AllEnemies(new("%all_enemies", SsaType.EnemyGroup)), new IntExpr.Var(bDmg), new IntExpr.Const(1, false), DamageProps.Powered)));
+    Assert(SsaValidator.Validate(blizzard).IsValid, "Blizzard SSA card must validate.");
+
+    // 12.3 Thunder Strike archetype: deal 7 damage to random enemy (Lightning Channeled this combat) times
+    var lCnt = new SsaValue("%l_cnt", SsaType.Int);
+    var thunderStrike = new SsaCard(
+        new CardShell("test_thunder_strike", "雷霆打击", "Thunder Strike", 3, CardType.Attack, TargetMode.Other, CardRarity.Rare, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new QueryCounterOp("lightning_channeled_combat", lCnt),
+            new DealDamageOp(new TargetExpr.RandomEnemy(), new IntExpr.Const(7), new IntExpr.Var(lCnt), DamageProps.Powered)));
+    Assert(SsaValidator.Validate(thunderStrike).IsValid, "Thunder Strike SSA card must validate.");
+
+    // Runtime execution across Frost -> Glass, Blizzard, and Thunder Strike
+    var orbState = new MockCombatState { Enemies = { new MockActor("DummyA", 50, 50), new MockActor("DummyB", 50, 50) } };
+    orbState.Player.AddResource("energy", 10);
+    var chanFrost = new SsaCard(
+        new CardShell("chan_frost3", "冰霜生成", "Channel Frost", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(new ChannelOrbOp("frost", new IntExpr.Const(3))));
+    var chanLight = new SsaCard(
+        new CardShell("chan_light2", "闪电生成", "Channel Lightning", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(new ChannelOrbOp("lightning", new IntExpr.Const(2))));
+    var cfInst = new MockCardInstance(chanFrost);
+    var clInst = new MockCardInstance(chanLight);
+    var fgInst = new MockCardInstance(frostToGlass);
+    var blInst = new MockCardInstance(blizzard);
+    var tsInst = new MockCardInstance(thunderStrike);
+    orbState.Player.Hand.AddRange([cfInst, clInst, fgInst, blInst, tsInst]);
+
+    orbInterp.PlayCard(orbState, cfInst, orbState.Enemies[0]);
+    orbInterp.PlayCard(orbState, clInst, orbState.Enemies[0]);
+    Assert(orbState.GetCounter("frost_channeled_combat") == 3, "frost_channeled_combat must be 3.");
+    Assert(orbState.GetCounter("lightning_channeled_combat") == 2, "lightning_channeled_combat must be 2.");
+
+    orbInterp.PlayCard(orbState, fgInst, orbState.Enemies[0]);
+    Assert(orbState.GetCounter("glass_channeled_combat") == 3, $"Cross-orb Frost->Glass must channel 3 Glass, got {orbState.GetCounter("glass_channeled_combat")}.");
+
+    orbInterp.PlayCard(orbState, blInst, orbState.Enemies[0]);
+    Assert(orbState.Enemies[0].Hp == 44 && orbState.Enemies[1].Hp == 44,
+        $"Blizzard must deal 2*3=6 damage to ALL enemies (Hp={orbState.Enemies[0].Hp}/{orbState.Enemies[1].Hp}).");
+
+    var totalHpBeforeTs = orbState.Enemies[0].Hp + orbState.Enemies[1].Hp;
+    orbInterp.PlayCard(orbState, tsInst, orbState.Enemies[0]);
+    var totalHpAfterTs = orbState.Enemies[0].Hp + orbState.Enemies[1].Hp;
+    Assert(totalHpBeforeTs - totalHpAfterTs == 14,
+        $"Thunder Strike must deal 7*2=14 total damage across 2 hits (dealt={totalHpBeforeTs - totalHpAfterTs}).");
+
+    // 12.4 SsaIrFormatter compact output & BBCode escaping
+    var irText = SsaIrFormatter.FormatCompact(frostToGlass, slotInfo: "defect#12 (SSA_DEFECT_12)", escapeBbCode: true);
+    Assert(irText.Contains("id: test_frost_to_glass", StringComparison.Ordinal)
+        && irText.Contains("slot: defect#12 (SSA_DEFECT_12)", StringComparison.Ordinal)
+        && irText.Contains("QueryCounter(frost_channeled_combat)", StringComparison.Ordinal)
+        && irText.Contains("Channel(glass, %f_cnt)", StringComparison.Ordinal),
+        $"SsaIrFormatter output mismatch: {irText}");
+    Console.WriteLine($"[CrossOrb] ZH: {fgZh} | EN: {fgEn}");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 if (args.Contains("--dump-pool"))
 {

@@ -14,6 +14,7 @@ internal static class SsaModSettings
         public bool FreeChaos { get; set; }
         public bool RewriteVanillaCardDescriptions { get; set; }
         public bool RandomPortraits { get; set; }
+        public bool ShowInternalIrHoverTip { get; set; }
     }
 
     private static readonly object Sync = new();
@@ -23,6 +24,7 @@ internal static class SsaModSettings
     private static bool _freeChaos;
     private static bool _rewriteVanillaCardDescriptions;
     private static bool _randomPortraits;
+    private static bool _showInternalIrHoverTip;
 
     private static string SettingsPath
     {
@@ -108,6 +110,22 @@ internal static class SsaModSettings
         }
     }
 
+    internal static bool ShowInternalIrHoverTip
+    {
+        get { EnsureLoaded(); return _showInternalIrHoverTip; }
+        set
+        {
+            EnsureLoaded();
+            lock (Sync)
+            {
+                if (_showInternalIrHoverTip == value) return;
+                _showInternalIrHoverTip = value;
+                SaveLocked();
+            }
+            Log.Info($"[StaticSingleAnthony] ShowInternalIrHoverTip {(value ? "enabled" : "disabled")}.");
+        }
+    }
+
     internal static void EnsureLoaded()
     {
         lock (Sync)
@@ -127,6 +145,7 @@ internal static class SsaModSettings
                         _freeChaos = data.FreeChaos;
                         _rewriteVanillaCardDescriptions = data.RewriteVanillaCardDescriptions;
                         _randomPortraits = data.RandomPortraits;
+                        _showInternalIrHoverTip = data.ShowInternalIrHoverTip;
                     }
                 }
             }
@@ -159,7 +178,8 @@ internal static class SsaModSettings
                 EnableRandomCards = _enableRandomCards,
                 FreeChaos = _freeChaos,
                 RewriteVanillaCardDescriptions = _rewriteVanillaCardDescriptions,
-                RandomPortraits = _randomPortraits
+                RandomPortraits = _randomPortraits,
+                ShowInternalIrHoverTip = _showInternalIrHoverTip
             };
             File.WriteAllText(path, JsonSerializer.Serialize(data, JsonOptions));
         }

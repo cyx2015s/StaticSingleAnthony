@@ -241,6 +241,10 @@ internal static class VanillaExtensionDefinitions
         reg.RegisterCounter(new("cards_generated_combat", "本场战斗生成牌数", "cards created this combat", 3.0, ["regent"]));
         reg.RegisterCounter(new("star_cost_cards_owned", "有蓝星耗费的牌数", "cards with a Star cost", 4.0, ["regent"]));
         reg.RegisterCounter(new("lightning_channeled_combat", "本场战斗生成的闪电充能球数", "Lightning Channeled this combat", 4.0, ["defect"]));
+        reg.RegisterCounter(new("frost_channeled_combat", "本场战斗生成的冰霜充能球数", "Frost Channeled this combat", 4.0, ["defect"]));
+        reg.RegisterCounter(new("dark_channeled_combat", "本场战斗生成的黑暗充能球数", "Dark Channeled this combat", 2.5, ["defect"]));
+        reg.RegisterCounter(new("plasma_channeled_combat", "本场战斗生成的等离子充能球数", "Plasma Channeled this combat", 1.8, ["defect"]));
+        reg.RegisterCounter(new("glass_channeled_combat", "本场战斗生成的玻璃充能球数", "Glass Channeled this combat", 2.5, ["defect"]));
         reg.RegisterCounter(new("prior_attack_hits_target", "本回合此前对该目标造成攻击伤害次数", "prior Attack hits on enemy this turn", 1.5, ["regent"], AllowInSynthesis: false));
         reg.RegisterCounter(new("osty_attacks_this_turn", "本回合打出的奥斯提攻击牌数", "Osty Attacks played this turn", 1.5, ["necrobinder"], AllowInSynthesis: false));
         reg.RegisterCounter(new("osty_attack_cards_owned", "牌组中奥斯提攻击牌数", "Osty Attack cards you have", 4.0, ["necrobinder"], AllowInSynthesis: false));

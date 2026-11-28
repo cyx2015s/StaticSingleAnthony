@@ -258,6 +258,7 @@ public sealed class MockCombatState
     public int CardsPlayedCombat { get; internal set; }
     public int CardsGeneratedCombat { get; internal set; }
     public int LightningChanneledCombat { get; internal set; }
+    public Dictionary<string, int> OrbsChanneledCombat { get; } = new(StringComparer.Ordinal);
     public bool DoomAppliedThisTurn { get; internal set; }
     public bool StatusDrawnThisTurn { get; internal set; }
     public Dictionary<string, int> SameCardDamageBoostByCardId { get; } = new(StringComparer.Ordinal);
@@ -298,7 +299,9 @@ public sealed class MockCombatState
         "cards_generated_combat" => CardsGeneratedCombat,
         "star_cost_cards_owned" => AllDeckZones().Count(c =>
             c.CurrentCardDefinition.Shell.StarCost > 0 || c.CurrentCardDefinition.Shell.HasStarCostX),
-        "lightning_channeled_combat" => LightningChanneledCombat,
+        "lightning_channeled_combat" => Math.Max(LightningChanneledCombat, OrbsChanneledCombat.GetValueOrDefault("lightning")),
+        string cid when cid.EndsWith("_channeled_combat", StringComparison.Ordinal) =>
+            OrbsChanneledCombat.GetValueOrDefault(cid[..^"_channeled_combat".Length]),
         "enemies_count" => Enemies.Count(e => e.IsAlive),
         "sadness_generated_combat" => CardsGeneratedCombat,
         "deck_cho_or_ki_count" => AllDeckZones().Count(c => HasKeywordTag(c, "cho") || HasKeywordTag(c, "ki")),

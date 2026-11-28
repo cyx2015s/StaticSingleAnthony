@@ -17,7 +17,7 @@ namespace StaticSingleAnthony.Mod;
 
 internal static class SsaSettingsUiState
 {
-    internal enum OptionKind { None, EnableRandomCards, FreeChaos, RandomPortraits, RewriteVanilla }
+    internal enum OptionKind { None, EnableRandomCards, FreeChaos, RandomPortraits, RewriteVanilla, ShowInternalIrTip }
 
     internal const string GroupLineName = "SsaSettingsGroup";
     internal const string GroupButtonName = "SsaSettingsGroupButton";
@@ -25,11 +25,13 @@ internal static class SsaSettingsUiState
     internal const string FreeChaosLineName = "SsaOptionFreeChaos";
     internal const string RandomPortraitsLineName = "SsaOptionRandomPortraits";
     internal const string RewriteVanillaLineName = "SsaOptionRewriteVanilla";
+    internal const string ShowInternalIrTipLineName = "SsaOptionShowInternalIrTip";
 
     internal static NFastModeTickbox? EnableRandomCardsBox { get; set; }
     internal static NFastModeTickbox? FreeChaosBox { get; set; }
     internal static NFastModeTickbox? RandomPortraitsBox { get; set; }
     internal static NFastModeTickbox? RewriteVanillaBox { get; set; }
+    internal static NFastModeTickbox? ShowInternalIrTipBox { get; set; }
 
     internal static OptionKind ResolveKind(NFastModeTickbox instance)
     {
@@ -38,6 +40,7 @@ internal static class SsaSettingsUiState
         if (instance == FreeChaosBox || parent == FreeChaosLineName) return OptionKind.FreeChaos;
         if (instance == RandomPortraitsBox || parent == RandomPortraitsLineName) return OptionKind.RandomPortraits;
         if (instance == RewriteVanillaBox || parent == RewriteVanillaLineName) return OptionKind.RewriteVanilla;
+        if (instance == ShowInternalIrTipBox || parent == ShowInternalIrTipLineName) return OptionKind.ShowInternalIrTip;
         return OptionKind.None;
     }
 
@@ -47,6 +50,7 @@ internal static class SsaSettingsUiState
         OptionKind.FreeChaos => SsaModSettings.FreeChaos,
         OptionKind.RandomPortraits => SsaModSettings.RandomPortraits,
         OptionKind.RewriteVanilla => SsaModSettings.RewriteVanillaCardDescriptions,
+        OptionKind.ShowInternalIrTip => SsaModSettings.ShowInternalIrHoverTip,
         _ => false
     };
 
@@ -58,6 +62,7 @@ internal static class SsaSettingsUiState
             case OptionKind.FreeChaos: SsaModSettings.FreeChaos = value; break;
             case OptionKind.RandomPortraits: SsaModSettings.RandomPortraits = value; break;
             case OptionKind.RewriteVanilla: SsaModSettings.RewriteVanillaCardDescriptions = value; break;
+            case OptionKind.ShowInternalIrTip: SsaModSettings.ShowInternalIrHoverTip = value; break;
         }
     }
 
@@ -67,6 +72,7 @@ internal static class SsaSettingsUiState
         OptionKind.FreeChaos => value ? "SSA_FREE_CHAOS_ON" : "SSA_FREE_CHAOS_OFF",
         OptionKind.RandomPortraits => value ? "SSA_RANDOM_PORTRAITS_ON" : "SSA_RANDOM_PORTRAITS_OFF",
         OptionKind.RewriteVanilla => value ? "SSA_REWRITE_VANILLA_ON" : "SSA_REWRITE_VANILLA_OFF",
+        OptionKind.ShowInternalIrTip => value ? "SSA_SHOW_IR_TIP_ON" : "SSA_SHOW_IR_TIP_OFF",
         _ => ""
     };
 
@@ -103,7 +109,13 @@ internal static class SsaSettingsUiState
                 ? "仅作参考：按 SSA 分解规则重绘原版卡面描述，可能存在细微误差，不影响原版卡牌的实际机制（即时生效）。"
                 : "Reference only: renders vanilla cards via SSA phrasing (may have minor discrepancies) without altering gameplay.",
             ["SSA_REWRITE_VANILLA_ON"] = zh ? "原版卡面已切换为 SSA 描述。" : "Vanilla cards now show SSA descriptions.",
-            ["SSA_REWRITE_VANILLA_OFF"] = zh ? "原版卡面已恢复原版描述。" : "Vanilla cards restored to native descriptions."
+            ["SSA_REWRITE_VANILLA_OFF"] = zh ? "原版卡面已恢复原版描述。" : "Vanilla cards restored to native descriptions.",
+            ["SSA_SHOW_IR_TIP"] = zh ? "显示卡牌内部 ID 与 SSA IR 提示" : "Show Internal ID & SSA IR HoverTip",
+            ["SSA_SHOW_IR_TIP_DESC"] = zh
+                ? "开启后，在卡牌悬停提示旁额外显示一张提示卡，展示该牌的内部 ID 与紧凑 SSA IR 表示（即时生效）。"
+                : "Adds an extra hover tip alongside keywords showing each card's internal ID and compact SSA IR (immediate).",
+            ["SSA_SHOW_IR_TIP_ON"] = zh ? "已开启内部 ID 与 SSA IR 悬停提示。" : "Internal ID & SSA IR hover tip enabled.",
+            ["SSA_SHOW_IR_TIP_OFF"] = zh ? "已关闭内部 ID 与 SSA IR 悬停提示。" : "Internal ID & SSA IR hover tip disabled."
         });
     }
 
@@ -187,6 +199,8 @@ internal sealed class SsaSettingsSubmenu : NSubmenu
                 options, template, SsaSettingsUiState.RandomPortraitsLineName, "SSA_RANDOM_PORTRAITS");
             SsaSettingsUiState.RewriteVanillaBox = SsaNativeSettingsPatch.AddToggleRow(
                 options, template, SsaSettingsUiState.RewriteVanillaLineName, "SSA_REWRITE_VANILLA");
+            SsaSettingsUiState.ShowInternalIrTipBox = SsaNativeSettingsPatch.AddToggleRow(
+                options, template, SsaSettingsUiState.ShowInternalIrTipLineName, "SSA_SHOW_IR_TIP");
             _initialFocus = SsaSettingsUiState.EnableRandomCardsBox;
             SyncBoxes();
         }
@@ -215,6 +229,8 @@ internal sealed class SsaSettingsSubmenu : NSubmenu
             SsaSettingsUiState.RandomPortraitsBox!.IsTicked = SsaModSettings.RandomPortraits;
         if (GodotObject.IsInstanceValid(SsaSettingsUiState.RewriteVanillaBox))
             SsaSettingsUiState.RewriteVanillaBox!.IsTicked = SsaModSettings.RewriteVanillaCardDescriptions;
+        if (GodotObject.IsInstanceValid(SsaSettingsUiState.ShowInternalIrTipBox))
+            SsaSettingsUiState.ShowInternalIrTipBox!.IsTicked = SsaModSettings.ShowInternalIrHoverTip;
     }
 }
 
@@ -409,6 +425,7 @@ internal static class SsaHoverTipPatch
             SsaSettingsUiState.FreeChaosLineName => ("SSA_FREE_CHAOS", "SSA_FREE_CHAOS_DESC"),
             SsaSettingsUiState.RandomPortraitsLineName => ("SSA_RANDOM_PORTRAITS", "SSA_RANDOM_PORTRAITS_DESC"),
             SsaSettingsUiState.RewriteVanillaLineName => ("SSA_REWRITE_VANILLA", "SSA_REWRITE_VANILLA_DESC"),
+            SsaSettingsUiState.ShowInternalIrTipLineName => ("SSA_SHOW_IR_TIP", "SSA_SHOW_IR_TIP_DESC"),
             _ => (null, null)
         };
         if (titleKey is null || descKey is null) return true;

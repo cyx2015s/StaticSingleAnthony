@@ -350,7 +350,7 @@ public static class FoolCatalog
                 new MoveCardsOp(toks, ZoneId.Hand))),
 
             Pwr("SerratedArrows", "锯齿箭矢", "Serrated Arrows", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
-                VanillaOp("fool_impaled_bonus_pct", 50))),
+                new DamageMultiplierRuleOp(DamageSide.Outgoing, "impaled", C(50), EventLifetime.Combat))),
 
             Skl("ShowOff", "炫技", "Show Off", 0, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
                 new ModifyPowerOp(Player, "aim", C(5)),

@@ -975,7 +975,12 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         break;
                     }
                     if (pw.Target is TargetExpr.PlayerSelf)
-                        sentences.Add(chinese ? $"获得{amt}{unitZh}{nameZh}。" : $"Gain {amt} {nameEn}.");
+                    {
+                        if (pd is { IsDebuff: true })
+                            sentences.Add(chinese ? $"给予自身{amt}{unitZh}{nameZh}。" : $"Apply {amt} {nameEn} to yourself.");
+                        else
+                            sentences.Add(chinese ? $"获得{amt}{unitZh}{nameZh}。" : $"Gain {amt} {nameEn}.");
+                    }
                     else if (pw.Target is TargetExpr.AllEnemies)
                         sentences.Add(chinese ? $"给予所有敌人{amt}{unitZh}{nameZh}。" : $"Apply {amt} {nameEn} to ALL enemies.");
                     else if (pw.Target is TargetExpr.LowestHpEnemy)
@@ -1106,9 +1111,18 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         break;
                     }
                     var od = registry.Orbs.GetValueOrDefault(ch.OrbId);
-                    sentences.Add(chinese
-                        ? $"生成{cnt}个{G(od?.ChineseName ?? ch.OrbId)}充能球。"
-                        : $"{G("Channel")} {cnt} {G(od?.EnglishName ?? ch.OrbId)}.");
+                    if (ch.Count is IntExpr.Var)
+                    {
+                        sentences.Add(chinese
+                            ? $"生成等同于{cnt}的{G(od?.ChineseName ?? ch.OrbId)}充能球。"
+                            : $"{G("Channel")} {G(od?.EnglishName ?? ch.OrbId)} equal to {cnt}.");
+                    }
+                    else
+                    {
+                        sentences.Add(chinese
+                            ? $"生成{cnt}个{G(od?.ChineseName ?? ch.OrbId)}充能球。"
+                            : $"{G("Channel")} {cnt} {G(od?.EnglishName ?? ch.OrbId)}.");
+                    }
                     break;
                 }
 

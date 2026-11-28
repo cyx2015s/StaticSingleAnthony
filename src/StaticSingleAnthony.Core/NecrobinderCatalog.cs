@@ -28,6 +28,7 @@ public static class NecrobinderCatalog
         SsaValue sel = Val("%sel", SsaType.CardBag);
         SsaValue rnd = Val("%rnd", SsaType.CardBag);
         SsaValue toks = Val("%toks", SsaType.CardBag);
+        SsaValue flag = Val("%flag", SsaType.Bool);
         SsaValue cnt = Val("%cnt", SsaType.Int);
         SsaValue st = Val("%st", SsaType.Int);
         SsaValue scaled = Val("%scaled", SsaType.Int);
@@ -148,8 +149,9 @@ public static class NecrobinderCatalog
                     new DrawCardsOp(C(1))), Algebra: PowerAlgebraKind.AdditiveGroup)), [CardKeyword.Ethereal]),
 
             Pwr("DevourLife", "吞噬生命", "Devour Life", 1, CardRarity.Rare, () => SsaRegion.FromOps(
-                new OnEventOp("soul_played", EventLifetime.Combat, SsaRegion.FromOps(
-                    new GainResourceOp("osty_summon", C(1))), Algebra: PowerAlgebraKind.AdditiveGroup))),
+                new OnEventOp("card_played", EventLifetime.Combat, SsaRegion.WithParams([evCard],
+                    new CheckCardOp(evCard, "soul", flag),
+                    new IfOp(flag, SsaRegion.FromOps(new GainResourceOp("osty_summon", C(1))))), Algebra: PowerAlgebraKind.AdditiveGroup))),
 
             Skl("Dirge", "挽歌", "Dirge", 0, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new RepeatOp(new IntExpr.XParam("energy"), SsaRegion.FromOps(new GainResourceOp("osty_summon", C(3)))),
@@ -218,8 +220,9 @@ public static class NecrobinderCatalog
                 VanillaOp("double_same_card_damage", target: tgt))),
 
             Pwr("Haunt", "纠缠", "Haunt", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
-                new OnEventOp("soul_played", EventLifetime.Combat, SsaRegion.FromOps(
-                    new DealDamageOp(new TargetExpr.RandomEnemy(), C(7), C(1, false), DamageProps.Unblockable)), Algebra: PowerAlgebraKind.AdditiveGroup))),
+                new OnEventOp("card_played", EventLifetime.Combat, SsaRegion.WithParams([evCard],
+                    new CheckCardOp(evCard, "soul", flag),
+                    new IfOp(flag, SsaRegion.FromOps(new DealDamageOp(new TargetExpr.RandomEnemy(), C(7), C(1, false), DamageProps.Unblockable)))), Algebra: PowerAlgebraKind.AdditiveGroup))),
 
             Atk("HighFive", "击掌", "High Five", 2, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 VanillaOp("osty_all_damage", 11, isDamage: true),
@@ -258,7 +261,7 @@ public static class NecrobinderCatalog
                 new GainResourceOp("energy", C(3)),
                 new DrawCardsOp(C(2)),
                 new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
-                    VanillaOp("apply_doom_self", 3, upgradable: false)), Algebra: PowerAlgebraKind.AdditiveGroup))),
+                    new ModifyPowerOp(Player, "doom", C(3, false))), Algebra: PowerAlgebraKind.AdditiveGroup))),
 
             Skl("NoEscape", "无处可逃", "No Escape", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new QueryPowerOp(tgt, "doom", cnt),
@@ -270,8 +273,9 @@ public static class NecrobinderCatalog
                 VanillaOp("oblivion_doom_per_play", 3, target: tgt))),
 
             Pwr("Pagestorm", "书页风暴", "Pagestorm", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
-                new OnEventOp("ethereal_drawn", EventLifetime.Combat, SsaRegion.FromOps(
-                    new DrawCardsOp(C(1))), Algebra: PowerAlgebraKind.AdditiveGroup))),
+                new OnEventOp("card_drawn", EventLifetime.Combat, SsaRegion.WithParams([evCard],
+                    new CheckCardOp(evCard, "ethereal", flag),
+                    new IfOp(flag, SsaRegion.FromOps(new DrawCardsOp(C(1))))), Algebra: PowerAlgebraKind.AdditiveGroup))),
 
             Skl("Parse", "领会", "Parse", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new DrawCardsOp(C(3))), [CardKeyword.Ethereal]),
@@ -397,8 +401,9 @@ public static class NecrobinderCatalog
                 new DealDamageOp(AllEnemies, C(8), C(1, false), DamageProps.Powered)), [CardKeyword.Retain]),
 
             Pwr("SpiritOfAsh", "灰烬之灵", "Spirit of Ash", 1, CardRarity.Rare, () => SsaRegion.FromOps(
-                new OnEventOp("ethereal_played", EventLifetime.Combat, SsaRegion.FromOps(
-                    new GainBlockOp(Player, C(4), DamageProps.Unpowered)), Algebra: PowerAlgebraKind.AdditiveGroup))),
+                new OnEventOp("card_played", EventLifetime.Combat, SsaRegion.WithParams([evCard],
+                    new CheckCardOp(evCard, "ethereal", flag),
+                    new IfOp(flag, SsaRegion.FromOps(new GainBlockOp(Player, C(4), DamageProps.Unpowered)))), Algebra: PowerAlgebraKind.AdditiveGroup))),
 
             Skl("Spur", "增生", "Spur", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainResourceOp("osty_summon", C(3)),

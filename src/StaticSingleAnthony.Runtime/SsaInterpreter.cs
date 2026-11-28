@@ -1146,6 +1146,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                             ? s_randomOrbIds[state.CombatRng.Next(s_randomOrbIds.Length)]
                             : ch.OrbId;
                         state.Player.Orbs.Add(orbId);
+                        state.OrbsChanneledCombat[orbId] = state.OrbsChanneledCombat.GetValueOrDefault(orbId) + 1;
                         if (orbId == "lightning")
                             state.LightningChanneledCombat++;
                     }

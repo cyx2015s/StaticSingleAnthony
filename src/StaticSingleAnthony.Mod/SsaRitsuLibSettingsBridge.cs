@@ -90,7 +90,20 @@ internal static class SsaRitsuLibSettingsBridge
                             SaveScope.Global),
                         Txt(() => L(
                             "仅作参考：按 StaticSingleAnthony SSA 分解规则重绘原版卡面描述，可能存在细微误差，不影响原版卡牌的实际效果（即时生效）。",
-                            "Reference only: renders vanilla cards via SSA decomposition phrasing (may have minor discrepancies) without affecting actual gameplay.")))));
+                            "Reference only: renders vanilla cards via SSA decomposition phrasing (may have minor discrepancies) without affecting actual gameplay.")))
+                    .AddToggle(
+                        "show_internal_ir_tip",
+                        Txt(() => L("显示卡牌内部 ID 与 SSA IR 提示", "Show Internal ID & SSA IR HoverTip")),
+                        ModSettingsBindings.Callback(
+                            ModId,
+                            "show_internal_ir_tip",
+                            () => SsaModSettings.ShowInternalIrHoverTip,
+                            v => SsaModSettings.ShowInternalIrHoverTip = v,
+                            SsaModSettings.Save,
+                            SaveScope.Global),
+                        Txt(() => L(
+                            "开启后，在卡牌悬停提示旁像关键词一样额外显示一张提示卡，查看该牌的内部 ID 与紧凑 SSA IR 表示（即时生效）。",
+                            "When enabled, displays an extra hover tip alongside keywords showing the card's internal ID and compact SSA IR (takes effect immediately).")))));
 
             IsRegistered = true;
             Log.Info("[StaticSingleAnthony] Registered Mod Settings page with RitsuLib.");

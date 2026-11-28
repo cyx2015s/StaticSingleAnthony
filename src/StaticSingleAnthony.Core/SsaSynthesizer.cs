@@ -858,7 +858,29 @@ public sealed class SsaSynthesizer(
             .ToArray();
         if (cardType == CardType.Skill)
         {
-            var variant = _rng.Next(6);
+            var variant = _rng.Next(7);
+            if (variant == 6 && tracker.Config.SupportsOrbActions(characterId))
+            {
+                var orbCounters = counters
+                    .Where(c => c.Id.EndsWith("_channeled_combat", StringComparison.Ordinal))
+                    .ToArray();
+                var allowedOrbs = registry.GetAllowedOrbs(scopeCharId)
+                    .Where(o => tracker.OrbSlotWeight(o) > 0.0)
+                    .ToArray();
+                if (orbCounters.Length > 0 && allowedOrbs.Length > 0)
+                {
+                    var srcCtr = PickWeighted(orbCounters, c => tracker.CounterSlotWeight(c));
+                    var dstOrb = PickWeighted(allowedOrbs, o => tracker.OrbSlotWeight(o));
+                    var cntVar = new SsaValue(Fresh("orb_cnt"), SsaType.Int);
+                    return new SynthesisBlueprint(
+                        [
+                            new QueryCounterOp(srcCtr.Id, cntVar),
+                            new ChannelOrbOp(dstOrb.Id, new IntExpr.Var(cntVar))
+                        ],
+                        [],
+                        ForceExhaust: true);
+                }
+            }
             if (variant == 5 && (tracker.FreedomMode == SynthesisFreedomMode.FreeChaos || scopeCharId is "ironclad" or "silent" or "defect" or "colorless"))
             {
                 var zone = _rng.Next(3) switch { 0 => ZoneId.Hand, 1 => ZoneId.Discard, _ => ZoneId.Exhaust };
@@ -994,15 +1016,30 @@ public sealed class SsaSynthesizer(
             if (ctr.Id != "ethereal_cards_played_combat" && _rng.Next(2) == 0)
             {
                 var hits = new SsaValue(Fresh("hits"), SsaType.Int);
+                var hitTarget = ctr.Id.EndsWith("_channeled_combat", StringComparison.Ordinal) && _rng.Next(2) == 0
+                    ? (TargetExpr)new TargetExpr.RandomEnemy()
+                    : enemyTarget;
                 return new SynthesisBlueprint(
                     [
                         new QueryCounterOp(ctr.Id, cVal),
                         new AddIntOp(new IntExpr.Const(1, Upgradable: false), new IntExpr.Var(cVal), hits),
-                        new DealDamageOp(enemyTarget, new IntExpr.Const(_rng.Next(4, 8)), new IntExpr.Var(hits), DamageProps.Powered)
+                        new DealDamageOp(hitTarget, new IntExpr.Const(_rng.Next(4, 8)), new IntExpr.Var(hits), DamageProps.Powered)
                     ],
                     []);
             }
             var bonus = new SsaValue(Fresh("bonus"), SsaType.Int);
+            var isAoeScale = ctr.Id.EndsWith("_channeled_combat", StringComparison.Ordinal) && _rng.Next(2) == 0;
+            if (isAoeScale)
+            {
+                // Blizzard archetype: deal M * (orb channeled this combat) damage to ALL enemies
+                return new SynthesisBlueprint(
+                    [
+                        new QueryCounterOp(ctr.Id, cVal),
+                        new RatioScaleOp(cVal, Multiplier: _rng.Next(2, 4), Divisor: 1, bonus),
+                        new DealDamageOp(allEnemies, new IntExpr.Var(bonus), new IntExpr.Const(1), DamageProps.Powered)
+                    ],
+                    []);
+            }
             var sum = new SsaValue(Fresh("sum"), SsaType.Int);
             return new SynthesisBlueprint(
                 [

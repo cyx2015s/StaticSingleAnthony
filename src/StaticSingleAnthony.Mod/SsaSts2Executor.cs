@@ -2876,6 +2876,14 @@ internal static class SsaSts2Executor
                 .Count(c => c.BaseStarCost > 0 || c.HasStarCostX) ?? 0,
             "lightning_channeled_combat" => history.Entries.OfType<OrbChanneledEntry>()
                 .Count(e => e.Actor == owner.Creature && e.Orb is LightningOrb),
+            "frost_channeled_combat" => history.Entries.OfType<OrbChanneledEntry>()
+                .Count(e => e.Actor == owner.Creature && e.Orb is FrostOrb),
+            "dark_channeled_combat" => history.Entries.OfType<OrbChanneledEntry>()
+                .Count(e => e.Actor == owner.Creature && e.Orb is DarkOrb),
+            "plasma_channeled_combat" => history.Entries.OfType<OrbChanneledEntry>()
+                .Count(e => e.Actor == owner.Creature && e.Orb is PlasmaOrb),
+            "glass_channeled_combat" => history.Entries.OfType<OrbChanneledEntry>()
+                .Count(e => e.Actor == owner.Creature && e.Orb is GlassOrb),
             "enemies_count" => combatState.HittableEnemies.Count(e => e.IsAlive),
             "sadness_generated_combat" => history.Entries.OfType<CardGeneratedEntry>()
                 .Count(e => (e.Creator ?? e.Card.Owner) == owner && e.Card is Sadness),

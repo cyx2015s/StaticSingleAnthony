@@ -223,7 +223,9 @@ public sealed record CharacterPoolProfile(
         CounterWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
             ["energy_spent_this_turn"] = 2.6, ["cards_played_this_turn"] = 1.8,
-            ["lightning_channeled_combat"] = 1.6, ["enemies_count"] = 1.4
+            ["lightning_channeled_combat"] = 1.5, ["frost_channeled_combat"] = 1.5,
+            ["dark_channeled_combat"] = 1.1, ["plasma_channeled_combat"] = 0.9, ["glass_channeled_combat"] = 1.2,
+            ["enemies_count"] = 1.4
         },
         RuleWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {

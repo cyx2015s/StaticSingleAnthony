@@ -332,8 +332,28 @@ public abstract class SsaCardModel : CardModel
                         break;
                 }
             }
+            if (SsaModSettings.ShowInternalIrHoverTip && BuildInternalIrHoverTip(CurrentSsaCard) is { } irTip)
+                tips.Add(irTip);
             return IHoverTip.RemoveDupes(tips);
         }
+    }
+
+    private IHoverTip? BuildInternalIrHoverTip(SsaCard card)
+    {
+        var table = LocManager.Instance?.GetTable("main_menu_ui");
+        if (table is null) return null;
+        var zh = LocManager.Instance?.Language is "zhs" or "zht";
+        var keySuffix = $"{CharacterId}_{Slot}_{(IsUpgraded ? "U" : "B")}";
+        var titleKey = $"SSA_IR_TIP_TITLE_{keySuffix}";
+        var descKey = $"SSA_IR_TIP_DESC_{keySuffix}";
+        var title = zh ? $"内部 ID 与 SSA IR ({card.Shell.Id})" : $"Internal ID & SSA IR ({card.Shell.Id})";
+        var desc = SsaIrFormatter.FormatCompact(card, slotInfo: $"{CharacterId}#{Slot} ({Id.Entry})", escapeBbCode: true);
+        table.MergeWith(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [titleKey] = title,
+            [descKey] = desc
+        });
+        return new HoverTip(new LocString("main_menu_ui", titleKey), new LocString("main_menu_ui", descKey));
     }
 
     private void TryAddCustomKeywordFallbackTip(string keyword, List<IHoverTip> tips)
@@ -501,6 +521,10 @@ public abstract class SsaCardModel : CardModel
         switch (counterId)
         {
             case "lightning_channeled_combat": tips.Add(HoverTipFactory.FromOrb<LightningOrb>()); break;
+            case "frost_channeled_combat": tips.Add(HoverTipFactory.FromOrb<FrostOrb>()); break;
+            case "dark_channeled_combat": tips.Add(HoverTipFactory.FromOrb<DarkOrb>()); break;
+            case "plasma_channeled_combat": tips.Add(HoverTipFactory.FromOrb<PlasmaOrb>()); break;
+            case "glass_channeled_combat": tips.Add(HoverTipFactory.FromOrb<GlassOrb>()); break;
             case "sadness_generated_combat": tips.Add(HoverTipFactory.FromCard<Sadness>()); break;
             case "deck_cho_or_ki_count":
                 tips.Add(HoverTipFactory.Static(StaticHoverTip.ChoMelody));
