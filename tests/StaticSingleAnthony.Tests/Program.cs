@@ -5830,6 +5830,112 @@ Console.WriteLine("\n=== 29. Step 3 & Step 4 (Validation, Dataflow Chaining & Pr
     Console.WriteLine($"[Section 29] Step 3 & Step 4 OK: ValidateReferenceCards, Scry->Kela ({scryKelaZh.Replace("\n", " ")}), Discard->Frost, DealtResult->Kela, SelfDamageCap (22->{cappedHp}).");
 }
 
+// =========================================================================
+// 30. Unified Differentiable Valuation Graph (SsaRandomVar Probabilistic Flow,
+//     Coupled Dataflow Sensitivities, Lattice Budget Solver & Gradient Upgrades)
+// =========================================================================
+Console.WriteLine("\n=== 30. Unified Differentiable Valuation Graph (RandomVar + AutoDiff) ===");
+{
+    var s30Reg = SsaExtensionRegistry.CreateWithBuiltIns();
+    s30Reg.RegisterResource(new("lexninja:kela", "蕾克拉", "LexKela", ValuePerPoint: 360, ExpectedPoolAmount: 3.0,
+        IsSpendableCost: true, AllowRandomGain: true, AllowedCharacters: ["lexninja"], MinRandomGain: 1, MaxRandomGain: 2)
+    {
+        MaxScaledAmount = 6,
+        CoherenceProvideTag = "resource:lexninja:kela"
+    });
+    s30Reg.RegisterCustomOp("watcher", "scry", new WatcherScryMockHandler());
+    var s30Cost = new SsaCostModel(s30Reg);
+    var s30Graph = new SsaValuationGraph(s30Reg, s30Cost);
+    var s30Upg = new SsaUpgradeRewriter(s30Reg, s30Cost);
+    var envOther30 = SsaCard.DefaultEnvironment(TargetMode.Other);
+    var envEnemy30 = SsaCard.DefaultEnvironment(TargetMode.SingleEnemy);
+
+    // 30.1 SsaRandomVar Gaussian probability & variance closure
+    var energyRv = SsaRandomVar.FromExpected(3.0, cv: 0.45);
+    var pGt4 = SsaRandomVar.CompareProbability(energyRv, CompareOp.GreaterThan, SsaRandomVar.Deterministic(4));
+    var pGt3 = SsaRandomVar.CompareProbability(energyRv, CompareOp.GreaterThan, SsaRandomVar.Deterministic(3));
+    Assert(pGt4 > 0.05 && pGt4 < 0.25 && pGt3 > pGt4 + 0.15,
+        $"Expected smooth Gaussian probabilities P(energy>4)={pGt4:F3} < P(energy>3)={pGt3:F3}.");
+    var sumRv = SsaRandomVar.Add(new SsaRandomVar(3.0, 3.0), new SsaRandomVar(4.0, 4.0));
+    Assert(Math.Abs(sumRv.Mean - 7.0) < 1e-6 && Math.Abs(sumRv.StdDev - 5.0) < 1e-6,
+        $"Expected Pythagorean StdDev propagation (3,4)->5, got ({sumRv.Mean}, {sumRv.StdDev}).");
+
+    // 30.2 Coupled dataflow gradient: Scry(n) -> CountBag -> GainResource("lexninja:kela")
+    var scryBagSolo = new SsaValue("%sb_solo", SsaType.CardBag);
+    var soloScry = new SsaCard(
+        new CardShell("m30_scry_solo", "单纯预见", "Solo Scry", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        envOther30,
+        SsaRegion.FromOps(new CustomOp("watcher", "scry",
+            new Dictionary<string, IntExpr> { ["amount"] = new IntExpr.Const(3) },
+            new Dictionary<string, SsaValue>(), new Dictionary<string, string>(), Result: scryBagSolo)));
+    var scryBagChain = new SsaValue("%sb_chain", SsaType.CardBag);
+    var scryCntChain = new SsaValue("%sc_chain", SsaType.Int);
+    var chainedScryKela = new SsaCard(
+        new CardShell("m30_scry_kela", "预见蕾克拉", "Scry Kela", 1, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+        envOther30,
+        SsaRegion.FromOps(
+            new CustomOp("watcher", "scry",
+                new Dictionary<string, IntExpr> { ["amount"] = new IntExpr.Const(3) },
+                new Dictionary<string, SsaValue>(), new Dictionary<string, string>(), Result: scryBagChain),
+            new CountBagOp(scryBagChain, scryCntChain),
+            new GainResourceOp("lexninja:kela", new IntExpr.Var(scryCntChain))));
+
+    var soloSens = s30Graph.ComputeSensitivities(soloScry).Single();
+    var chainSens = s30Graph.ComputeSensitivities(chainedScryKela).Single();
+    Assert(chainSens.MarginalUp > soloSens.MarginalUp + 100.0,
+        $"Coupled Scry->Kela gradient ({chainSens.MarginalUp:F1}) must exceed solo Scry gradient ({soloSens.MarginalUp:F1}) via forward expected-value propagation.");
+
+    // 30.3 Threshold probability gradient: If(energy > 4) { GainBlock(16) } automatically discovers 4 -> 3 upgrade!
+    var enVal = new SsaValue("%en30", SsaType.Int);
+    var condVal = new SsaValue("%cond30", SsaType.Bool);
+    var gateCard = new SsaCard(
+        new CardShell("m30_gate", "高能屏障", "High Energy Guard", 1, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+        envOther30,
+        SsaRegion.FromOps(
+            new QueryResourceOp(new TargetExpr.PlayerSelf(), "energy", enVal),
+            new CompareIntOp(new IntExpr.Var(enVal), CompareOp.GreaterThan, new IntExpr.Const(4), condVal),
+            new IfOp(condVal, SsaRegion.FromOps(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(16), DamageProps.Powered)))));
+    var gateSens = s30Graph.ComputeSensitivities(gateCard);
+    var threshSens = gateSens.FirstOrDefault(s => s.Param.RewriteKind == "RelaxThreshold");
+    Assert(threshSens is not null && threshSens.BestUpgradeDirection == -1 && threshSens.BestUpgradeValue == 3 && threshSens.BestUpgradeGain > 150.0,
+        $"Expected CompareIntOp threshold gradient to relax 4->3 with >150 gain, got dir={threshSens?.BestUpgradeDirection}, gain={threshSens?.BestUpgradeGain:F1}.");
+
+    // 30.4 Unified lattice budget solver converges under-budget Scry(1) -> Kela upward into budget
+    var underScryKela = chainedScryKela with
+    {
+        Body = SsaRegion.FromOps(
+            new CustomOp("watcher", "scry",
+                new Dictionary<string, IntExpr> { ["amount"] = new IntExpr.Const(1) },
+                new Dictionary<string, SsaValue>(), new Dictionary<string, string>(), Result: scryBagChain),
+            new CountBagOp(scryBagChain, scryCntChain),
+            new GainResourceOp("lexninja:kela", new IntExpr.Var(scryCntChain)))
+    };
+    var targetRange = SsaBudgetEnvelope.RangeFor(CardRarity.Uncommon, 1.0, balanced: true);
+    Assert(s30Graph.TrySolveBudget(underScryKela, targetRange, balanced: true, out var solvedScry),
+        "SsaValuationGraph.TrySolveBudget must converge under-budget Scry(1)->Kela into Uncommon 1-cost range.");
+    var solvedAmt = ((IntExpr.Const)((CustomOp)solvedScry.Body.Operations[0]).IntArgs["amount"]).Value;
+    Assert(solvedAmt >= 4, $"Expected lattice solver to step Scry(1)->Kela upward to >=4, got {solvedAmt}.");
+
+    // 30.5 Gradient-driven upgrades automatically produce Scry 3->4 upgrade AND paired 2-param upgrades
+    var scryGradUpgs = s30Graph.GenerateGradientUpgradeCandidates(chainedScryKela);
+    Assert(scryGradUpgs.Any(u => u.RewriteKind == "CustomOpGradient" && u.Description.Contains("scry.amount") && u.EfficiencyGain >= 290.0),
+        "SsaValuationGraph must automatically generate CustomOpGradient upgrade (dV>=290) for coupled Scry->Kela.");
+    var scryUpgs = s30Upg.GenerateCandidates(chainedScryKela);
+    Assert(scryUpgs.Any(u => u.UpgradedCard.Body.Operations[0] is CustomOp { IntArgs: var ia } && ia["amount"] is IntExpr.Const { Value: > 3 }),
+        "SsaUpgradeRewriter must surface Scry->Kela amount upgrade.");
+    var dmgBlkCard = new SsaCard(
+        new CardShell("m30_db", "攻防兼备", "Strike Guard", 1, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], []),
+        envEnemy30,
+        SsaRegion.FromOps(
+            new DealDamageOp(new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor)), new IntExpr.Const(5), new IntExpr.Const(1), DamageProps.Powered),
+            new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(5), DamageProps.Powered)));
+    var gradUpgs = s30Graph.GenerateGradientUpgradeCandidates(dmgBlkCard);
+    Assert(gradUpgs.Any(u => u.RewriteKind == "PairedGradientUpgrade"),
+        "SsaValuationGraph must automatically synthesize paired 2-parameter gradient upgrades (Damage & Block).");
+
+    Console.WriteLine($"[Section 30] Unified Valuation Graph OK: P(energy>4)={pGt4:F2}->P(>3)={pGt3:F2} (dV=+{threshSens!.BestUpgradeGain:F0}), Scry->Kela dV={chainSens.MarginalUp:F0} vs solo={soloSens.MarginalUp:F0}, LatticeSolve 1->{solvedAmt}.");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 if (args.Contains("--dump-pool"))
 {
@@ -6040,7 +6146,11 @@ file sealed class NonReplaceableRegionMockHandler : ICustomOpHandler
 
 file sealed class WatcherScryMockHandler : ICustomOpHandler
 {
+    private static readonly IReadOnlyList<CustomIntArgSpec> Specs = [new("amount", Min: 1, Max: 8, ExpectedTypical: 3.0)];
+    public IReadOnlyList<CustomIntArgSpec>? GetIntArgSpecs(CustomOp op) => Specs;
     public (string Zh, string En)? DescribeResult(CustomOp op) => ("被丢弃的牌", "discarded cards");
+    public double? EstimateResultExpectation(CustomOp op, Func<IntExpr, double> evalInt) =>
+        (op.IntArgs.TryGetValue("amount", out var a) ? evalInt(a) : 2.0) * 0.45;
     public double EvaluateCost(CustomOp op, Func<SsaRegion, double> evalRegion, Func<IntExpr, double> evalInt) =>
         (op.IntArgs.TryGetValue("amount", out var a) ? evalInt(a) : 2.0) * 140.0;
     public string RenderChinese(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) =>

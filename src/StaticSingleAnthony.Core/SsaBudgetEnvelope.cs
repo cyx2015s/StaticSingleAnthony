@@ -10,6 +10,11 @@ public readonly record struct BudgetRange(double Min, double Center, double Max)
 /// </summary>
 public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
 {
+    private readonly SsaValuationGraph _valuationGraph = new(costModel.Registry, costModel);
+
+    /// <summary>Unified differentiable valuation graph backing lattice budget allocation.</summary>
+    public SsaValuationGraph ValuationGraph => _valuationGraph;
+
     public static BudgetRange RangeFor(CardRarity rarity, double effectiveCost, bool balanced = true)
     {
         var (zeroCenter, oneCenter) = rarity switch
@@ -184,6 +189,14 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
             && PassesHorizonEnvelope(after, range, balanced, slack: 1.08))
         {
             reconciled = candidate;
+            return true;
+        }
+
+        // Differentiable lattice solver handles coupled dataflow chains (e.g. Scry -> CountBag -> GainResource)
+        // and non-proportional discrete CustomIntArgSpec domains that multiplicative scaling cannot converge.
+        if (_valuationGraph.TrySolveBudget(candidate, range, balanced, out var graphSolved))
+        {
+            reconciled = graphSolved;
             return true;
         }
 

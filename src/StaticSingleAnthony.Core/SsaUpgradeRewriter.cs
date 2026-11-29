@@ -15,6 +15,11 @@ public sealed record UpgradeCandidate(
 /// </summary>
 public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostModel costModel)
 {
+    private readonly SsaValuationGraph _valuationGraph = new(registry, costModel);
+
+    /// <summary>Unified differentiable valuation graph backing gradient-driven upgrade sampling.</summary>
+    public SsaValuationGraph ValuationGraph => _valuationGraph;
+
     public IReadOnlyList<UpgradeCandidate> GenerateCandidates(SsaCard baseCard) =>
         GenerateCandidates(baseCard, learnedModel: null);
 
@@ -137,6 +142,26 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                 };
                 if (support > 0)
                     candidates[ci] = c with { EfficiencyGain = c.EfficiencyGain + Math.Min(120.0, support * 25.0) };
+            }
+        }
+
+        // 4. Unified gradient-driven upgrade directions from SsaValuationGraph:
+        // Always include CustomOp gradient steps (e.g. Scry(n) -> Kela, Ninjutsu cost) and add general
+        // gradient/paired steps when the card has few local rewrites.
+        var existingSigs = new HashSet<string>(
+            candidates.Select(c => $"{SsaCanonicalizer.RegionSignature(c.UpgradedCard.Body)}|{SsaCanonicalizer.RegionSignature(c.UpgradedCard.Passives)}|{SsaPrelude.GetDisplayEnergyCost(c.UpgradedCard)}|{string.Join(',', c.UpgradedCard.Shell.Keywords)}"),
+            StringComparer.Ordinal);
+        var hasCustomOps = baseCard.Body.Operations.Any(o => o is CustomOp) || baseCard.Passives.Operations.Any(o => o is CustomOp);
+        if (hasCustomOps || candidates.Count <= 2)
+        {
+            foreach (var gc in _valuationGraph.GenerateGradientUpgradeCandidates(baseCard))
+            {
+                if (!hasCustomOps || gc.RewriteKind is "CustomOpGradient" or "PairedGradientUpgrade" || candidates.Count <= 2)
+                {
+                    var sig = $"{SsaCanonicalizer.RegionSignature(gc.UpgradedCard.Body)}|{SsaCanonicalizer.RegionSignature(gc.UpgradedCard.Passives)}|{SsaPrelude.GetDisplayEnergyCost(gc.UpgradedCard)}|{string.Join(',', gc.UpgradedCard.Shell.Keywords)}";
+                    if (existingSigs.Add(sig))
+                        candidates.Add(gc);
+                }
             }
         }
 

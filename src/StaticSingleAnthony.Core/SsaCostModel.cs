@@ -96,8 +96,22 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
     private sealed class SymbolicEnv
     {
         public Dictionary<string, double> IntExpectation { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, double> IntStdDev { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, double> BoolProbability { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, double> BagCardinality { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, double> BagStdDev { get; } = new(StringComparer.Ordinal);
+
+        public void SetIntRv(string name, SsaRandomVar rv)
+        {
+            IntExpectation[name] = rv.Mean;
+            IntStdDev[name] = rv.StdDev;
+        }
+
+        public void SetBagRv(string name, SsaRandomVar rv)
+        {
+            BagCardinality[name] = Math.Max(0.0, rv.Mean);
+            BagStdDev[name] = Math.Max(0.0, rv.StdDev);
+        }
         public Dictionary<string, double> CardUnitValue { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, double> StateExpectation { get; } = new(StringComparer.Ordinal);
         public HashSet<string> FatalVars { get; } = new(StringComparer.Ordinal);
@@ -109,8 +123,10 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
         {
             var copy = new SymbolicEnv();
             foreach (var kv in IntExpectation) copy.IntExpectation[kv.Key] = kv.Value;
+            foreach (var kv in IntStdDev) copy.IntStdDev[kv.Key] = kv.Value;
             foreach (var kv in BoolProbability) copy.BoolProbability[kv.Key] = kv.Value;
             foreach (var kv in BagCardinality) copy.BagCardinality[kv.Key] = kv.Value;
+            foreach (var kv in BagStdDev) copy.BagStdDev[kv.Key] = kv.Value;
             foreach (var kv in CardUnitValue) copy.CardUnitValue[kv.Key] = kv.Value;
             foreach (var kv in StateExpectation) copy.StateExpectation[kv.Key] = kv.Value;
             foreach (var fv in FatalVars) copy.FatalVars.Add(fv);
@@ -632,35 +648,31 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     env.IntExpectation[q.Result.Name] = evAmtVal;
                     return 0.0;
                 }
-                env.IntExpectation[q.Result.Name] = registry.Stats.TryGetValue(q.StatId, out var statDesc)
-                    ? statDesc.ExpectedValue
-                    : 8.0;
+                env.SetIntRv(q.Result.Name, SsaRandomVar.FromExpected(
+                    registry.Stats.TryGetValue(q.StatId, out var statDesc) ? statDesc.ExpectedValue : 8.0, cv: 0.50));
                 return 0.0;
 
             case QueryResourceOp q:
-                env.IntExpectation[q.Result.Name] = registry.Resources.TryGetValue(q.ResourceId, out var rd)
-                    ? rd.ExpectedPoolAmount
-                    : 3.0;
+                env.SetIntRv(q.Result.Name, SsaRandomVar.FromExpected(
+                    registry.Resources.TryGetValue(q.ResourceId, out var rd) ? rd.ExpectedPoolAmount : 3.0, cv: 0.45));
                 return 0.0;
 
             case QueryPowerOp qp:
-                env.IntExpectation[qp.Result.Name] = registry.Powers.TryGetValue(qp.PowerId, out var qpd)
-                    ? qpd.ExpectedQueryAmount
-                    : 2.0;
+                env.SetIntRv(qp.Result.Name, SsaRandomVar.FromExpected(
+                    registry.Powers.TryGetValue(qp.PowerId, out var qpd) ? qpd.ExpectedQueryAmount : 2.0, cv: 0.55));
                 return 0.0;
 
             case QueryCounterOp qc:
-                env.IntExpectation[qc.Result.Name] = registry.Counters.TryGetValue(qc.CounterId, out var cDesc)
-                    ? cDesc.ExpectedValue
-                    : 1.5;
+                env.SetIntRv(qc.Result.Name, SsaRandomVar.FromExpected(
+                    registry.Counters.TryGetValue(qc.CounterId, out var cDesc) ? cDesc.ExpectedValue : 1.5, cv: 0.55));
                 return 0.0;
 
             case AddIntOp ai:
-                env.IntExpectation[ai.Result.Name] = EvalInt(ai.Left, env) + EvalInt(ai.Right, env);
+                env.SetIntRv(ai.Result.Name, SsaRandomVar.Add(EvalRandomVar(ai.Left, env), EvalRandomVar(ai.Right, env)));
                 return 0.0;
 
             case SubIntOp si:
-                env.IntExpectation[si.Result.Name] = EvalInt(si.Left, env) - EvalInt(si.Right, env);
+                env.SetIntRv(si.Result.Name, SsaRandomVar.Sub(EvalRandomVar(si.Left, env), EvalRandomVar(si.Right, env)));
                 return 0.0;
 
             case RequireResourceOp rr:
@@ -682,10 +694,10 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
 
             case RatioScaleOp r:
             {
-                var input = env.IntExpectation.GetValueOrDefault(r.Input.Name, 1.0);
-                // Smooth expected floor: preserve continuous sensitivity when Divisor shrinks (e.g. 10 -> 7)
-                // so that CostModel always sees 150/7 > 150/10 even on small numbers.
-                env.IntExpectation[r.Result.Name] = input * r.Multiplier / r.Divisor;
+                var inputRv = new SsaRandomVar(
+                    env.IntExpectation.GetValueOrDefault(r.Input.Name, 1.0),
+                    env.IntStdDev.GetValueOrDefault(r.Input.Name, 0.0));
+                env.SetIntRv(r.Result.Name, inputRv.Scale((double)r.Multiplier / r.Divisor));
                 return 0.0;
             }
 
@@ -701,18 +713,9 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     env.BoolProbability[c.Result.Name] = 0.18;
                     return 0.0;
                 }
-                var lhs = EvalInt(c.Left, env);
-                var rhs = EvalInt(c.Right, env);
-                // Logistic smooth probability around threshold so lowering a threshold smoothly increases probability
-                var diff = c.Op switch
-                {
-                    CompareOp.GreaterThan => lhs - (rhs + 0.5),
-                    CompareOp.GreaterOrEqual => lhs - rhs,
-                    CompareOp.LessThan => (rhs - 0.5) - lhs,
-                    CompareOp.LessOrEqual => rhs - lhs,
-                    _ => -Math.Abs(lhs - rhs)
-                };
-                env.BoolProbability[c.Result.Name] = 1.0 / (1.0 + Math.Exp(-0.6 * diff));
+                var lhsRv = EvalRandomVar(c.Left, env);
+                var rhsRv = EvalRandomVar(c.Right, env);
+                env.BoolProbability[c.Result.Name] = SsaRandomVar.CompareProbability(lhsRv, c.Op, rhsRv);
                 return 0.0;
             }
 
@@ -811,7 +814,9 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             }
 
             case CountBagOp cb:
-                env.IntExpectation[cb.Result.Name] = env.BagCardinality.GetValueOrDefault(cb.Bag.Name, 1.0);
+                env.SetIntRv(cb.Result.Name, new SsaRandomVar(
+                    env.BagCardinality.GetValueOrDefault(cb.Bag.Name, 1.0),
+                    env.BagStdDev.GetValueOrDefault(cb.Bag.Name, 0.7)));
                 return 0.0;
 
             case DealDamageOp d:
@@ -1228,17 +1233,31 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     : 400.0;
 
             case CustomOp cu:
-                if (cu.Result is { } cuRes && cu.Namespace == "sts2" && cu.Opcode == "shoot_arrow")
-                {
-                    var sd = cu.IntArgs.TryGetValue("damage", out var sdExpr) ? EvalInt(sdExpr, env) : 0.0;
-                    var sh = cu.IntArgs.TryGetValue("hits", out var shExpr) ? Math.Max(1.0, EvalInt(shExpr, env)) : 1.0;
-                    env.IntExpectation[cuRes.Name] = sd * sh;
-                }
                 if (!registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var handler))
                     return 400.0;
-                if (cu.Result is { Type: SsaType.Bool } flag
-                    && handler.EstimateBoolResultProbability(cu) is { } probability)
-                    env.BoolProbability[flag.Name] = Math.Clamp(probability, 0.0, 1.0);
+                if (cu.Result is { } cuRes)
+                {
+                    if (handler.EstimateResultExpectation(cu, e => EvalInt(e, env)) is { } expected)
+                    {
+                        switch (cuRes.Type)
+                        {
+                            case SsaType.CardBag:
+                                env.SetBagRv(cuRes.Name, new SsaRandomVar(Math.Max(0.0, expected), Math.Sqrt(Math.Max(0.25, Math.Max(0.0, expected) * 0.55))));
+                                break;
+                            case SsaType.Int:
+                                env.SetIntRv(cuRes.Name, SsaRandomVar.FromExpected(expected, cv: 0.45));
+                                break;
+                            case SsaType.Bool:
+                                env.BoolProbability[cuRes.Name] = Math.Clamp(expected, 0.0, 1.0);
+                                break;
+                        }
+                    }
+                    else if (cuRes.Type == SsaType.Bool
+                        && handler.EstimateBoolResultProbability(cu) is { } probability)
+                    {
+                        env.BoolProbability[cuRes.Name] = Math.Clamp(probability, 0.0, 1.0);
+                    }
+                }
                 return handler.EvaluateCost(cu, r => EvaluateRegion(r, env), e => EvalInt(e, env));
 
             default:
@@ -1264,6 +1283,16 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
 
     private bool HasPersistentCombatOps(SsaRegion region) =>
         region.Operations.Any(op => IsPersistentCombatOp(op) || op.ChildRegions().Any(c => HasPersistentCombatOps(c.Region)));
+
+    private static SsaRandomVar EvalRandomVar(IntExpr expr, SymbolicEnv env) => expr switch
+    {
+        IntExpr.Const c => SsaRandomVar.Deterministic(c.Value),
+        IntExpr.XParam => SsaRandomVar.FromExpected(ExpectedXValue, cv: 0.45),
+        IntExpr.Var v => new SsaRandomVar(
+            env.IntExpectation.GetValueOrDefault(v.Value.Name, 1.0),
+            env.IntStdDev.GetValueOrDefault(v.Value.Name, 0.5)),
+        _ => SsaRandomVar.Deterministic(1.0)
+    };
 
     private static double EvalInt(IntExpr expr, SymbolicEnv env) => expr switch
     {

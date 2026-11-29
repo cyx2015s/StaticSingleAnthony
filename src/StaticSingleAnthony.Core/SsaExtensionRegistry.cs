@@ -268,6 +268,14 @@ public interface ICustomOpHandler
     (string Zh, string En)? DescribeResult(CustomOp op) => null;
 
     double? EstimateBoolResultProbability(CustomOp op) => null;
+
+    /// <summary>
+    /// Optional forward expected-value propagation for <see cref="CustomOp.Result"/>:
+    /// returns expected cardinality for <see cref="SsaType.CardBag"/> (e.g., Scry(n) -> 0.45 * n),
+    /// expected integer mean for <see cref="SsaType.Int"/>, or probability for <see cref="SsaType.Bool"/>.
+    /// Automatically couples upstream CustomOp parameters to downstream dataflow consumers in <see cref="SsaValuationGraph"/>.
+    /// </summary>
+    double? EstimateResultExpectation(CustomOp op, Func<IntExpr, double> evalInt) => null;
     double HomeClauseWeight(CustomOp op) => 1.0;
     bool TargetsSingleEnemy(CustomOp op) => false;
     IReadOnlyList<CustomIntArgSpec> IntArgSpecs => [];
@@ -294,6 +302,12 @@ public sealed class ShootArrowCustomOpHandler : ICustomOpHandler
     public static readonly IReadOnlyList<string> FoolOnly = ["fool"];
     public IReadOnlyList<string>? AllowedCharacters => FoolOnly;
     public bool ProducesImmediateDamage => true;
+    public double? EstimateResultExpectation(CustomOp op, Func<IntExpr, double> evalInt)
+    {
+        var dmg = op.IntArgs.TryGetValue("damage", out var d) ? evalInt(d) : 0.0;
+        var hits = op.IntArgs.TryGetValue("hits", out var h) ? Math.Max(1.0, evalInt(h)) : 1.0;
+        return dmg * hits;
+    }
     public void CollectCoherenceTags(CustomOp op, ISet<string> provides, ISet<string> requires) => requires.Add("mechanic:arrow");
     public bool TargetsSingleEnemy(CustomOp op) =>
         op.TargetArgs is null
