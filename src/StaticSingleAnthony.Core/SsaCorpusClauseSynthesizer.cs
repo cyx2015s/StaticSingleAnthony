@@ -53,8 +53,13 @@ public sealed partial class SsaCorpusClauseBank
             foreach (var cu in card.Body.Operations.OfType<CustomOp>())
             {
                 if (cu.Regions is not { Count: > 0 }) continue;
+                var cuHandler = registry.CustomOps.GetValueOrDefault($"{cu.Namespace}:{cu.Opcode}");
+                if (cuHandler is { PreserveWhole: true }) continue;
+                var rSpecs = cuHandler?.GetRegionSpecs(cu);
                 foreach (var (rKey, reg) in cu.Regions)
                 {
+                    if (rSpecs?.FirstOrDefault(rs => string.Equals(rs.RegionKey, rKey, StringComparison.Ordinal)) is { Replaceable: false })
+                        continue;
                     SsaValue? intParam = null;
                     if (reg.Parameters.Count == 1 && reg.Parameters[0].Type == SsaType.Int)
                         intParam = reg.Parameters[0];
@@ -73,7 +78,7 @@ public sealed partial class SsaCorpusClauseBank
                 }
             }
 
-            foreach (var clause in SplitClosedClauses(card.Body, isPassive: false, card.Shell.Type, registry))
+            foreach (var clause in SplitClosedClauses(card.Body, isPassive: false, card.Shell.Type, registry, card.Shell.Id))
             {
                 foreach (var kw in card.Shell.Keywords)
                     bank.KeywordCountsByClause[(clause.SemanticKey, kw)] = bank.KeywordCountsByClause.GetValueOrDefault((clause.SemanticKey, kw)) + 1;
@@ -94,7 +99,7 @@ public sealed partial class SsaCorpusClauseBank
                 }
             }
 
-            foreach (var pClause in SplitClosedClauses(card.Passives, isPassive: true, card.Shell.Type, registry))
+            foreach (var pClause in SplitClosedClauses(card.Passives, isPassive: true, card.Shell.Type, registry, card.Shell.Id))
             {
                 if (seenPassive.Add(pClause.Signature))
                     bank.PassiveClauses.Add(pClause);
@@ -208,7 +213,7 @@ public sealed partial class SsaCorpusClauseBank
                         }
                     }
                 }
-                return new SynthesisBlueprint(pwrOps, [], CuratedId: $"corpus:event:{container.EventId}");
+                return new SynthesisBlueprint(pwrOps, [], CuratedId: $"corpus:event:{container.EventId}", SourceCardIds: payoff.SourceCardId is null ? [] : [payoff.SourceCardId], TraceSteps: [$"event-crossbreed:{container.EventId}"]);
             }
         }
 
@@ -311,6 +316,10 @@ public sealed partial class SsaCorpusClauseBank
 
         // Clause 1: temperature-scaled frequency + coherence supply/demand boost
         var first = PickClauseWeighted(candidates, prevKey: null, requestedType, rng, temperature, coherence, tracker, registry);
+        var traceSources = new List<string>();
+        var traceSteps = new List<string>();
+        if (first.SourceCardId is not null) traceSources.Add(first.SourceCardId);
+        traceSteps.Add($"clause1:{first.SemanticKey}");
         var ops = new List<SsaOp>(MutateClauseSlots(AlphaRename(first.Ops, fresh), requestedType, temperature, rng, registry, coherence, tracker, scopeCharacterId, this, fresh));
         var passives = new List<SsaOp>();
 
@@ -343,6 +352,8 @@ public sealed partial class SsaCorpusClauseBank
             if (avail.Count == 0) break;
             var next = PickClauseWeighted(avail, prevKey, requestedType, rng, temperature, coherence, tracker, registry);
             usedSigs.Add(next.Signature);
+            if (next.SourceCardId is not null) traceSources.Add(next.SourceCardId);
+            traceSteps.Add($"clause{step + 1}:{next.SemanticKey}");
             ops.AddRange(MutateClauseSlots(AlphaRename(next.Ops, fresh), requestedType, temperature, rng, registry, coherence, tracker, scopeCharacterId, this, fresh));
             prevKey = next.SemanticKey;
         }
@@ -370,7 +381,7 @@ public sealed partial class SsaCorpusClauseBank
 
         var forbidExhaust = ops.Any(o => o is MoveCardsOp { Cards.Name: "%self", Destination: ZoneId.Hand });
         var forceExhaust = !forbidExhaust && requestedType != CardType.Power && rarity >= CardRarity.Rare && ops.Count >= 4 && rng.Next(3) == 0;
-        return new SynthesisBlueprint(ops, passives, ForceExhaust: forceExhaust, ForbidExhaust: forbidExhaust, CuratedId: $"corpus:{first.SemanticKey}");
+        return new SynthesisBlueprint(ops, passives, ForceExhaust: forceExhaust, ForbidExhaust: forbidExhaust, CuratedId: $"corpus:{first.SemanticKey}", SourceCardIds: traceSources, TraceSteps: traceSteps);
     }
 
     /// <summary>

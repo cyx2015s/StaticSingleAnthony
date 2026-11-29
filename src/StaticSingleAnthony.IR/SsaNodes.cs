@@ -78,6 +78,10 @@ public sealed record SsaRegion(
 public abstract record SsaOp
 {
     public virtual SsaValue? Output => null;
+    public virtual IEnumerable<SsaValue> DefinedValues()
+    {
+        if (Output is { } o) yield return o;
+    }
     public virtual IEnumerable<SsaValue> ReferencedValues() { yield break; }
     public virtual IEnumerable<(string Name, SsaRegion Region)> ChildRegions() { yield break; }
     public virtual bool IsPure => false;
@@ -299,6 +303,11 @@ public sealed record DealDamageOp(
     public bool TargetsOwner() => Target is TargetExpr.PlayerSelf or TargetExpr.BoundActor { ActorVar.Name: "%player" };
 
     public override SsaValue? Output => DealtResult ?? FatalCountResult;
+    public override IEnumerable<SsaValue> DefinedValues()
+    {
+        if (DealtResult is not null) yield return DealtResult;
+        if (FatalCountResult is not null) yield return FatalCountResult;
+    }
     public override IEnumerable<SsaValue> ReferencedValues() => Ref(Target).Concat(Ref(Amount)).Concat(Ref(Hits));
 }
 

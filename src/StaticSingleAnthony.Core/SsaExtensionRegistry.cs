@@ -242,6 +242,15 @@ public sealed record CustomIntArgSpec(
     }
 }
 
+/// <summary>
+/// Declares whether a CustomOp child region may be replaced via corpus cross-breeding
+/// or have its internal slots mutated during synthesis.
+/// </summary>
+public sealed record CustomRegionSpec(
+    string RegionKey,
+    bool Replaceable = true,
+    bool AllowSlotMutation = true);
+
 public interface ICustomOpHandler
 {
     IReadOnlyList<string>? AllowedCharacters => null;
@@ -255,6 +264,8 @@ public interface ICustomOpHandler
     IReadOnlyList<CustomIntArgSpec> IntArgSpecs => [];
     IReadOnlyList<CustomIntArgSpec>? GetIntArgSpecs(CustomOp op) => IntArgSpecs;
     void CollectCoherenceTags(CustomOp op, ISet<string> provides, ISet<string> requires) { }
+    bool PreserveWhole => false;
+    IReadOnlyList<CustomRegionSpec>? GetRegionSpecs(CustomOp op) => null;
     double EvaluateCost(CustomOp op, Func<SsaRegion, double> evalRegion, Func<IntExpr, double> evalInt);
     string RenderChinese(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion);
     string RenderEnglish(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion);

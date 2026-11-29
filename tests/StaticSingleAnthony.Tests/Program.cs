@@ -5616,6 +5616,96 @@ Console.WriteLine("\n=== 27. Phase 1 Type & Trait System Verification ===");
     Console.WriteLine("[Section 27] Phase 1 Traits OK: ResourceDescriptor(IsPersistentSlot/Coherence/Scale), CustomOp(CollectCoherenceTags/Mutable=false), SsaOpRewriter/SsaAlphaRenamer/SsaOpInspector.");
 }
 
+// =========================================================================
+// 28. Step 1 (DealDamageOp.DealtResult + DefinedValues + SynthesisTrace) & Step 2 (CustomRegionSpec / PreserveWhole)
+// =========================================================================
+Console.WriteLine("\n=== 28. Multi-Output DefinedValues/DealtResult, SynthesisTrace & CustomOp Decomposition Contract ===");
+{
+    var s28Reg = SsaExtensionRegistry.CreateWithBuiltIns();
+    s28Reg.RegisterCustomOp("modlock", "atomic_rider", new PreserveWholeMockHandler());
+    s28Reg.RegisterCustomOp("modlock", "fixed_region", new NonReplaceableRegionMockHandler());
+    var s28Cost = new SsaCostModel(s28Reg);
+    var envEnemy = SsaCard.DefaultEnvironment(TargetMode.SingleEnemy);
+    var envOther = SsaCard.DefaultEnvironment(TargetMode.Other);
+
+    // 28.1 DealDamageOp dual outputs (DealtResult + FatalCountResult) unified via DefinedValues() and AlphaRenamer
+    var dealtVal = new SsaValue("%dealt", SsaType.Int);
+    var fatalVal = new SsaValue("%fatal", SsaType.Int);
+    var dmgOp = new DealDamageOp(
+        new TargetExpr.SelectedEnemy(new("%target", SsaType.Actor)),
+        new IntExpr.Const(10), new IntExpr.Const(1), DamageProps.Powered,
+        DealtResult: dealtVal, FatalCountResult: fatalVal);
+    var definedNames = dmgOp.DefinedValues().Select(v => v.Name).ToArray();
+    Assert(definedNames.Length == 2 && definedNames.Contains("%dealt") && definedNames.Contains("%fatal"),
+        $"DealDamageOp.DefinedValues() must enumerate both DealtResult and FatalCountResult, got [{string.Join(',', definedNames)}].");
+
+    var dualOps = new SsaOp[]
+    {
+        dmgOp,
+        new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Var(dealtVal), DamageProps.Powered),
+        new GainResourceOp("energy", new IntExpr.Var(fatalVal))
+    };
+    var dualClauses = SsaCorpusClauseBank.SplitClosedClauses(SsaRegion.FromOps(dualOps), false, CardType.Attack, s28Reg, "TestDualOut");
+    Assert(dualClauses.Count == 1 && dualClauses[0].Ops.Count == 3 && dualClauses[0].SourceCardId == "TestDualOut",
+        $"SplitClosedClauses must keep DealtResult + FatalCountResult consumers in one closed clause (count={dualClauses.Count}).");
+
+    var rnIdx = 0;
+    var renamedDual = SsaCorpusClauseBank.AlphaRename(dualOps, p => $"%rn_{rnIdx++}_{p}");
+    var renamedDmg = (DealDamageOp)renamedDual[0];
+    var renamedBlk = (GainBlockOp)renamedDual[1];
+    var renamedEng = (GainResourceOp)renamedDual[2];
+    Assert(renamedDmg.DealtResult is not null && renamedDmg.DealtResult.Name != "%dealt"
+        && renamedBlk.Amount is IntExpr.Var bv && bv.Value.Name == renamedDmg.DealtResult.Name,
+        "SsaAlphaRenamer must rename DealDamageOp.DealtResult consistently with its downstream consumer.");
+    Assert(renamedDmg.FatalCountResult is not null && renamedDmg.FatalCountResult.Name != "%fatal"
+        && renamedEng.Amount is IntExpr.Var ev2 && ev2.Value.Name == renamedDmg.FatalCountResult.Name,
+        "SsaAlphaRenamer must rename DealDamageOp.FatalCountResult consistently with its downstream consumer.");
+    var dualCard = new SsaCard(
+        new CardShell("m28_dual", "双输出", "Dual Out", 1, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Rare, [], []),
+        envEnemy, SsaRegion.FromOps(renamedDual));
+    Assert(SsaValidator.Validate(dualCard).IsValid,
+        $"Alpha-renamed dual-output DealDamageOp card must pass SsaValidator: {string.Join("; ", SsaValidator.Validate(dualCard).Errors)}");
+
+    // 28.2 SynthesisTrace provenance on generated pool entries
+    var tracePool = new SsaSynthesizer(s28Reg, s28Cost, seed: 20261228, characterId: "ironclad", frequency: CharacterPoolProfile.Ironclad.Frequency!)
+        .GenerateCharacterPool(CharacterPoolProfile.Ironclad, balanced: true);
+    Assert(tracePool.Entries.All(e => e.Trace is not null && e.Trace.Steps.Count > 0),
+        "Every synthesized pool entry must attach a non-empty SynthesisTrace.");
+    Assert(tracePool.Entries.Any(e => e.Trace!.SourceCardIds.Count > 0),
+        "SynthesisTrace must record source corpus card IDs for provenance debugging.");
+
+    // 28.3 CustomOp PreserveWhole=true & CustomRegionSpec(Replaceable=false, AllowSlotMutation=false)
+    var atomicOp = new CustomOp("modlock", "atomic_rider",
+        new Dictionary<string, IntExpr> { ["repeat"] = new IntExpr.Const(2) },
+        new Dictionary<string, SsaValue>(),
+        new Dictionary<string, string>(),
+        Regions: new Dictionary<string, SsaRegion> { ["payoff"] = SsaRegion.FromOps(new ChannelOrbOp("lightning", new IntExpr.Const(1))) });
+    var fixedRegOp = new CustomOp("modlock", "fixed_region",
+        new Dictionary<string, IntExpr>(),
+        new Dictionary<string, SsaValue>(),
+        new Dictionary<string, string>(),
+        Regions: new Dictionary<string, SsaRegion> { ["payoff"] = SsaRegion.FromOps(new ChannelOrbOp("lightning", new IntExpr.Const(1))) });
+    var lockCard1 = new SsaCard(new CardShell("m28_l1", "锁整卡", "Lock1", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []), envOther, SsaRegion.FromOps(atomicOp));
+    var lockCard2 = new SsaCard(new CardShell("m28_l2", "锁区域", "Lock2", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []), envOther, SsaRegion.FromOps(fixedRegOp));
+    var lockBank = SsaCorpusClauseBank.BuildFrom(DefectCatalog.BuildAll().Concat([lockCard1, lockCard2]), s28Reg);
+    Assert(lockBank.CustomRegionContainers.All(c => c.TemplateOp.Namespace != "modlock"),
+        "PreserveWhole=true and Replaceable=false CustomOps must never be extracted into CustomRegionContainers.");
+
+    var rng28 = new Random(2028);
+    var vIdx = 0;
+    for (var i = 0; i < 30; i++)
+    {
+        var mut1 = SsaCorpusClauseBank.MutateClauseSlots([atomicOp], CardType.Skill, 1.8, rng28, s28Reg, crossBreedBank: lockBank, fresh: p => $"%m_{vIdx++}_{p}");
+        var mut2 = SsaCorpusClauseBank.MutateClauseSlots([fixedRegOp], CardType.Skill, 1.8, rng28, s28Reg, crossBreedBank: lockBank, fresh: p => $"%m_{vIdx++}_{p}");
+        Assert(((CustomOp)mut1[0]).Regions!["payoff"].Operations[0] is ChannelOrbOp { OrbId: "lightning" }
+            && ((IntExpr.Const)((CustomOp)mut1[0]).IntArgs["repeat"]).Value == 2,
+            "PreserveWhole=true CustomOp must remain completely untouched at T=1.8.");
+        Assert(((CustomOp)mut2[0]).Regions!["payoff"].Operations[0] is ChannelOrbOp { OrbId: "lightning" },
+            "CustomRegionSpec(Replaceable=false, AllowSlotMutation=false) must protect region from cross-breeding and slot mutation.");
+    }
+    Console.WriteLine($"[Section 28] Step 1 & Step 2 OK: DealDamageOp dual outputs renamed & validated, SynthesisTrace attached ({tracePool.Entries.Count}/{tracePool.Entries.Count}), PreserveWhole & CustomRegionSpec enforced.");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 if (args.Contains("--dump-pool"))
 {
@@ -5805,4 +5895,21 @@ file sealed class WatcherStanceTraitMockHandler : ICustomOpHandler
     public double EvaluateCost(CustomOp op, Func<SsaRegion, double> evalRegion, Func<IntExpr, double> evalInt) => 500.0;
     public string RenderChinese(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) => "进入愤怒。";
     public string RenderEnglish(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) => "Enter Wrath.";
+}
+
+file sealed class PreserveWholeMockHandler : ICustomOpHandler
+{
+    public bool PreserveWhole => true;
+    public double EvaluateCost(CustomOp op, Func<SsaRegion, double> evalRegion, Func<IntExpr, double> evalInt) => 600.0;
+    public string RenderChinese(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) => "锁定整体。";
+    public string RenderEnglish(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) => "Atomic.";
+}
+
+file sealed class NonReplaceableRegionMockHandler : ICustomOpHandler
+{
+    private static readonly IReadOnlyList<CustomRegionSpec> RSpecs = [new("payoff", Replaceable: false, AllowSlotMutation: false)];
+    public IReadOnlyList<CustomRegionSpec>? GetRegionSpecs(CustomOp op) => RSpecs;
+    public double EvaluateCost(CustomOp op, Func<SsaRegion, double> evalRegion, Func<IntExpr, double> evalInt) => 600.0;
+    public string RenderChinese(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) => "锁定区域。";
+    public string RenderEnglish(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) => "Locked region.";
 }

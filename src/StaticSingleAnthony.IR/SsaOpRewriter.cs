@@ -74,6 +74,7 @@ public abstract class SsaOpRewriter
             Target = MapTarget(d.Target),
             Amount = MapInt(d.Amount),
             Hits = MapInt(d.Hits),
+            DealtResult = d.DealtResult is null ? null : MapValue(d.DealtResult),
             FatalCountResult = d.FatalCountResult is null ? null : MapValue(d.FatalCountResult)
         },
         GainBlockOp g => g with { Target = MapTarget(g.Target), Amount = MapInt(g.Amount) },
@@ -194,8 +195,8 @@ public static class SsaOpInspector
             {
                 foreach (var r in CollectFreeVarRefs(inner))
                     if (!bound.Contains(r)) list.Add(r);
-                if (inner.Output is { } outVal)
-                    bound.Add(outVal.Name);
+                foreach (var defVal in inner.DefinedValues())
+                    bound.Add(defVal.Name);
             }
         }
         return list;

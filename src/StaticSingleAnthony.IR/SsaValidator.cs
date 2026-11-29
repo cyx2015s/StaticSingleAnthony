@@ -115,15 +115,10 @@ public static class SsaValidator
             foreach (var (_, child) in op.ChildRegions())
                 _ = ValidateRegion(child, childEnv, childStates, childDeferred, ref usedImmediateTarget, errors);
 
-            if (op.Output is { } output)
+            foreach (var output in op.DefinedValues())
             {
                 if (!env.TryAdd(output.Name, output.Type))
                     errors.Add($"SSA single-assignment violated: '{output.Name}' is defined more than once in scope.");
-            }
-            if (op is DealDamageOp { DealtResult: not null, FatalCountResult: { } fatalOut })
-            {
-                if (!env.TryAdd(fatalOut.Name, fatalOut.Type))
-                    errors.Add($"SSA single-assignment violated: '{fatalOut.Name}' is defined more than once in scope.");
             }
         }
         return env;

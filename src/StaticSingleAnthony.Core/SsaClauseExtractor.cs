@@ -16,7 +16,8 @@ public sealed record ExtractedSsaClause(
     bool HasCombatEvent,
     CardType SourceCardType,
     IReadOnlySet<string> Provides,
-    IReadOnlySet<string> Requires);
+    IReadOnlySet<string> Requires,
+    string? SourceCardId = null);
 
 public sealed record ExtractedEventContainer(
     string Signature,
@@ -71,7 +72,8 @@ public sealed partial class SsaCorpusClauseBank
         SsaRegion region,
         bool isPassive,
         CardType sourceType,
-        SsaExtensionRegistry registry)
+        SsaExtensionRegistry registry,
+        string? sourceCardId = null)
     {
         var ops = region.Operations;
         if (ops.Count == 0) return [];
@@ -89,7 +91,7 @@ public sealed partial class SsaCorpusClauseBank
                 if (defIndex.TryGetValue(used, out var producerIdx))
                     Union(producerIdx, i);
             }
-            if (ops[i].Output is { } outDef)
+            foreach (var outDef in ops[i].DefinedValues())
                 defIndex[outDef.Name] = i;
         }
 
@@ -125,7 +127,7 @@ public sealed partial class SsaCorpusClauseBank
                     }
                 }
                 if (!validClosed) break;
-                if (op.Output is { } outVal)
+                foreach (var outVal in op.DefinedValues())
                     localDefs.Add(outVal.Name);
             }
             if (!validClosed || HasEmptyRequiredChildRegion(clauseOps)) continue;
@@ -153,7 +155,7 @@ public sealed partial class SsaCorpusClauseBank
             result.Add(new ExtractedSsaClause(
                 sig, semKey, clauseOps, isPassive, usesTarget, usesSelf, usesEnergyX, usesStarX,
                 hasImmediateDmg, isPersistentPwr, hasCombatEvent,
-                sourceType, tags.Provides, tags.Requires));
+                sourceType, tags.Provides, tags.Requires, sourceCardId));
         }
 
         return result;

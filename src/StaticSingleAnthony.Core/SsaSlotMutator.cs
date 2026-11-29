@@ -298,22 +298,29 @@ public sealed partial class SsaCorpusClauseBank
 
             case CustomOp cu when cu.Regions is { Count: > 0 }:
             {
+                var cuHandler = registry.CustomOps.GetValueOrDefault($"{cu.Namespace}:{cu.Opcode}");
+                if (cuHandler is { PreserveWhole: true })
+                    return cu;
+                var rSpecs = cuHandler?.GetRegionSpecs(cu);
                 var nextRegions = new Dictionary<string, SsaRegion>(cu.Regions.Count, StringComparer.Ordinal);
                 foreach (var (rk, reg) in cu.Regions)
                 {
+                    var rSpec = rSpecs?.FirstOrDefault(rs => string.Equals(rs.RegionKey, rk, StringComparison.Ordinal));
+                    var canReplace = rSpec?.Replaceable ?? true;
+                    var canMutateSlots = rSpec?.AllowSlotMutation ?? true;
                     var regOps = reg.Operations.ToArray();
                     var regIntParam = reg.Parameters.Count == 1 && reg.Parameters[0].Type == SsaType.Int ? reg.Parameters[0] : null;
-                    if (crossBreedBank is not null && fresh is not null
+                    if (canReplace && crossBreedBank is not null && fresh is not null
                         && (reg.Parameters.Count == 0 || regIntParam is not null)
                         && temperature >= 0.85 && rng.NextDouble() < Math.Clamp(0.45 * temperature, 0.25, 0.72))
                     {
                         var swapped = TrySampleCrossBreedPayoff(crossBreedBank, cardType, temperature, rng, fresh, registry, coherence, tracker, scopeCharacterId);
                         if (swapped is { Length: > 0 } && !ContainsLifeLoss(swapped))
                             regOps = regIntParam is not null ? InjectIntParam(swapped, regIntParam, rng) : swapped;
-                        else
+                        else if (canMutateSlots)
                             regOps = MutateClauseSlots(regOps, cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId, sampleBank: sampleBank);
                     }
-                    else
+                    else if (canMutateSlots)
                     {
                         regOps = MutateClauseSlots(regOps, cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId, sampleBank: sampleBank);
                     }
@@ -323,7 +330,12 @@ public sealed partial class SsaCorpusClauseBank
             }
 
             case CustomOp leafCu when leafCu.IntArgs.Count > 0:
+            {
+                var cuHandler = registry.CustomOps.GetValueOrDefault($"{leafCu.Namespace}:{leafCu.Opcode}");
+                if (cuHandler is { PreserveWhole: true })
+                    return leafCu;
                 return MutateCustomOpIntArgs(leafCu, temperature, mutRate, rng, registry, sampleBank ?? crossBreedBank);
+            }
 
             case ForEachOp fe:
                 return fe with

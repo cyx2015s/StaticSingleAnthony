@@ -2,12 +2,23 @@ using StaticSingleAnthony.IR;
 
 namespace StaticSingleAnthony.Core;
 
+/// <summary>
+/// Lightweight provenance trace for debugging generated cards: records which source corpus cards
+/// supplied the clauses, structural rewrites/cross-breeding steps, and raw vs budget-reconciled values.
+/// </summary>
+public sealed record SynthesisTrace(
+    IReadOnlyList<string> SourceCardIds,
+    IReadOnlyList<string> Steps,
+    double RawEffectValue,
+    double ReconciledEffectValue);
+
 public sealed record SynthesizedPoolEntry(
     SsaCard BaseCard,
     SsaCard UpgradedCard,
     SsaPatternKind Pattern,
     CostEvaluation BaseEvaluation,
-    BudgetRange TargetBudget);
+    BudgetRange TargetBudget,
+    SynthesisTrace? Trace = null);
 
 public sealed record GeneratedPoolReport(
     IReadOnlyList<SynthesizedPoolEntry> Entries,
@@ -25,7 +36,9 @@ public sealed record SynthesisBlueprint(
     bool ForbidExhaust = false,
     bool ForbidRetain = false,
     bool ForceRetain = false,
-    string? CuratedId = null);
+    string? CuratedId = null,
+    IReadOnlyList<string>? SourceCardIds = null,
+    IReadOnlyList<string>? TraceSteps = null);
 
 public sealed class PoolVarietyState
 {
@@ -411,6 +424,7 @@ public sealed class SsaSynthesizer(
             var rawCard = new SsaCard(shell, env, SsaPrelude.FromShell(shell), SsaRegion.FromOps(bp.Passives.ToArray()), SsaRegion.FromOps(bp.Body.ToArray()));
             if (!SsaValidator.Validate(rawCard).IsValid) continue;
 
+            var rawVal = costModel.Evaluate(rawCard).NormalizedValue;
             if (!_budget.TryReconcile(rawCard, balanced, out var reconciled))
                 continue;
 
@@ -436,7 +450,12 @@ public sealed class SsaSynthesizer(
                 chosenCuratedId = bp.CuratedId;
                 var eval = costModel.Evaluate(reconciled);
                 var range = SsaBudgetEnvelope.RangeFor(rarity, SsaBudgetEnvelope.EffectiveBudgetCost(reconciled, costModel), balanced);
-                return new SynthesizedPoolEntry(reconciled, upgrades[0].UpgradedCard, pattern, eval, range);
+                var trace = new SynthesisTrace(
+                    bp.SourceCardIds ?? [],
+                    bp.TraceSteps ?? [],
+                    rawVal,
+                    eval.NormalizedValue);
+                return new SynthesizedPoolEntry(reconciled, upgrades[0].UpgradedCard, pattern, eval, range, trace);
             }
         }
         throw new InvalidOperationException($"Failed to synthesize a unique valid SSA card for {rarity}/{requestedType}.");
