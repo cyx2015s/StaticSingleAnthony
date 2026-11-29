@@ -73,7 +73,7 @@ public static class SsaVanillaAuditExporter
                 (StsCardKeyword.Sly, true) => "奇巧",
                 (StsCardKeyword.Unplayable, true) => "不能被打出",
                 (StsCardKeyword.Eternal, true) => "永恒",
-                _ => k.ToString()
+                _ => SsaSts2Executor.TryFormatStsKeyword(k, chinese, out var customName) ? customName : k.ToString()
             });
         }
         foreach (var t in tags)

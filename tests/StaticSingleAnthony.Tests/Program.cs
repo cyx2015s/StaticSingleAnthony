@@ -5191,6 +5191,70 @@ Console.WriteLine("\n=== 23. Temperature-Driven Sub-Clause Slot Mutation ===");
     Assert(sawPairedNonLightning && sawCrossOrb && sawUnrelatedCounterOrStat,
         $"At T=1.45, QueryCounterOp+ChannelOrbOp mutation must produce paired ({sawPairedNonLightning}), cross-orb ({sawCrossOrb}), AND unrelated event/stat ({sawUnrelatedCounterOrStat}) variants.");
 
+    // 23.4 Regression checks for self-unblockable phrasing, multiple-of-N ratio collapse, osty_alive boolean guard & custom keyword suppression
+    var selfDmgCard = new SsaCard(
+        new CardShell("t_self_dmg", "自伤", "Self Dmg", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(new DealDamageOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(10), new IntExpr.Const(1, false), DamageProps.Unblockable)));
+    Assert(s23Print.RenderChinese(selfDmgCard) == "失去10点生命。" && s23Print.RenderEnglish(selfDmgCard) == "Lose 10 HP.",
+        $"PlayerSelf unblockable damage must render as Lose HP, got: {s23Print.RenderChinese(selfDmgCard)}");
+    var selfDmgClauses = SsaCorpusClauseBank.SplitClosedClauses(selfDmgCard.Body, isPassive: false, CardType.Attack, s23Reg);
+    Assert(selfDmgClauses.All(c => !c.HasImmediateDamage),
+        "Self-damage clause must not set HasImmediateDamage = true.");
+
+    var modTestCard = new SsaCard(
+        new CardShell("t_mod3", "整除", "Mod3", 1, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new QueryCounterOp("skills_played_this_turn", new SsaValue("%cnt", SsaType.Int)),
+            new CompareIntOp(new IntExpr.Var(new SsaValue("%cnt", SsaType.Int)), CompareOp.GreaterThan, new IntExpr.Const(0, false), new SsaValue("%gt", SsaType.Bool)),
+            new IfOp(new SsaValue("%gt", SsaType.Bool), SsaRegion.FromOps(
+                new RatioScaleOp(new SsaValue("%cnt", SsaType.Int), 1, 3, new SsaValue("%s1", SsaType.Int)),
+                new RatioScaleOp(new SsaValue("%s1", SsaType.Int), 3, 1, new SsaValue("%s2", SsaType.Int)),
+                new CompareIntOp(new IntExpr.Var(new SsaValue("%cnt", SsaType.Int)), CompareOp.Equal, new IntExpr.Var(new SsaValue("%s2", SsaType.Int)), new SsaValue("%eq", SsaType.Bool)),
+                new IfOp(new SsaValue("%eq", SsaType.Bool), SsaRegion.FromOps(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(5), DamageProps.Powered)))))));
+    var modTestZh = s23Print.RenderChinese(modTestCard);
+    Assert(modTestZh.Contains("是3的倍数", StringComparison.Ordinal) && !modTestZh.Contains("每有1点每有3点", StringComparison.Ordinal),
+        $"Nested RatioScale(1/3)->RatioScale(3/1)==x must collapse to multiple-of-3, got: {modTestZh}");
+
+    var ostyAliveCard = new SsaCard(
+        new CardShell("t_osty_alive", "奥斯提活", "Osty Alive", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(
+            new QueryStatOp(new TargetExpr.PlayerSelf(), "osty_alive", new SsaValue("%oa", SsaType.Int)),
+            new CompareIntOp(new IntExpr.Var(new SsaValue("%oa", SsaType.Int)), CompareOp.GreaterThan, new IntExpr.Const(0, false), new SsaValue("%ok", SsaType.Bool)),
+            new IfOp(new SsaValue("%ok", SsaType.Bool), SsaRegion.FromOps(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(6), DamageProps.Powered)))));
+    var ostyAliveZh = s23Print.RenderChinese(ostyAliveCard);
+    Assert(ostyAliveZh.Contains("奥斯提存活", StringComparison.Ordinal) && !ostyAliveZh.Contains("是否存活大于0", StringComparison.Ordinal),
+        $"osty_alive > 0 must render cleanly as 奥斯提存活, got: {ostyAliveZh}");
+
+    var statMutOps = new SsaOp[]
+    {
+        new QueryStatOp(new TargetExpr.PlayerSelf(), "orb_count", new SsaValue("%oc", SsaType.Int)),
+        new RatioScaleOp(new SsaValue("%oc", SsaType.Int), 4, 1, new SsaValue("%dmg", SsaType.Int)),
+        new DealDamageOp(new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor)), new IntExpr.Var(new SsaValue("%dmg", SsaType.Int)), new IntExpr.Const(1, false), DamageProps.Powered)
+    };
+    var statMutRng = new Random(2029);
+    for (var i = 0; i < 80; i++)
+    {
+        var m = SsaCorpusClauseBank.MutateClauseSlots(statMutOps, CardType.Attack, temperature: 1.45, statMutRng, s23Reg);
+        Assert(!(m[0] is QueryStatOp { StatId: "osty_alive" }),
+            "MutateClauseSlots must never mutate a scaling query into boolean osty_alive.");
+    }
+
+    var supReg = SsaExtensionRegistry.CreateWithBuiltIns();
+    supReg.RegisterCustomKeyword(new("test:sup_kw", "科学忍具", "Science"));
+    var supCard = new SsaCard(
+        new CardShell("t_sup", "抑制测试", "Suppress Test", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], ["test:sup_kw"]),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(5), DamageProps.Powered)));
+    var supPrinter = new SsaPrettyPrinter(supReg);
+    var withoutSup = SsaCardDescriptionFormatter.FormatForSts2(supCard, supPrinter, supReg, chinese: true);
+    var withSup = SsaCardDescriptionFormatter.FormatForSts2(supCard, supPrinter, supReg, chinese: true,
+        suppressedCustomKeywords: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "test:sup_kw" });
+    Assert(withoutSup.Contains("科学忍具", StringComparison.Ordinal) && !withSup.Contains("科学忍具", StringComparison.Ordinal),
+        $"suppressedCustomKeywords must prevent duplicate keyword rendering (without={withoutSup}, with={withSup}).");
+
     // 23.3 Strict character scope guard: VanillaCurated Ironclad mutation must never leak Silent/Necrobinder debuffs
     var vulnOps = new SsaOp[]
     {

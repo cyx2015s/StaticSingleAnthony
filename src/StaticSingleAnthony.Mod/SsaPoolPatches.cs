@@ -11,6 +11,8 @@ using MegaCrit.Sts2.Core.Models.Cards;
 using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
 using MegaCrit.Sts2.Core.Multiplayer.Messages.Lobby;
+using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardLibrary;
 using MegaCrit.Sts2.Core.Nodes.Screens.RunHistoryScreen;
@@ -28,6 +30,7 @@ internal static class SsaPoolPatches
 {
     private static Harmony? _harmony;
     private static readonly HashSet<Type> PatchedCharacterTypes = new();
+    private static readonly HashSet<MethodInfo> PatchedCardPoolGetters = new();
     private static bool _isInitializingModelDb;
 
     internal static void InstallDynamicCharacterPatches(Harmony harmony)
@@ -42,10 +45,15 @@ internal static class SsaPoolPatches
         if (_harmony is null || characterType is null || !PatchedCharacterTypes.Add(characterType))
             return;
 
+        // Inherited RitsuLib ModCharacterTemplate<...> subclasses don't override get_CardPool();
+        // Harmony requires patching the declaring implementation method rather than the subclass view.
         var cardPoolGetter = AccessTools.PropertyGetter(characterType, nameof(CharacterModel.CardPool));
-        if (cardPoolGetter is not null)
+        var declaredGetter = cardPoolGetter?.DeclaringType is { } declaringType
+            ? (AccessTools.DeclaredPropertyGetter(declaringType, nameof(CharacterModel.CardPool)) ?? cardPoolGetter)
+            : cardPoolGetter;
+        if (declaredGetter is not null && PatchedCardPoolGetters.Add(declaredGetter))
         {
-            _harmony.Patch(cardPoolGetter,
+            _harmony.Patch(declaredGetter,
                 postfix: new HarmonyMethod(typeof(SsaPoolPatches), nameof(DynamicCharacterCardPoolPostfix)));
         }
         Log.Info($"[StaticSingleAnthony] Wired character pool hooks for '{characterType.Name}'.");
@@ -780,6 +788,40 @@ internal static class SsaPoolPatches
         {
             SsaLibraryContext.Depth = Math.Max(0, SsaLibraryContext.Depth - 1);
             return __exception;
+        }
+    }
+
+    [HarmonyPatch(typeof(NCardLibrary), "ShowCardDetail")]
+    internal static class CardLibraryShowDetailPatch
+    {
+        private static readonly FieldInfo? GridField = AccessTools.Field(typeof(NCardLibrary), "_grid");
+        private static readonly FieldInfo? LastHoveredField = AccessTools.Field(typeof(NCardLibrary), "_lastHoveredControl");
+        private static readonly FieldInfo? ViewUpgradesField = AccessTools.Field(typeof(NCardLibrary), "_viewUpgrades");
+
+        [HarmonyPrefix]
+        public static bool Prefix(NCardLibrary __instance, NCardHolder holder)
+        {
+            if (!ShouldShowSsaInLibrary || holder?.CardModel is not SsaCardModel)
+                return true;
+
+            var discovered = SaveManager.Instance.Progress.DiscoveredCards;
+            if (discovered.Contains(holder.CardModel.Id))
+                return true;
+
+            if (GridField?.GetValue(__instance) is not NCardLibraryGrid grid)
+                return true;
+
+            var list = grid.VisibleCards
+                .Where(c => c is SsaCardModel || discovered.Contains(c.Id))
+                .ToList();
+            var idx = list.IndexOf(holder.CardModel);
+            if (idx < 0)
+                return true;
+
+            LastHoveredField?.SetValue(__instance, holder);
+            var viewUpgrades = (ViewUpgradesField?.GetValue(__instance) as NLibraryStatTickbox)?.IsTicked ?? false;
+            NGame.Instance?.GetInspectCardScreen().Open(list, idx, viewUpgrades);
+            return false;
         }
     }
 

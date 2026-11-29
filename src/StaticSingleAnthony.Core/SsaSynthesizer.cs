@@ -594,7 +594,7 @@ public sealed class SsaSynthesizer(
     }
 
     private bool ContainsImmediateDamage(IReadOnlyList<SsaOp> ops) =>
-        ops.Any(op => op is DealDamageOp
+        ops.Any(op => (op is DealDamageOp d && d.Target is not TargetExpr.PlayerSelf)
             || (op is CustomOp cu && registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var ch) && ch.ProducesImmediateDamage)
             || (op is IfOp ifOp && (ContainsImmediateDamage(ifOp.Then.Operations) || (ifOp.Else is not null && ContainsImmediateDamage(ifOp.Else.Operations))))
             || (op is RepeatOp rep && ContainsImmediateDamage(rep.Body.Operations))

@@ -245,7 +245,7 @@ public sealed class SsaCorpusClauseBank
     }
 
     private static bool HasImmediateDamageOps(IReadOnlyList<SsaOp> ops, SsaExtensionRegistry registry) =>
-        ops.Any(op => op is DealDamageOp
+        ops.Any(op => (op is DealDamageOp d && d.Target is not TargetExpr.PlayerSelf)
             || (op is CustomOp cu && registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var ch) && ch.ProducesImmediateDamage)
             || (op is IfOp ifOp && (HasImmediateDamageOps(ifOp.Then.Operations, registry) || (ifOp.Else is not null && HasImmediateDamageOps(ifOp.Else.Operations, registry))))
             || (op is RepeatOp rep && HasImmediateDamageOps(rep.Body.Operations, registry))
@@ -862,7 +862,7 @@ public sealed class SsaCorpusClauseBank
                         var stats = registry.Stats.Values
                             .Where(st => st.AllowInSynthesis
                                 && !st.Id.StartsWith("target_", StringComparison.Ordinal)
-                                && st.Id is not ("hand_space" or "hp" or "max_hp" or "missing_hp" or "base_damage")
+                                && st.Id is not ("osty_alive" or "hand_space" or "hp" or "max_hp" or "missing_hp" or "base_damage")
                                 && SsaExtensionRegistry.IsAllowedForCharacter(st.AllowedCharacters, scopeCharacterId)
                                 && IsWithinExpectedValueBand(st.ExpectedValue, origExp, ratioBand))
                             .ToArray();
@@ -888,7 +888,7 @@ public sealed class SsaCorpusClauseBank
             }
 
             case QueryStatOp qs when qs.Target is TargetExpr.PlayerSelf
-                && qs.StatId is not ("hand_space" or "hp" or "max_hp" or "missing_hp" or "base_damage")
+                && qs.StatId is not ("osty_alive" or "hand_space" or "hp" or "max_hp" or "missing_hp" or "base_damage")
                 && registry.Stats.TryGetValue(qs.StatId, out var origStat)
                 && origStat.AllowInSynthesis:
             {
@@ -915,7 +915,7 @@ public sealed class SsaCorpusClauseBank
                     var stats = registry.Stats.Values
                         .Where(st => st.AllowInSynthesis
                             && !st.Id.StartsWith("target_", StringComparison.Ordinal)
-                            && st.Id is not ("hand_space" or "hp" or "max_hp" or "missing_hp" or "base_damage")
+                            && st.Id is not ("osty_alive" or "hand_space" or "hp" or "max_hp" or "missing_hp" or "base_damage")
                             && SsaExtensionRegistry.IsAllowedForCharacter(st.AllowedCharacters, scopeCharacterId)
                             && IsWithinExpectedValueBand(st.ExpectedValue, origExp, ratioBand))
                         .ToArray();

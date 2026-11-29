@@ -51,15 +51,17 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
         SsaCard card,
         bool includeBuiltInKeywords = true,
         bool highlightKeywords = false,
-        SsaCardPreviewMap? previewMap = null) =>
-        RenderCard(card, chinese: true, includeBuiltInKeywords, highlightKeywords, previewMap);
+        SsaCardPreviewMap? previewMap = null,
+        IReadOnlySet<string>? suppressedCustomKeywords = null) =>
+        RenderCard(card, chinese: true, includeBuiltInKeywords, highlightKeywords, previewMap, suppressedCustomKeywords);
 
     public string RenderEnglish(
         SsaCard card,
         bool includeBuiltInKeywords = true,
         bool highlightKeywords = false,
-        SsaCardPreviewMap? previewMap = null) =>
-        RenderCard(card, chinese: false, includeBuiltInKeywords, highlightKeywords, previewMap);
+        SsaCardPreviewMap? previewMap = null,
+        IReadOnlySet<string>? suppressedCustomKeywords = null) =>
+        RenderCard(card, chinese: false, includeBuiltInKeywords, highlightKeywords, previewMap, suppressedCustomKeywords);
 
     private static string Gold(string text, bool highlight) =>
         !highlight || string.IsNullOrEmpty(text) || text.StartsWith("[gold]", StringComparison.Ordinal)
@@ -71,7 +73,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
         bool chinese,
         bool includeBuiltInKeywords = true,
         bool highlightKeywords = false,
-        SsaCardPreviewMap? previewMap = null)
+        SsaCardPreviewMap? previewMap = null,
+        IReadOnlySet<string>? suppressedCustomKeywords = null)
     {
         var env = new Dictionary<string, ExprText>(StringComparer.Ordinal)
         {
@@ -114,6 +117,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
         }
         foreach (var ck in card.Shell.CustomKeywords)
         {
+            if (suppressedCustomKeywords is not null && suppressedCustomKeywords.Contains(ck))
+                continue;
             if (registry.CustomKeywords.TryGetValue(ck, out var ckd) && !ckd.ShowInCardTitleInsteadOfBody)
                 lines.Add(Gold(chinese ? ckd.ChineseName : ckd.EnglishName, highlightKeywords) + (chinese ? "。" : "."));
         }
@@ -345,12 +350,31 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         exprs[c.Result.Name] = new($"目标处于{G("扎穿")}状态", $"the enemy is {G("Impaled")}");
                         break;
                     }
+                    if (c.Left is IntExpr.Var lOsty
+                        && FindOpByResult(region, lOsty.Value.Name) is QueryStatOp { StatId: "osty_alive" }
+                        && c.Right is IntExpr.Const { Value: 0 }
+                        && c.Op is CompareOp.GreaterThan or CompareOp.Equal)
+                    {
+                        var alive = c.Op != CompareOp.Equal;
+                        exprs[c.Result.Name] = alive
+                            ? new($"{G("奥斯提")}存活", $"{G("Osty")} is alive")
+                            : new($"{G("奥斯提")}未存活", $"{G("Osty")} is dead");
+                        break;
+                    }
                     if (c.Left is IntExpr.Var lBoolStat
                         && FindOpByResult(region, lBoolStat.Value.Name) is QueryStatOp { StatId: "has_any_arrow" or "has_wah_or_ki" or "has_cho_or_ki" or "has_wah_or_cho" } qsBool
                         && c.Op == CompareOp.GreaterThan && c.Right is IntExpr.Const { Value: 0 }
                         && registry.Stats.TryGetValue(qsBool.StatId, out var qsBoolDesc))
                     {
                         exprs[c.Result.Name] = new($"你{qsBoolDesc.ChineseText}", qsBoolDesc.EnglishText);
+                        break;
+                    }
+                    if (c.Op == CompareOp.Equal
+                        && c.Left is IntExpr.Var clv && c.Right is IntExpr.Var crv
+                        && TryMatchMultiplePair(region, clv.Value.Name, crv.Value.Name, out var baseVarName, out var modDivisor))
+                    {
+                        var baseTxt = exprs.GetValueOrDefault(baseVarName, new(baseVarName, baseVarName));
+                        exprs[c.Result.Name] = new($"{baseTxt.Zh}是{modDivisor}的倍数", $"{baseTxt.En} is a multiple of {modDivisor}");
                         break;
                     }
                     var l = FmtInt(c.Left, exprs, chinese);
@@ -606,6 +630,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                             : FmtInt(d.Amount, exprs, chinese);
                         var line = d.Target switch
                         {
+                            TargetExpr.PlayerSelf when evStat => chinese ? "你失去等量生命。" : "Lose that much HP.",
+                            TargetExpr.PlayerSelf => chinese ? $"失去{uAmt}点生命。" : $"Lose {uAmt} HP.",
                             TargetExpr.AllEnemies when evStat => chinese ? "所有敌人失去等量生命。" : "ALL enemies lose that much HP.",
                             TargetExpr.AllEnemies => chinese ? $"所有敌人失去{uAmt}点生命。" : $"ALL enemies lose {uAmt} HP.",
                             TargetExpr.RandomEnemy => chinese ? $"随机一名敌人失去{uAmt}点生命。" : $"A random enemy loses {uAmt} HP.",
@@ -2021,6 +2047,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     "orb_count" => $"你每有{divisor}个充能球",
                     "unique_orb_count" => $"你每有{divisor}种充能球",
                     "other_cards_in_hand" => $"手牌中每有{divisor}张其他牌",
+                    "osty_alive" => "你当前拥有奥斯提",
                     "event_amount" => $"每消耗{divisor}点",
                     _ => $"每有{divisor}点{fallback.Zh}"
                 };
@@ -2030,6 +2057,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                 "orb_count" => divisor == 1 ? "for each Orb you have" : $"for every {divisor} Orbs you have",
                 "unique_orb_count" => divisor == 1 ? "for each unique Orb you have" : $"for every {divisor} unique Orbs you have",
                 "other_cards_in_hand" => divisor == 1 ? "for each other card in your hand" : $"for every {divisor} other cards in your hand",
+                "osty_alive" => "if Osty is alive",
                 "event_amount" => $"for each {divisor}",
                 _ => $"for every {divisor} {fallback.En}"
             };
@@ -2061,6 +2089,30 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 
     private static SsaOp? FindOpByResult(SsaRegion region, string name) =>
         region.Operations.FirstOrDefault(op => op.Output?.Name == name);
+
+    private static bool TryMatchMultiplePair(
+        SsaRegion region,
+        string leftVar,
+        string rightVar,
+        out string baseVar,
+        out int divisor)
+    {
+        foreach (var (candidateSum, candidateBase) in new[] { (rightVar, leftVar), (leftVar, rightVar) })
+        {
+            if (FindOpByResult(region, candidateSum) is RatioScaleOp { Divisor: 1, Multiplier: > 1 } outer
+                && FindOpByResult(region, outer.Input.Name) is RatioScaleOp { Multiplier: 1 } inner
+                && inner.Divisor == outer.Multiplier
+                && inner.Input.Name == candidateBase)
+            {
+                baseVar = candidateBase;
+                divisor = inner.Divisor;
+                return true;
+            }
+        }
+        baseVar = "";
+        divisor = 1;
+        return false;
+    }
 
     private static string FmtInt(IntExpr expr, IReadOnlyDictionary<string, ExprText> exprs, bool chinese) => expr switch
     {

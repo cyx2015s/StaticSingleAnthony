@@ -74,17 +74,18 @@ public static partial class SsaCardDescriptionFormatter
         bool highlightChanges = false,
         bool formatEnergyIcons = true,
         SsaCardPreviewMap? previewMap = null,
-        SsaCardPreviewMap? basePreviewMap = null)
+        SsaCardPreviewMap? basePreviewMap = null,
+        IReadOnlySet<string>? suppressedCustomKeywords = null)
     {
         var text = chinese
-            ? printer.RenderChinese(card, includeBuiltInKeywords, highlightKeywords: true, previewMap: previewMap)
-            : printer.RenderEnglish(card, includeBuiltInKeywords, highlightKeywords: true, previewMap: previewMap);
+            ? printer.RenderChinese(card, includeBuiltInKeywords, highlightKeywords: true, previewMap: previewMap, suppressedCustomKeywords: suppressedCustomKeywords)
+            : printer.RenderEnglish(card, includeBuiltInKeywords, highlightKeywords: true, previewMap: previewMap, suppressedCustomKeywords: suppressedCustomKeywords);
 
         if (highlightChanges && baseCardForUpgradeDiff is not null)
         {
             var baseText = chinese
-                ? printer.RenderChinese(baseCardForUpgradeDiff, includeBuiltInKeywords, highlightKeywords: true, previewMap: basePreviewMap)
-                : printer.RenderEnglish(baseCardForUpgradeDiff, includeBuiltInKeywords, highlightKeywords: true, previewMap: basePreviewMap);
+                ? printer.RenderChinese(baseCardForUpgradeDiff, includeBuiltInKeywords, highlightKeywords: true, previewMap: basePreviewMap, suppressedCustomKeywords: suppressedCustomKeywords)
+                : printer.RenderEnglish(baseCardForUpgradeDiff, includeBuiltInKeywords, highlightKeywords: true, previewMap: basePreviewMap, suppressedCustomKeywords: suppressedCustomKeywords);
             if (!string.Equals(text, baseText, StringComparison.Ordinal))
                 text = ApplyUpgradeDiffHighlight(baseText, text, chinese);
         }

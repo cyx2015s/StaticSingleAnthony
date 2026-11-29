@@ -843,7 +843,8 @@ public static class SsaRunManager
             highlightChanges: highlightChanges,
             formatEnergyIcons: true,
             previewMap: previewMap,
-            basePreviewMap: basePreviewMap);
+            basePreviewMap: basePreviewMap,
+            suppressedCustomKeywords: SsaSts2Executor.GetCustomKeywordsWithNativeFlag());
 
     private static NCardPoolFilter? GetLibraryFilter(NCardLibrary library, string fieldName) =>
         HarmonyLib.AccessTools.Field(typeof(NCardLibrary), fieldName)?.GetValue(library) as NCardPoolFilter;

@@ -211,6 +211,31 @@ internal static class SsaSts2Executor
         }
     }
 
+    internal static HashSet<string> GetCustomKeywordsWithNativeFlag()
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (id, rt) in CustomKeywordRuntimes)
+        {
+            if (rt.Keyword is not null)
+                set.Add(id);
+        }
+        return set;
+    }
+
+    internal static bool TryFormatStsKeyword(StsCardKeyword kw, bool chinese, out string formatted)
+    {
+        foreach (var (id, rt) in CustomKeywordRuntimes)
+        {
+            if (rt.Keyword == kw && SsaRunManager.Registry.CustomKeywords.TryGetValue(id, out var desc))
+            {
+                formatted = chinese ? desc.ChineseName : desc.EnglishName;
+                return true;
+            }
+        }
+        formatted = "";
+        return false;
+    }
+
     internal static bool TryGetCustomKeywordTag(string keywordId, out CardTag tag)
     {
         if (CustomKeywordRuntimes.TryGetValue(keywordId, out var rt) && rt.Tag is { } mapped)
