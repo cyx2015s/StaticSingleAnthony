@@ -5388,6 +5388,126 @@ Console.WriteLine("\n=== 24. Empty-Region Guard & Generic Region-Container Cross
     Assert(sawDirectInject && sawRepeatInject,
         $"InjectIntParam must produce both direct-slot ({sawDirectInject}) and RepeatOp ({sawRepeatInject}) X bindings.");
     Console.WriteLine($"[Section 24.3] CustomOp Int-param must-use check & InjectIntParam (direct={sawDirectInject}, repeat={sawRepeatInject}) verified.");
+
+    // 24.4 CustomIntArgSpec: temperature-scaled domain exploration, bidirectional budget scaling, and multi-tier upgrades
+    var seenCosts = new HashSet<int>();
+    var specRng = new Random(202904);
+    var seedCost10 = MakeNinjutsu(10, false, new DealDamageOp(new TargetExpr.AllEnemies(new("%all_enemies", SsaType.EnemyGroup)), new IntExpr.Const(20), new IntExpr.Const(1, false), DamageProps.Powered));
+    for (var i = 0; i < 60; i++)
+    {
+        var mutated = SsaCorpusClauseBank.MutateClauseSlots([seedCost10], CardType.Attack, temperature: 1.45, specRng, s24Reg);
+        if (mutated[0] is CustomOp cu && cu.IntArgs["cost"] is IntExpr.Const cc)
+            seenCosts.Add(cc.Value);
+    }
+    Assert(seenCosts.Any(c => c is >= 5 and <= 9),
+        $"High-T CustomIntArgSpec mutation must explore unseen intermediate costs (got {{{string.Join(",", seenCosts.OrderBy(x => x))}}}).");
+
+    var env24 = new SsaBudgetEnvelope(s24Cost);
+    var underPayoffNj10 = new SsaCard(
+        new CardShell("m24_nj10_weak", "十费弱卡", "Weak NJ10", 1, CardType.Attack, TargetMode.Other, CardRarity.Common, [], []),
+        envOther, SsaRegion.FromOps(MakeNinjutsu(10, false, new DealDamageOp(new TargetExpr.AllEnemies(new("%all_enemies", SsaType.EnemyGroup)), new IntExpr.Const(15), new IntExpr.Const(1, false), DamageProps.Powered))));
+    if (env24.TryReconcile(underPayoffNj10, balanced: true, out var buffReconciled))
+    {
+        var newCost = ((IntExpr.Const)buffReconciled.Body.Operations.OfType<CustomOp>().First().IntArgs["cost"]).Value;
+        Assert(newCost < 10, $"Under-budget Ninjutsu 10 must scale cost downward (<10), got {newCost}.");
+    }
+
+    var upg24 = new SsaUpgradeRewriter(s24Reg, s24Cost);
+    var richNj10 = new SsaCard(
+        new CardShell("m24_nj10_rich", "十费大招", "Rich NJ10", 1, CardType.Attack, TargetMode.Other, CardRarity.Rare, [], []),
+        envOther, SsaRegion.FromOps(MakeNinjutsu(10, false, new DealDamageOp(new TargetExpr.AllEnemies(new("%all_enemies", SsaType.EnemyGroup)), new IntExpr.Const(24), new IntExpr.Const(1, false), DamageProps.Powered))));
+    var nj10Cands = upg24.GenerateCandidates(richNj10);
+    var reducedCosts = nj10Cands
+        .Select(c => c.UpgradedCard.Body.Operations.OfType<CustomOp>().FirstOrDefault()?.IntArgs.GetValueOrDefault("cost") as IntExpr.Const)
+        .Where(c => c is not null && c.Value < 10)
+        .Select(c => c!.Value)
+        .Distinct()
+        .OrderBy(v => v)
+        .ToArray();
+    Assert(reducedCosts.Any(c => c <= 7),
+        $"Ninjutsu 10 upgrade must offer multi-step reductions <= 7 (got [{string.Join(",", reducedCosts)}]).");
+    Console.WriteLine($"[Section 24.4] CustomIntArgSpec explored costs={{{string.Join(",", seenCosts.OrderBy(x => x))}}}, NJ10 upgrade cost targets=[{string.Join(",", reducedCosts)}]");
+}
+
+// =========================================================================
+// 25. CustomOp Numeric Distribution Auto-Learning, External CustomIntArgSpec & Proportional M3 Upgrades
+// =========================================================================
+Console.WriteLine("\n=== 25. CustomOp Auto Numeric Interpolation, External CustomIntArgSpec & Proportional M3 Upgrades ===");
+{
+    var s25Reg = SsaExtensionRegistry.CreateWithBuiltIns();
+    s25Reg.RegisterCustomOp("lexninja", "ninjutsu", new NinjutsuUnannotatedMockHandler());
+    var s25Cost = new SsaCostModel(s25Reg);
+    var s25Upg = new SsaUpgradeRewriter(s25Reg, s25Cost);
+    var env25 = SsaCard.DefaultEnvironment(TargetMode.Other);
+
+    static CustomOp MakeNj25(int cost, bool isX = false, int blk = 10) =>
+        new("lexninja", "ninjutsu",
+            new Dictionary<string, IntExpr> { ["cost"] = new IntExpr.Const(cost), ["repeat"] = new IntExpr.Const(1) },
+            new Dictionary<string, SsaValue>(),
+            new Dictionary<string, string> { ["x"] = isX ? "yes" : "no" },
+            Regions: new Dictionary<string, SsaRegion> { ["payoff"] = SsaRegion.FromOps(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(blk), DamageProps.Powered)) });
+
+    // 25.1 Zero-boilerplate auto-learning from discrete tiers {0, 1, 2, 3, 4, 10}
+    var tierCards = new[] { 0, 1, 2, 3, 4, 10 }.Select(c => new SsaCard(
+        new CardShell($"nj_t_{c}", $"忍术{c}", $"Nj{c}", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        env25, SsaRegion.FromOps(MakeNj25(c, blk: 6 + c * 2)))).ToArray();
+    var tierBank = SsaCorpusClauseBank.BuildFrom(tierCards, s25Reg);
+
+    // Low T (0.65): stays strictly in observed tiers {0,1,2,3,4,10}
+    var lowSet = new HashSet<int>();
+    var rng25 = new Random(2026);
+    var templateNj = MakeNj25(2);
+    for (var i = 0; i < 60; i++)
+        lowSet.Add(SsaCorpusClauseBank.SampleCustomIntArg(templateNj, "cost", 2, 0.65, rng25, s25Reg, tierBank));
+    Assert(lowSet.All(v => v is 0 or 1 or 2 or 3 or 4 or 10),
+        $"At T=0.65, auto-learned CustomIntArg must stay in observed tiers, got [{string.Join(',', lowSet.OrderBy(x => x))}].");
+
+    // High T (1.45): interpolates intermediate values 5..9 while staying inside [0, 10] and keeping constant repeat=1 unchanged
+    var hiSet = new HashSet<int>();
+    for (var i = 0; i < 200; i++)
+    {
+        hiSet.Add(SsaCorpusClauseBank.SampleCustomIntArg(templateNj, "cost", 2, 1.45, rng25, s25Reg, tierBank));
+        var repSample = SsaCorpusClauseBank.SampleCustomIntArg(templateNj, "repeat", 1, 1.45, rng25, s25Reg, tierBank);
+        Assert(repSample == 1, $"Constant corpus arg repeat=1 must not drift, got {repSample}.");
+    }
+    var interpCount = hiSet.Count(v => v is >= 5 and <= 9);
+    Assert(hiSet.All(v => v is >= 0 and <= 10) && interpCount >= 3,
+        $"At T=1.45, auto-learned CustomIntArg must interpolate tiers 5..9 within [0,10], got [{string.Join(',', hiSet.OrderBy(x => x))}].");
+
+    // 25.2 Proportional M3 upgrade diff learning + conditional rate (1 cost-reduction pair + 4 payoff-upgrade pairs)
+    var yiBase = new SsaCard(new CardShell("yi_b", "一字切", "YiCut", 1, CardType.Skill, TargetMode.Other, CardRarity.Basic, [], []), env25, SsaRegion.FromOps(MakeNj25(2, blk: 10)));
+    var yiUpg = new SsaCard(yiBase.Shell, env25, SsaRegion.FromOps(MakeNj25(1, blk: 10)));
+    var payoffPairs = new[] { 1, 2, 3, 4 }.Select(c =>
+    {
+        var b = new SsaCard(new CardShell($"p_b_{c}", "拳", "Hand", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []), env25, SsaRegion.FromOps(MakeNj25(c, blk: 8)));
+        var u = new SsaCard(b.Shell, env25, SsaRegion.FromOps(MakeNj25(c, blk: 12)));
+        return (b, u);
+    });
+    var diff25 = SsaUpgradeDiffModel.LearnFromPairs(new[] { (yiBase, yiUpg) }.Concat(payoffPairs));
+    var condRate = diff25.GetCustomOpConditionalRate("CustomOpDelta", "Custom:lexninja:ninjutsu:cost", "Custom:lexninja:ninjutsu");
+    Assert(Math.Abs(condRate - 0.2) < 1e-6, $"Expected conditional cost-upgrade rate 1/5=0.20, got {condRate:F2}.");
+    var propDelta8 = diff25.ComputeProportionalDelta("CustomOpDelta", "Custom:lexninja:ninjutsu:cost", 8);
+    Assert(propDelta8 <= -2, $"On cost=8, proportional M3 delta learned from 2->1 (-50%) must scale beyond -1, got {propDelta8}.");
+    var nj8Card = new SsaCard(new CardShell("nj_8", "忍术八", "Nj8", 1, CardType.Skill, TargetMode.Other, CardRarity.Rare, [], []), env25, SsaRegion.FromOps(MakeNj25(8, blk: 24)));
+    var upg8Cands = s25Upg.GenerateCandidates(nj8Card, diff25);
+    Assert(upg8Cands.Any(c => c.RewriteKind == "LearnedCustomOpProportionalDelta"),
+        $"Upgrading cost=8 Ninjutsu with M3 diff model must emit LearnedCustomOpProportionalDelta, got [{string.Join(',', upg8Cands.Select(c => c.RewriteKind))}].");
+
+    // 25.3 External CustomIntArgSpec override (PreferredValues + UpgradeDeltas + GetIntArgSpecs)
+    var specReg = SsaExtensionRegistry.CreateWithBuiltIns();
+    specReg.RegisterCustomOp("lexninja", "ninjutsu", new NinjutsuSpecMockHandler());
+    var specCost = new SsaCostModel(specReg);
+    var specUpg = new SsaUpgradeRewriter(specReg, specCost);
+    var specSamples = new HashSet<int>();
+    for (var i = 0; i < 80; i++)
+        specSamples.Add(SsaCorpusClauseBank.SampleCustomIntArg(templateNj, "cost", 2, 1.45, rng25, specReg, null));
+    Assert(specSamples.All(v => v is >= 1 and <= 6) && specSamples.Count >= 4,
+        $"External CustomIntArgSpec must constrain sampling to [1,6], got [{string.Join(',', specSamples.OrderBy(x => x))}].");
+    var specNj5 = new SsaCard(new CardShell("nj_s5", "忍术五", "Nj5", 1, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []), env25, SsaRegion.FromOps(MakeNj25(5, blk: 18)));
+    var specCands = specUpg.GenerateCandidates(specNj5, learnedModel: null);
+    Assert(specCands.Any(c => c.RewriteKind == "SpecCustomOpDelta" && c.Description.Contains("-2")),
+        $"External CustomIntArgSpec.UpgradeDeltas must emit SpecCustomOpDelta (-2), got [{string.Join(',', specCands.Select(c => $"{c.RewriteKind}:{c.Description}"))}].");
+    Console.WriteLine($"[Section 25] Auto-interp T=1.45 tiers=[{string.Join(',', hiSet.OrderBy(x => x))}] | M3 cost=8 proportional delta={propDelta8} (condRate={condRate:F2}) | Spec override=[{string.Join(',', specSamples.OrderBy(x => x))}]");
 }
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
@@ -5484,6 +5604,12 @@ file sealed class DashDrawCustomOpHandler : ICustomOpHandler
 
 file sealed class NinjutsuRegionMockHandler : ICustomOpHandler
 {
+    private static readonly CustomIntArgSpec[] Specs =
+    [
+        new("cost", 0, 10, ExpectedTypical: 2.0, IsCostLike: true, Step: 1, AppliesTo: op => op.SymbolArgs.GetValueOrDefault("x") != "yes")
+    ];
+    public IReadOnlyList<CustomIntArgSpec> IntArgSpecs => Specs;
+
     public double EvaluateCost(CustomOp op, Func<SsaRegion, double> evalRegion, Func<IntExpr, double> evalInt)
     {
         var isX = op.SymbolArgs.GetValueOrDefault("x") == "yes";
@@ -5518,4 +5644,42 @@ file sealed class NinjutsuRegionMockHandler : ICustomOpHandler
                 yield return ($"Ninjutsu_{rk}", desc, op with { Regions = new Dictionary<string, SsaRegion>(op.Regions, StringComparer.Ordinal) { ["payoff"] = rew } });
         }
     }
+}
+
+file sealed class NinjutsuUnannotatedMockHandler : ICustomOpHandler
+{
+    public double EvaluateCost(CustomOp op, Func<SsaRegion, double> evalRegion, Func<IntExpr, double> evalInt)
+    {
+        var payoff = op.Regions is not null && op.Regions.TryGetValue("payoff", out var r) ? evalRegion(r) : 0.0;
+        var cost = op.IntArgs.TryGetValue("cost", out var c) ? evalInt(c) : 0.0;
+        return Math.Max(100.0, payoff - cost * 150.0);
+    }
+    public string RenderChinese(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) =>
+        $"忍术{fmtInt(op.IntArgs["cost"])}：{renderRegion(op.Regions!["payoff"])}";
+    public string RenderEnglish(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) =>
+        $"Ninjutsu {fmtInt(op.IntArgs["cost"])}: {renderRegion(op.Regions!["payoff"])}";
+}
+
+file sealed class NinjutsuSpecMockHandler : ICustomOpHandler
+{
+    private static readonly IReadOnlyList<CustomIntArgSpec> Specs =
+    [
+        new CustomIntArgSpec("cost", Min: 1, Max: 6,
+            ExpectedTypical: 2.0,
+            PreferredValues: [(1, 2.0), (2, 4.0), (3, 3.0), (5, 1.5)],
+            InterpolationRate: 0.40,
+            UpgradeDeltas: [-1, -2])
+    ];
+    public IReadOnlyList<CustomIntArgSpec>? GetIntArgSpecs(CustomOp op) =>
+        op.SymbolArgs.GetValueOrDefault("x") == "yes" ? null : Specs;
+    public double EvaluateCost(CustomOp op, Func<SsaRegion, double> evalRegion, Func<IntExpr, double> evalInt)
+    {
+        var payoff = op.Regions is not null && op.Regions.TryGetValue("payoff", out var r) ? evalRegion(r) : 0.0;
+        var cost = op.IntArgs.TryGetValue("cost", out var c) ? evalInt(c) : 0.0;
+        return Math.Max(100.0, payoff - cost * 150.0);
+    }
+    public string RenderChinese(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) =>
+        $"忍术{fmtInt(op.IntArgs["cost"])}：{renderRegion(op.Regions!["payoff"])}";
+    public string RenderEnglish(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) =>
+        $"Ninjutsu {fmtInt(op.IntArgs["cost"])}: {renderRegion(op.Regions!["payoff"])}";
 }

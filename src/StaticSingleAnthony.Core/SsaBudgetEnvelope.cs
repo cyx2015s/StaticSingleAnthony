@@ -283,8 +283,48 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
                     StringComparer.Ordinal)
             },
             CustomOp cu when costModel.Registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var cuHandler) =>
-                cuHandler.TryScaleForBudget(cu, factor, ScaleRegion) ?? cu,
+                ScaleCustomOpWithSpecs(cuHandler.TryScaleForBudget(cu, factor, ScaleRegion) ?? cu, cu, cuHandler, factor),
             _ => op
         };
+    }
+
+    private static CustomOp ScaleCustomOpWithSpecs(
+        CustomOp scaled,
+        CustomOp original,
+        ICustomOpHandler handler,
+        double factor)
+    {
+        var specs = handler.GetIntArgSpecs(scaled) ?? handler.IntArgSpecs;
+        if (specs.Count == 0 || Math.Abs(factor - 1.0) < 0.04)
+            return scaled;
+
+        Dictionary<string, IntExpr>? nextArgs = null;
+        foreach (var spec in specs)
+        {
+            if (spec.AppliesTo is not null && !spec.AppliesTo(scaled))
+                continue;
+            if (!scaled.IntArgs.TryGetValue(spec.ArgName, out var sExpr)
+                || sExpr is not IntExpr.Const { Upgradable: true } sc)
+                continue;
+            // Respect custom scaling if TryScaleForBudget already modified this argument.
+            if (original.IntArgs.TryGetValue(spec.ArgName, out var oExpr) && !Equals(sExpr, oExpr))
+                continue;
+
+            var effFactor = spec.IsCostLike ? 1.0 / Math.Clamp(factor, 0.35, 2.5) : factor;
+            int rawTarget;
+            if (sc.Value == 0 && spec.IsCostLike && effFactor > 1.25)
+                rawTarget = spec.Step;
+            else
+                rawTarget = (int)Math.Round(sc.Value * effFactor);
+
+            var nextVal = spec.SnapValue(rawTarget);
+            if (nextVal == sc.Value)
+                continue;
+
+            nextArgs ??= new Dictionary<string, IntExpr>(scaled.IntArgs, StringComparer.Ordinal);
+            nextArgs[spec.ArgName] = sc with { Value = nextVal };
+        }
+
+        return nextArgs is null ? scaled : scaled with { IntArgs = nextArgs };
     }
 }

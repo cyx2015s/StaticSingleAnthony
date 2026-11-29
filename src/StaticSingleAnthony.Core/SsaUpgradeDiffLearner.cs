@@ -7,7 +7,11 @@ public sealed record LearnedUpgradePattern(
     string TargetKey,
     string Detail,
     int IntDelta = 0,
-    int SupportCount = 1);
+    int SupportCount = 1,
+    double RelativeDeltaSum = 0.0)
+{
+    public double AverageRelativeDelta => SupportCount > 0 ? RelativeDeltaSum / SupportCount : 0.0;
+}
 
 /// <summary>
 /// Learns structural and numeric card-upgrade rewrite patterns directly from (Base, Upgraded) SSA card pairs
@@ -16,6 +20,7 @@ public sealed record LearnedUpgradePattern(
 public sealed class SsaUpgradeDiffModel
 {
     public Dictionary<string, LearnedUpgradePattern> Patterns { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, int> CustomOpObservations { get; } = new(StringComparer.Ordinal);
     public int TrainedPairCount { get; private set; }
 
     public static SsaUpgradeDiffModel LearnFromPairs(IEnumerable<(SsaCard Base, SsaCard Upgraded)> pairs)
@@ -137,16 +142,22 @@ public sealed class SsaUpgradeDiffModel
                     break;
 
                 case (CustomOp bc, CustomOp uc) when bc.Namespace == uc.Namespace && bc.Opcode == uc.Opcode:
+                {
+                    var opKey = $"Custom:{bc.Namespace}:{bc.Opcode}";
+                    CustomOpObservations[opKey] = CustomOpObservations.GetValueOrDefault(opKey) + 1;
                     foreach (var (argName, bExpr) in bc.IntArgs)
                     {
                         if (uc.IntArgs.TryGetValue(argName, out var uExpr)
                             && bExpr is IntExpr.Const bi && uExpr is IntExpr.Const ui && ui.Value != bi.Value)
                         {
-                            Record("CustomOpDelta", $"Custom:{bc.Namespace}:{bc.Opcode}:{argName}",
-                                $"{bc.Namespace}:{bc.Opcode}.{argName} {ui.Value - bi.Value:+#;-#;0}", ui.Value - bi.Value);
+                            var delta = ui.Value - bi.Value;
+                            var rel = (double)delta / Math.Max(1, Math.Abs(bi.Value));
+                            Record("CustomOpDelta", $"{opKey}:{argName}",
+                                $"{bc.Namespace}:{bc.Opcode}.{argName} {delta:+#;-#;0}", delta, rel);
                         }
                     }
                     break;
+                }
             }
 
             // Recurse into matching child regions (IfOp Then/Else, ForEachOp, RepeatOp, OnEventOp, etc.)
@@ -166,12 +177,34 @@ public sealed class SsaUpgradeDiffModel
     public int GetSupport(string kind, string targetKey) =>
         Patterns.TryGetValue($"{kind}|{targetKey}", out var p) ? p.SupportCount : 0;
 
-    private void Record(string kind, string targetKey, string detail, int intDelta = 0)
+    public int ComputeProportionalDelta(string kind, string targetKey, int currentValue)
+    {
+        if (!Patterns.TryGetValue($"{kind}|{targetKey}", out var pat) || pat.IntDelta == 0)
+            return 0;
+        var rel = pat.AverageRelativeDelta;
+        if (Math.Abs(rel) < 1e-6) return pat.IntDelta;
+        var scaled = (int)Math.Round(Math.Abs(currentValue * rel) * 0.75);
+        return Math.Sign(pat.IntDelta) * Math.Max(1, scaled);
+    }
+
+    public double GetCustomOpConditionalRate(string kind, string targetKey, string opKey)
+    {
+        var sup = GetSupport(kind, targetKey);
+        if (sup <= 0) return 0.0;
+        var obs = Math.Max(sup, CustomOpObservations.GetValueOrDefault(opKey, sup));
+        return (double)sup / obs;
+    }
+
+    private void Record(string kind, string targetKey, string detail, int intDelta = 0, double relativeDelta = 0.0)
     {
         var key = $"{kind}|{targetKey}";
         if (Patterns.TryGetValue(key, out var existing))
-            Patterns[key] = existing with { SupportCount = existing.SupportCount + 1 };
+            Patterns[key] = existing with
+            {
+                SupportCount = existing.SupportCount + 1,
+                RelativeDeltaSum = existing.RelativeDeltaSum + relativeDelta
+            };
         else
-            Patterns[key] = new LearnedUpgradePattern(kind, targetKey, detail, intDelta, SupportCount: 1);
+            Patterns[key] = new LearnedUpgradePattern(kind, targetKey, detail, intDelta, SupportCount: 1, RelativeDeltaSum: relativeDelta);
     }
 }

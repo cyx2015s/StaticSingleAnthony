@@ -165,11 +165,62 @@ public interface ISnippetHandler
     string RenderEnglish(CallSnippetOp op, SsaExtensionRegistry registry, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion);
 }
 
+/// <summary>
+/// Declarative expected integer domain for an <see cref="ICustomOpHandler"/> <c>IntArgs</c> entry.
+/// Enables third-party mods to inform temperature-scaled slot mutation, bidirectional budget reconciliation,
+/// and proportional multi-tier upgrades without hardcoded host special cases.
+/// </summary>
+public sealed record CustomIntArgSpec(
+    string ArgName,
+    int Min,
+    int Max,
+    double ExpectedTypical = 2.0,
+    bool IsCostLike = false,
+    int[]? AllowedValues = null,
+    int Step = 1,
+    Func<CustomOp, bool>? AppliesTo = null,
+    IReadOnlyList<(int Value, double Weight)>? PreferredValues = null,
+    double InterpolationRate = 0.35,
+    IReadOnlyList<int>? UpgradeDeltas = null)
+{
+    public int[] ResolveDomain()
+    {
+        var step = Math.Max(1, Step);
+        if (AllowedValues is { Length: > 0 })
+        {
+            var filtered = AllowedValues.Where(v => v >= Min && v <= Max).Distinct().OrderBy(v => v).ToArray();
+            if (filtered.Length > 0) return filtered;
+        }
+        var lo = Math.Min(Min, Max);
+        var hi = Math.Max(Min, Max);
+        var list = new List<int>();
+        for (var v = lo; v <= hi; v += step)
+            list.Add(v);
+        if (list.Count == 0) list.Add(lo);
+        return list.ToArray();
+    }
+
+    public int SnapValue(int raw)
+    {
+        var domain = ResolveDomain();
+        var best = domain[0];
+        var bestDist = Math.Abs(raw - best);
+        for (var i = 1; i < domain.Length; i++)
+        {
+            var d = Math.Abs(raw - domain[i]);
+            if (d < bestDist) { best = domain[i]; bestDist = d; }
+        }
+        return best;
+    }
+}
+
 public interface ICustomOpHandler
 {
     IReadOnlyList<string>? AllowedCharacters => null;
     bool ProducesImmediateDamage => false;
     bool TargetsSingleEnemy(CustomOp op) => false;
+    IReadOnlyList<CustomIntArgSpec> IntArgSpecs => [];
+    IReadOnlyList<CustomIntArgSpec>? GetIntArgSpecs(CustomOp op) => IntArgSpecs;
     double EvaluateCost(CustomOp op, Func<SsaRegion, double> evalRegion, Func<IntExpr, double> evalInt);
     string RenderChinese(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion);
     string RenderEnglish(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion);

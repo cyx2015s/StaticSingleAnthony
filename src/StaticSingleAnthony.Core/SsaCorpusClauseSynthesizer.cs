@@ -46,6 +46,7 @@ public sealed class SsaCorpusClauseBank
     public List<ExtractedEventContainer> EventContainers { get; } = [];
     public List<ExtractedCustomRegionContainer> CustomRegionContainers { get; } = [];
     public SsaCorpusModel CorpusModel { get; } = new();
+    public Dictionary<string, List<int>> CustomIntArgSamples { get; } = new(StringComparer.Ordinal);
     public Dictionary<CardType, int> CardCountsByType { get; } = new();
     public Dictionary<(CardType Type, CardKeyword Keyword), int> KeywordCountsByType { get; } = new();
     public Dictionary<(string SemanticKey, CardKeyword Keyword), int> KeywordCountsByClause { get; } = new();
@@ -68,6 +69,7 @@ public sealed class SsaCorpusClauseBank
         foreach (var card in cards)
         {
             bank.CorpusModel.Ingest(card);
+            CollectCustomIntArgSamples(card.Body.Operations, bank.CustomIntArgSamples);
             bank.CardCountsByType[card.Shell.Type] = bank.CardCountsByType.GetValueOrDefault(card.Shell.Type) + 1;
             foreach (var kw in card.Shell.Keywords)
                 bank.KeywordCountsByType[(card.Shell.Type, kw)] = bank.KeywordCountsByType.GetValueOrDefault((card.Shell.Type, kw)) + 1;
@@ -746,7 +748,7 @@ public sealed class SsaCorpusClauseBank
                     {
                         [container.RegionKey] = finalRegion
                     };
-                    var wrappedOp = container.TemplateOp with { Regions = newRegions };
+                    var wrappedOp = MutateCustomOpIntArgs(container.TemplateOp with { Regions = newRegions }, temperature, Math.Clamp(0.45 * temperature, 0.25, 0.78), rng, registry, this);
                     var wrappedOps = new List<SsaOp> { wrappedOp };
                     // Optional companion clause on 2+ cost or Rare cards
                     if ((baseCost >= 1 || rarity >= CardRarity.Uncommon) && rng.Next(3) != 0)
@@ -918,7 +920,8 @@ public sealed class SsaCorpusClauseBank
         SsaFrequencyTracker? tracker = null,
         string? scopeCharacterId = null,
         SsaCorpusClauseBank? crossBreedBank = null,
-        Func<string, string>? fresh = null)
+        Func<string, string>? fresh = null,
+        SsaCorpusClauseBank? sampleBank = null)
     {
         if (registry is null || ops.Length == 0) return ops;
         var mutRate = Math.Clamp(0.42 * (temperature - 0.55), 0.0, 0.72);
@@ -940,10 +943,11 @@ public sealed class SsaCorpusClauseBank
             }
         }
 
+        var effSampleBank = sampleBank ?? crossBreedBank;
         var result = new SsaOp[ops.Length];
         for (var i = 0; i < ops.Length; i++)
         {
-            result[i] = MutateOpSlot(ops[i], cardType, temperature, mutRate, pairedOrbReplacement, rng, registry, coherence, tracker, scopeCharacterId, crossBreedBank, fresh);
+            result[i] = MutateOpSlot(ops[i], cardType, temperature, mutRate, pairedOrbReplacement, rng, registry, coherence, tracker, scopeCharacterId, crossBreedBank, fresh, effSampleBank);
         }
         return result;
     }
@@ -960,7 +964,8 @@ public sealed class SsaCorpusClauseBank
         SsaFrequencyTracker? tracker,
         string? scopeCharacterId,
         SsaCorpusClauseBank? crossBreedBank,
-        Func<string, string>? fresh)
+        Func<string, string>? fresh,
+        SsaCorpusClauseBank? sampleBank = null)
     {
         switch (op)
         {
@@ -1155,12 +1160,12 @@ public sealed class SsaCorpusClauseBank
                 }
                 else
                 {
-                    thenOps = MutateClauseSlots(thenOps, cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId);
+                    thenOps = MutateClauseSlots(thenOps, cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId, sampleBank: sampleBank);
                 }
                 return ifOp with
                 {
                     Then = ifOp.Then with { Operations = thenOps },
-                    Else = ifOp.Else is null ? null : ifOp.Else with { Operations = MutateClauseSlots(ifOp.Else.Operations.ToArray(), cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId) }
+                    Else = ifOp.Else is null ? null : ifOp.Else with { Operations = MutateClauseSlots(ifOp.Else.Operations.ToArray(), cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId, sampleBank: sampleBank) }
                 };
             }
 
@@ -1176,7 +1181,7 @@ public sealed class SsaCorpusClauseBank
                 }
                 else
                 {
-                    bodyOps = MutateClauseSlots(bodyOps, cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId);
+                    bodyOps = MutateClauseSlots(bodyOps, cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId, sampleBank: sampleBank);
                 }
                 return rep with
                 {
@@ -1199,26 +1204,197 @@ public sealed class SsaCorpusClauseBank
                         if (swapped is { Length: > 0 })
                             regOps = regIntParam is not null ? InjectIntParam(swapped, regIntParam, rng) : swapped;
                         else
-                            regOps = MutateClauseSlots(regOps, cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId);
+                            regOps = MutateClauseSlots(regOps, cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId, sampleBank: sampleBank);
                     }
                     else
                     {
-                        regOps = MutateClauseSlots(regOps, cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId);
+                        regOps = MutateClauseSlots(regOps, cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId, sampleBank: sampleBank);
                     }
                     nextRegions[rk] = reg with { Operations = regOps };
                 }
-                return cu with { Regions = nextRegions };
+                return MutateCustomOpIntArgs(cu with { Regions = nextRegions }, temperature, mutRate, rng, registry, sampleBank ?? crossBreedBank);
             }
+
+            case CustomOp leafCu when leafCu.IntArgs.Count > 0:
+                return MutateCustomOpIntArgs(leafCu, temperature, mutRate, rng, registry, sampleBank ?? crossBreedBank);
 
             case ForEachOp fe:
                 return fe with
                 {
-                    Body = fe.Body with { Operations = MutateClauseSlots(fe.Body.Operations.ToArray(), cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId) }
+                    Body = fe.Body with { Operations = MutateClauseSlots(fe.Body.Operations.ToArray(), cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId, sampleBank: sampleBank) }
                 };
 
             default:
                 return op;
         }
+    }
+
+    private static void CollectCustomIntArgSamples(IReadOnlyList<SsaOp> ops, Dictionary<string, List<int>> samples)
+    {
+        foreach (var op in ops)
+        {
+            if (op is CustomOp cu && cu.IntArgs.Count > 0)
+            {
+                foreach (var (argName, expr) in cu.IntArgs)
+                {
+                    if (expr is IntExpr.Const { Upgradable: true } ic)
+                    {
+                        if (argName == "cost" && string.Equals(cu.SymbolArgs.GetValueOrDefault("x"), "yes", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        var key = $"{cu.Namespace}:{cu.Opcode}:{argName}";
+                        if (!samples.TryGetValue(key, out var list))
+                        {
+                            list = [];
+                            samples[key] = list;
+                        }
+                        list.Add(ic.Value);
+                    }
+                }
+            }
+            foreach (var child in op.ChildRegions())
+                CollectCustomIntArgSamples(child.Region.Operations, samples);
+        }
+    }
+
+    private static CustomIntArgSpec? FindCustomIntArgSpec(CustomOp cu, string argName, SsaExtensionRegistry? registry)
+    {
+        if (registry is null || !registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var handler))
+            return null;
+        var specs = handler.GetIntArgSpecs(cu) ?? handler.IntArgSpecs;
+        return specs.FirstOrDefault(sp =>
+            string.Equals(sp.ArgName, argName, StringComparison.Ordinal)
+            && (sp.AppliesTo is null || sp.AppliesTo(cu)));
+    }
+
+    /// <summary>
+    /// Samples a numeric value for a CustomOp IntArg either from the mod's optional <see cref="CustomIntArgSpec"/>
+    /// (preferred discrete weights + step/domain-aware temperature interpolation around ExpectedTypical) or
+    /// automatically from the corpus's empirical observations with temperature-scaled discrete interpolation.
+    /// </summary>
+    public static int SampleCustomIntArg(
+        CustomOp cu,
+        string argName,
+        int origVal,
+        double temperature,
+        Random rng,
+        SsaExtensionRegistry? registry,
+        SsaCorpusClauseBank? bank)
+    {
+        if (argName == "cost" && string.Equals(cu.SymbolArgs.GetValueOrDefault("x"), "yes", StringComparison.OrdinalIgnoreCase))
+            return origVal;
+
+        var spec = FindCustomIntArgSpec(cu, argName, registry);
+        if (spec is not null)
+        {
+            var interpProb = Math.Clamp(spec.InterpolationRate * temperature, 0.0, 0.85);
+            if (spec.PreferredValues is { Count: > 0 } prefs && (temperature < 0.85 || rng.NextDouble() >= interpProb))
+            {
+                var invT = 1.0 / Math.Clamp(temperature, 0.25, 3.0);
+                var total = 0.0;
+                var ws = new double[prefs.Count];
+                for (var i = 0; i < prefs.Count; i++)
+                {
+                    ws[i] = Math.Pow(Math.Max(0.01, prefs[i].Weight), invT);
+                    total += ws[i];
+                }
+                var roll = rng.NextDouble() * total;
+                var acc = 0.0;
+                for (var i = 0; i < prefs.Count; i++)
+                {
+                    acc += ws[i];
+                    if (roll <= acc)
+                        return spec.SnapValue(prefs[i].Value);
+                }
+                return spec.SnapValue(prefs[^1].Value);
+            }
+
+            var domain = spec.ResolveDomain();
+            if (domain.Length <= 1)
+                return domain.Length == 1 ? domain[0] : origVal;
+
+            var denom = Math.Max(0.35, temperature);
+            var anchor = Math.Max(0.0, spec.ExpectedTypical) + 1.0;
+            var weights = new double[domain.Length];
+            var domTotal = 0.0;
+            for (var i = 0; i < domain.Length; i++)
+            {
+                var logDist = Math.Abs(Math.Log((Math.Max(0, domain[i]) + 1.0) / anchor));
+                weights[i] = Math.Max(0.02, Math.Exp(-logDist / denom));
+                domTotal += weights[i];
+            }
+
+            var domRoll = rng.NextDouble() * domTotal;
+            var domAcc = 0.0;
+            for (var i = 0; i < domain.Length; i++)
+            {
+                domAcc += weights[i];
+                if (domRoll <= domAcc)
+                    return domain[i];
+            }
+            return domain[^1];
+        }
+
+        var key = $"{cu.Namespace}:{cu.Opcode}:{argName}";
+        if (bank is null || !bank.CustomIntArgSamples.TryGetValue(key, out var observed) || observed.Count == 0)
+            return origVal;
+
+        var distinct = observed.Distinct().OrderBy(v => v).ToArray();
+        if (distinct.Length <= 1)
+            return origVal;
+
+        var autoInterpProb = Math.Clamp(0.45 * (temperature - 0.65), 0.0, 0.65);
+        if (temperature > 0.75 && rng.NextDouble() < autoInterpProb)
+        {
+            var i1 = rng.Next(distinct.Length);
+            var i2 = rng.Next(distinct.Length - 1);
+            if (i2 >= i1) i2++;
+            var lo = Math.Min(distinct[i1], distinct[i2]);
+            var hi = Math.Max(distinct[i1], distinct[i2]);
+            return rng.Next(lo, hi + 1);
+        }
+
+        return observed[rng.Next(observed.Count)];
+    }
+
+    private static CustomOp MutateCustomOpIntArgs(
+        CustomOp cu,
+        double temperature,
+        double mutRate,
+        Random rng,
+        SsaExtensionRegistry? registry,
+        SsaCorpusClauseBank? bank)
+    {
+        if (cu.IntArgs.Count == 0 || mutRate <= 0.0)
+            return cu;
+
+        Dictionary<string, IntExpr>? nextArgs = null;
+        foreach (var (argName, curExpr) in cu.IntArgs)
+        {
+            if (curExpr is not IntExpr.Const { Upgradable: true } curConst)
+                continue;
+            var spec = FindCustomIntArgSpec(cu, argName, registry);
+            if (spec is null)
+            {
+                // Built-in vanilla CustomOps manage numeric scaling via TryScaleForBudget; auto-learning targets unannotated 3rd-party ops.
+                if (string.Equals(cu.Namespace, "vanilla", StringComparison.Ordinal))
+                    continue;
+                // Avoid consuming RNG or mutating constant/unseen CustomOp IntArgs
+                var key = $"{cu.Namespace}:{cu.Opcode}:{argName}";
+                if (bank is null || !bank.CustomIntArgSamples.TryGetValue(key, out var obs) || obs.Distinct().Take(2).Count() <= 1)
+                    continue;
+            }
+            if (rng.NextDouble() >= mutRate)
+                continue;
+
+            var picked = SampleCustomIntArg(cu, argName, curConst.Value, temperature, rng, registry, bank);
+            if (picked == curConst.Value)
+                continue;
+
+            nextArgs ??= new Dictionary<string, IntExpr>(cu.IntArgs, StringComparer.Ordinal);
+            nextArgs[argName] = curConst with { Value = picked };
+        }
+
+        return nextArgs is null ? cu : cu with { IntArgs = nextArgs };
     }
 
     /// <summary>

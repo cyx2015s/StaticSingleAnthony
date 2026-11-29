@@ -60,25 +60,51 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
         {
             for (var i = 0; i < baseCard.Body.Operations.Count; i++)
             {
-                if (baseCard.Body.Operations[i] is CustomOp cu)
+                if (baseCard.Body.Operations[i] is not CustomOp cu)
+                    continue;
+                var specs = registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var cuHandler)
+                    ? (cuHandler.GetIntArgSpecs(cu) ?? cuHandler.IntArgSpecs)
+                    : null;
+
+                foreach (var (argName, argExpr) in cu.IntArgs)
                 {
-                    foreach (var (argName, argExpr) in cu.IntArgs)
+                    if (argExpr is not IntExpr.Const { Upgradable: true } ac)
+                        continue;
+
+                    var spec = specs?.FirstOrDefault(sp =>
+                        string.Equals(sp.ArgName, argName, StringComparison.Ordinal)
+                        && (sp.AppliesTo is null || sp.AppliesTo(cu)));
+                    var minVal = spec?.Min ?? 0;
+                    var maxVal = spec?.Max ?? int.MaxValue;
+                    var triedVals = new HashSet<int>();
+
+                    void EmitLearnedDelta(string kind, string label, int delta)
                     {
-                        var patKey = $"CustomOpDelta|Custom:{cu.Namespace}:{cu.Opcode}:{argName}";
-                        if (argExpr is IntExpr.Const { Upgradable: true } ac
-                            && learnedModel.Patterns.TryGetValue(patKey, out var pat)
-                            && pat.IntDelta != 0)
+                        if (delta == 0)
+                            return;
+                        var clamped = Math.Clamp(ac.Value + delta, minVal, maxVal);
+                        var nextVal = spec is not null ? spec.SnapValue(clamped) : clamped;
+                        if (nextVal == ac.Value || !triedVals.Add(nextVal))
+                            return;
+                        var nextArgs = new Dictionary<string, IntExpr>(cu.IntArgs, StringComparer.Ordinal)
                         {
-                            var nextArgs = new Dictionary<string, IntExpr>(cu.IntArgs, StringComparer.Ordinal)
-                            {
-                                [argName] = ac with { Value = Math.Max(0, ac.Value + pat.IntDelta) }
-                            };
-                            var nextOps = baseCard.Body.Operations.ToList();
-                            nextOps[i] = cu with { IntArgs = nextArgs };
-                            TryAdd("LearnedCustomOpDelta", pat.Detail,
-                                baseCard with { Body = baseCard.Body with { Operations = nextOps } },
-                                baseHorizonScore, candidates);
-                        }
+                            [argName] = ac with { Value = nextVal }
+                        };
+                        var nextOps = baseCard.Body.Operations.ToList();
+                        nextOps[i] = cu with { IntArgs = nextArgs };
+                        TryAdd(kind, label,
+                            baseCard with { Body = baseCard.Body with { Operations = nextOps } },
+                            baseHorizonScore, candidates);
+                    }
+
+                    var targetKey = $"Custom:{cu.Namespace}:{cu.Opcode}:{argName}";
+                    var patKey = $"CustomOpDelta|{targetKey}";
+                    if (learnedModel.Patterns.TryGetValue(patKey, out var pat) && pat.IntDelta != 0)
+                    {
+                        EmitLearnedDelta("LearnedCustomOpDelta", pat.Detail, pat.IntDelta);
+                        var propDelta = learnedModel.ComputeProportionalDelta("CustomOpDelta", targetKey, ac.Value);
+                        if (propDelta != 0 && propDelta != pat.IntDelta)
+                            EmitLearnedDelta("LearnedCustomOpProportionalDelta", $"{cu.Namespace}:{cu.Opcode}.{argName} {propDelta:+#;-#;0} (scaled)", propDelta);
                     }
                 }
             }
@@ -99,6 +125,7 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     "WidenSelectToAll" => learnedModel.GetSupport("WidenSelectToAll", "SelectCards:Hand"),
                     "AddKeyword" => learnedModel.GetSupport("AddKeyword", $"Keyword:{c.Description.TrimStart('+')}"),
                     "RemoveKeyword" => learnedModel.GetSupport("RemoveKeyword", $"Keyword:{c.Description.TrimStart('-')}"),
+                    "LearnedCustomOpDelta" or "LearnedCustomOpProportionalDelta" => ScoreLearnedCustomOpSupport(learnedModel, c.Description),
                     _ => 0
                 };
                 if (support > 0)
@@ -107,6 +134,19 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
         }
 
         return RankCandidatesForVariety(baseCard, currentCost, candidates);
+    }
+
+    private static int ScoreLearnedCustomOpSupport(SsaUpgradeDiffModel learnedModel, string description)
+    {
+        var sp = description.IndexOf(' ');
+        var head = sp > 0 ? description[..sp] : description;
+        var dot = head.IndexOf('.');
+        if (dot <= 0 || dot >= head.Length - 1)
+            return 0;
+        var opName = head[..dot];
+        var argName = head[(dot + 1)..];
+        return (int)Math.Round(4.0 * learnedModel.GetCustomOpConditionalRate(
+            "CustomOpDelta", $"Custom:{opName}:{argName}", $"Custom:{opName}"));
     }
 
     private static IReadOnlyList<UpgradeCandidate> RankCandidatesForVariety(
@@ -551,9 +591,62 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     break;
 
                 case CustomOp cu when registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var cuHandler):
+                {
+                    var specs = cuHandler.GetIntArgSpecs(cu) ?? cuHandler.IntArgSpecs;
+                    var emittedArgKeys = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var (rk, desc, rew) in cuHandler.GenerateUpgrades(cu, _ => []))
+                    {
                         EmitOpRewrite(rk, desc, rew);
+                        foreach (var spec in specs)
+                        {
+                            if (rew.IntArgs.TryGetValue(spec.ArgName, out var rExpr)
+                                && rExpr is IntExpr.Const rc)
+                            {
+                                emittedArgKeys.Add($"{spec.ArgName}:{rc.Value}");
+                            }
+                        }
+                    }
+                    foreach (var spec in specs)
+                    {
+                        if (spec.AppliesTo is not null && !spec.AppliesTo(cu))
+                            continue;
+                        if (!cu.IntArgs.TryGetValue(spec.ArgName, out var aExpr)
+                            || aExpr is not IntExpr.Const { Upgradable: true } ac)
+                            continue;
+
+                        if (spec.UpgradeDeltas is { Count: > 0 } specDeltas)
+                        {
+                            foreach (var d in specDeltas)
+                            {
+                                if (d == 0)
+                                    continue;
+                                var clamped = Math.Clamp(ac.Value + d, spec.Min, spec.Max);
+                                var targetVal = spec.SnapValue(clamped);
+                                if (targetVal == ac.Value || !emittedArgKeys.Add($"{spec.ArgName}:{targetVal}"))
+                                    continue;
+                                var nextArgs = new Dictionary<string, IntExpr>(cu.IntArgs, StringComparer.Ordinal)
+                                {
+                                    [spec.ArgName] = ac with { Value = targetVal }
+                                };
+                                EmitOpRewrite("SpecCustomOpDelta", $"{cu.Namespace}:{cu.Opcode}.{spec.ArgName} {d:+#;-#;0}", cu with { IntArgs = nextArgs });
+                            }
+                            continue;
+                        }
+
+                        foreach (var targetVal in EnumerateCustomArgUpgradeTargets(ac.Value, spec))
+                        {
+                            if (!emittedArgKeys.Add($"{spec.ArgName}:{targetVal}"))
+                                continue;
+                            var nextArgs = new Dictionary<string, IntExpr>(cu.IntArgs, StringComparer.Ordinal)
+                            {
+                                [spec.ArgName] = ac with { Value = targetVal }
+                            };
+                            var kind = spec.IsCostLike ? "CustomOpSpecReduce" : "CustomOpSpecBoost";
+                            EmitOpRewrite(kind, $"{cu.Opcode}.{spec.ArgName} {ac.Value}->{targetVal}", cu with { IntArgs = nextArgs });
+                        }
+                    }
                     break;
+                }
             }
 
             // Recurse into child regions
@@ -633,6 +726,47 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     }
                     break;
             }
+        }
+    }
+
+    private static IEnumerable<int> EnumerateCustomArgUpgradeTargets(int current, CustomIntArgSpec spec)
+    {
+        var step = Math.Max(1, spec.Step);
+        if (spec.IsCostLike)
+        {
+            if (current <= spec.Min)
+                yield break;
+
+            var maxDrop = Math.Max(step, (int)Math.Ceiling(current * 0.5));
+            var minAllowed = Math.Max(spec.Min, current - maxDrop);
+
+            var vSingle = spec.SnapValue(Math.Max(minAllowed, current - step));
+            if (vSingle < current) yield return vSingle;
+
+            if (current - spec.Min >= 2 * step)
+            {
+                var midDrop = Math.Max(2 * step, (int)Math.Round(current * 0.25));
+                var vMid = spec.SnapValue(Math.Max(minAllowed, current - midDrop));
+                if (vMid < current && vMid != vSingle) yield return vMid;
+            }
+            if (current - spec.Min >= 3 * step)
+            {
+                var highDrop = Math.Max(3 * step, (int)Math.Round(current * 0.40));
+                var vHigh = spec.SnapValue(Math.Max(minAllowed, current - highDrop));
+                if (vHigh < current && vHigh != vSingle) yield return vHigh;
+            }
+        }
+        else
+        {
+            if (current >= spec.Max)
+                yield break;
+
+            var delta = Math.Max(step, (int)Math.Ceiling(Math.Max(1, current) * 0.30));
+            var next = spec.SnapValue(Math.Min(spec.Max, current + delta));
+            if (next <= current)
+                next = spec.SnapValue(Math.Min(spec.Max, current + step));
+            if (next > current)
+                yield return next;
         }
     }
 
