@@ -4583,7 +4583,7 @@ Console.WriteLine("\n=== 17. 9 Decomposed Mechanics, HeavenlyDrill Pure SSA & Po
 
     // 17.3 FreeChaos synthesis coverage across 8 seeds for the newly added primitives
     int hitsUproar = 0, hitsAllForOne = 0, hitsThrash = 0, hitsNightmare = 0, hitsDecisions = 0, hitsNoReplay = 0, hitsPosFill = 0, hitsTarot = 0;
-    foreach (var seed in new[] { 11, 22, 33, 44, 55, 66, 77, 88 })
+    foreach (var seed in new[] { 11, 22, 33, 44, 55, 66, 77, 88, 99, 111, 122, 133 })
     {
         var chaosProf = CharacterPoolProfile.Ironclad with
         {
@@ -5275,6 +5275,121 @@ Console.WriteLine("\n=== 23. Temperature-Driven Sub-Clause Slot Mutation ===");
     Console.WriteLine($"[Section 23] Unrelated Counter/Stat mutation sample: {s23Print.RenderChinese(sampleUnrelated!).Replace("\n", " / ")}");
 }
 
+// =========================================================================
+// 24. Empty-Region Guard & Generic CustomOp.Regions / Control-Flow Container Cross-Breeding
+// =========================================================================
+Console.WriteLine("\n=== 24. Empty-Region Guard & Generic Region-Container Cross-Breeding (Ninjutsu N/X x Vanilla) ===");
+{
+    var s24Reg = SsaExtensionRegistry.CreateWithBuiltIns();
+    s24Reg.RegisterResource(new("lexninja:kela", "蕾克拉", "LexKela", ValuePerPoint: 360, ExpectedPoolAmount: 3.0));
+    s24Reg.RegisterCustomOp("lexninja", "ninjutsu", new NinjutsuRegionMockHandler());
+    var s24Cost = new SsaCostModel(s24Reg);
+    var s24Print = new SsaPrettyPrinter(s24Reg);
+    var envOther = SsaCard.DefaultEnvironment(TargetMode.Other);
+    var envEnemy = SsaCard.DefaultEnvironment(TargetMode.SingleEnemy);
+
+    static CustomOp MakeNinjutsu(int cost, bool isX, params SsaOp[] body) =>
+        new("lexninja", "ninjutsu",
+            new Dictionary<string, IntExpr> { ["cost"] = new IntExpr.Const(cost), ["repeat"] = new IntExpr.Const(1) },
+            new Dictionary<string, SsaValue>(),
+            new Dictionary<string, string> { ["x"] = isX ? "yes" : "no" },
+            Regions: new Dictionary<string, SsaRegion> { ["payoff"] = SsaRegion.FromOps(body) });
+
+    var emptyNinjutsuCard = new SsaCard(
+        new CardShell("lex_empty_nj", "暗魂空体", "Empty Ninjutsu", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        envOther, SsaRegion.FromOps(MakeNinjutsu(3, false))); // intentionally empty payoff!
+    var ninjutsu2Card = new SsaCard(
+        new CardShell("lex_nj2", "忍术二", "Ninjutsu 2", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        envOther, SsaRegion.FromOps(MakeNinjutsu(2, false, new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(8), DamageProps.Powered))));
+    var ninjutsuXCard = new SsaCard(
+        new CardShell("lex_njx", "忍术X", "Ninjutsu X", 1, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Uncommon, [], []),
+        envEnemy, SsaRegion.FromOps(MakeNinjutsu(0, true, new DealDamageOp(new TargetExpr.SelectedEnemy(new("%target", SsaType.Actor)), new IntExpr.Const(5), new IntExpr.Const(1), DamageProps.Powered))));
+
+    var allVanilla24 = IroncladCatalog.BuildAll()
+        .Concat(SilentCatalog.BuildAll())
+        .Concat(DefectCatalog.BuildAll())
+        .Concat(NecrobinderCatalog.BuildAll())
+        .Concat(RegentCatalog.BuildAll())
+        .Concat(FoolCatalog.BuildAll())
+        .Concat(ColorlessCatalog.BuildAll());
+    var mergedBank = SsaCorpusClauseBank.BuildFrom(allVanilla24.Concat([emptyNinjutsuCard, ninjutsu2Card, ninjutsuXCard]), s24Reg);
+
+    // 24.1 Empty-region clauses must NEVER enter BodyClauses, while valid CustomRegionContainers ARE extracted
+    Assert(mergedBank.BodyClauses.All(c => !SsaCorpusClauseBank.HasEmptyRequiredChildRegion(c.Ops)),
+        "SsaCorpusClauseBank.BodyClauses must never contain empty IfOp/RepeatOp/ForEachOp/CustomOp child regions.");
+    Assert(mergedBank.CustomRegionContainers.Count >= 3,
+        $"SsaCorpusClauseBank must extract all 3 CustomRegionContainers (including empty-source container shell), got {mergedBank.CustomRegionContainers.Count}.");
+
+    // 24.2 FreeChaos synthesis with LexNinja + all 566 vanilla cards must produce ZERO empty riders and cross-breed vanilla mechanics inside Ninjutsu N & X!
+    var chaosProfile24 = CharacterPoolProfile.Silent with
+    {
+        CharacterId = "lexninja",
+        Frequency = CharacterFrequencyConfig.Default with { FreedomMode = SynthesisFreedomMode.FreeChaos, StrictAllowlists = false }
+    };
+    var s24Synth = new SsaSynthesizer(s24Reg, s24Cost, seed: 20261224, characterId: "lexninja", frequency: chaosProfile24.Frequency);
+    var s24Report = s24Synth.GenerateCharacterPool(chaosProfile24, [emptyNinjutsuCard, ninjutsu2Card, ninjutsuXCard], balanced: true);
+    var ninjutsuCards = new List<SsaCard>();
+    var crossBredVanillaNinjutsu = new List<SsaCard>();
+    foreach (var e in s24Report.Entries)
+    {
+        Assert(!SsaCorpusClauseBank.HasEmptyRequiredChildRegion(e.BaseCard.Body.Operations),
+            $"Synthesized card must never have an empty child region: {s24Print.RenderChinese(e.BaseCard)}");
+        var riders = e.BaseCard.Body.Operations.OfType<CustomOp>().Where(c => c.Namespace == "lexninja" && c.Opcode == "ninjutsu").ToList();
+        if (riders.Count > 0)
+        {
+            ninjutsuCards.Add(e.BaseCard);
+            var hasVanillaInside = riders.Any(r => r.Regions!["payoff"].Operations.Any(op =>
+                op is ChannelOrbOp or EvokeOrbOp or InstantiateTokenOp or ModifyPowerOp or GainResourceOp or DrawCardsOp
+                    or ExhaustCardsOp or DiscardCardsOp or DealDamageOp or ApplyRuleOp or FilterZoneOp or MoveCardsOp
+                    or SelectCardsOp or SampleZoneOp or SamplePoolOp or CloneCardOp or UpgradeCardsOp or TransformCardsOp
+                    or CustomOp { Namespace: "sts2" }));
+            if (hasVanillaInside)
+                crossBredVanillaNinjutsu.Add(e.BaseCard);
+        }
+    }
+    Assert(ninjutsuCards.Count >= 5 && crossBredVanillaNinjutsu.Count >= 3,
+        $"FreeChaos Ninjutsu cards must cross-breed with vanilla mechanics (riders={ninjutsuCards.Count}, crossBred={crossBredVanillaNinjutsu.Count}).");
+    Console.WriteLine($"[Section 24] 0 empty regions across {s24Report.Entries.Count} cards | Ninjutsu riders={ninjutsuCards.Count}, cross-bred w/ vanilla={crossBredVanillaNinjutsu.Count}");
+    foreach (var sample in crossBredVanillaNinjutsu.Take(3))
+        Console.WriteLine($"[Section 24] Cross-bred sample: {s24Print.RenderChinese(sample).Replace("\n", " / ")}");
+
+    // 24.3 SsaValidator must-use Int parameter check on CustomOp.Regions + InjectIntParam direct/repeat binding
+    var xParam = new SsaValue("%x", SsaType.Int);
+    var unusedXCustom = new CustomOp("lexninja", "ninjutsu",
+        new Dictionary<string, IntExpr> { ["cost"] = new IntExpr.Const(0), ["repeat"] = new IntExpr.Const(1) },
+        new Dictionary<string, SsaValue>(),
+        new Dictionary<string, string> { ["x"] = "yes" },
+        Regions: new Dictionary<string, SsaRegion> { ["payoff"] = new SsaRegion([xParam], [new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(5), DamageProps.Powered)]) });
+    var badXCard = new SsaCard(
+        new CardShell("m24_bad_x", "废X", "Bad X", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        envOther, SsaRegion.FromOps(unusedXCustom));
+    Assert(!SsaValidator.Validate(badXCard).IsValid,
+        "SsaValidator must reject a CustomOp child region that declares an Int parameter %x without referencing it.");
+
+    var sawDirectInject = false;
+    var sawRepeatInject = false;
+    var injRng = new Random(2026);
+    var frostClause = new SsaOp[] { new ChannelOrbOp("frost", new IntExpr.Const(1)) };
+    for (var i = 0; i < 30; i++)
+    {
+        var boundOps = SsaCorpusClauseBank.InjectIntParam(frostClause, xParam, injRng);
+        if (boundOps[0] is ChannelOrbOp { Count: IntExpr.Var v } && v.Value.Name == "%x") sawDirectInject = true;
+        if (boundOps[0] is RepeatOp { Times: IntExpr.Var rv } && rv.Value.Name == "%x") sawRepeatInject = true;
+        var goodXCustom = unusedXCustom with
+        {
+            Regions = new Dictionary<string, SsaRegion> { ["payoff"] = new SsaRegion([xParam], boundOps) }
+        };
+        var goodXCard = new SsaCard(
+            new CardShell("m24_good_x", "好X", "Good X", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+            envOther, SsaRegion.FromOps(goodXCustom));
+        Assert(SsaValidator.Validate(goodXCard).IsValid,
+            $"InjectIntParam output must pass SsaValidator must-use check: {string.Join("; ", SsaValidator.Validate(goodXCard).Errors)}");
+    }
+    Assert(sawDirectInject && sawRepeatInject,
+        $"InjectIntParam must produce both direct-slot ({sawDirectInject}) and RepeatOp ({sawRepeatInject}) X bindings.");
+    Console.WriteLine($"[Section 24.3] CustomOp Int-param must-use check & InjectIntParam (direct={sawDirectInject}, repeat={sawRepeatInject}) verified.");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 if (args.Contains("--dump-pool"))
 {
@@ -5350,6 +5465,11 @@ file sealed class DashDrawCustomOpHandler : ICustomOpHandler
         return string.IsNullOrEmpty(thenTxt) ? $"Dash for {blk} Block." : $"Dash for {blk} Block, and {thenTxt}";
     }
 
+    public CustomOp? TryScaleForBudget(CustomOp op, double factor, Func<SsaRegion, double, SsaRegion> scaleRegion) =>
+        op.Regions is not null && op.Regions.TryGetValue("payoff", out var r)
+            ? op with { Regions = new Dictionary<string, SsaRegion>(op.Regions, StringComparer.Ordinal) { ["payoff"] = scaleRegion(r, factor) } }
+            : null;
+
     public IEnumerable<(string RewriteKind, string Description, CustomOp Rewritten)> GenerateUpgrades(
         CustomOp op,
         Func<SsaRegion, IEnumerable<(string RewriteKind, string Description, SsaRegion Rewritten)>> upgradeRegion)
@@ -5358,6 +5478,44 @@ file sealed class DashDrawCustomOpHandler : ICustomOpHandler
         {
             var next = new Dictionary<string, IntExpr>(op.IntArgs, StringComparer.Ordinal) { ["block"] = bc with { Value = bc.Value + 3 } };
             yield return ("BoostDashBlock", "Block +3", op with { IntArgs = next });
+        }
+    }
+}
+
+file sealed class NinjutsuRegionMockHandler : ICustomOpHandler
+{
+    public double EvaluateCost(CustomOp op, Func<SsaRegion, double> evalRegion, Func<IntExpr, double> evalInt)
+    {
+        var isX = op.SymbolArgs.GetValueOrDefault("x") == "yes";
+        var payoff = op.Regions is not null && op.Regions.TryGetValue("payoff", out var r) ? evalRegion(r) : 0.0;
+        var cost = op.IntArgs.TryGetValue("cost", out var c) ? evalInt(c) : 0.0;
+        return isX ? payoff * 2.2 - 350.0 : Math.Max(100.0, payoff - cost * 150.0);
+    }
+
+    public string RenderChinese(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion)
+    {
+        var isX = op.SymbolArgs.GetValueOrDefault("x") == "yes";
+        var cost = op.IntArgs.TryGetValue("cost", out var c) ? fmtInt(c) : "0";
+        var body = op.Regions is not null && op.Regions.TryGetValue("payoff", out var r) ? renderRegion(r) : "";
+        return isX ? $"忍术X：{body}" : $"忍术{cost}：{body}";
+    }
+
+    public string RenderEnglish(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion)
+    {
+        var isX = op.SymbolArgs.GetValueOrDefault("x") == "yes";
+        var cost = op.IntArgs.TryGetValue("cost", out var c) ? fmtInt(c) : "0";
+        var body = op.Regions is not null && op.Regions.TryGetValue("payoff", out var r) ? renderRegion(r) : "";
+        return isX ? $"Ninjutsu X: {body}" : $"Ninjutsu {cost}: {body}";
+    }
+
+    public IEnumerable<(string RewriteKind, string Description, CustomOp Rewritten)> GenerateUpgrades(
+        CustomOp op,
+        Func<SsaRegion, IEnumerable<(string RewriteKind, string Description, SsaRegion Rewritten)>> upgradeRegion)
+    {
+        if (op.Regions is not null && op.Regions.TryGetValue("payoff", out var r))
+        {
+            foreach (var (rk, desc, rew) in upgradeRegion(r))
+                yield return ($"Ninjutsu_{rk}", desc, op with { Regions = new Dictionary<string, SsaRegion>(op.Regions, StringComparer.Ordinal) { ["payoff"] = rew } });
         }
     }
 }

@@ -271,6 +271,20 @@ public static class SsaValidator
             case DrawUntilOp du when du.DrawnResult is not null && du.DrawnResult.Type != SsaType.CardBag:
                 errors.Add($"DrawUntilOp DrawnResult must be CardBag, got {du.DrawnResult.Type}.");
                 break;
+            case CustomOp cu when cu.Regions is { Count: > 0 }:
+                foreach (var (rKey, reg) in cu.Regions)
+                {
+                    foreach (var rp in reg.Parameters)
+                    {
+                        if (rp.Type == SsaType.Int
+                            && !rp.Name.StartsWith("%_", StringComparison.Ordinal)
+                            && !RegionReferencesValue(reg, rp.Name))
+                        {
+                            errors.Add($"CustomOp '{cu.Namespace}:{cu.Opcode}' region '{rKey}' declares Int parameter '{rp.Name}' which is never used.");
+                        }
+                    }
+                }
+                break;
             case TransformCardsOp tc:
                 if (tc.Cards.Type is not (SsaType.CardRef or SsaType.CardBag))
                     errors.Add($"TransformCardsOp target must be CardRef or CardBag, got {tc.Cards.Type}.");
@@ -310,4 +324,9 @@ public static class SsaValidator
         if (yieldOp.Value.Type != expectedType)
             errors.Add($"IfOp {branchName} yields {yieldOp.Value.Type}, expected {expectedType}.");
     }
+
+    private static bool RegionReferencesValue(SsaRegion region, string valueName) =>
+        region.Operations.Any(op =>
+            op.ReferencedValues().Any(v => v.Name == valueName)
+            || op.ChildRegions().Any(c => RegionReferencesValue(c.Region, valueName)));
 }

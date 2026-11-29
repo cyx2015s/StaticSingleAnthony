@@ -348,7 +348,7 @@ public sealed class SsaSynthesizer(
                 allowCurseDownside: tracker.FreedomMode == SynthesisFreedomMode.FreeChaos, tracker: tracker, scopeCharacterId: ScopeCharacterId(tracker))
                 ?? new SynthesisBlueprint([], []));
             var pattern = SsaCorpusClauseBank.InferPatternFromOps(bp.Body);
-            if (bp.Body.Count == 0 && bp.Passives.Count == 0)
+            if ((bp.Body.Count == 0 && bp.Passives.Count == 0) || SsaCorpusClauseBank.HasEmptyRequiredChildRegion(bp.Body) || SsaCorpusClauseBank.HasEmptyRequiredChildRegion(bp.Passives))
                 continue;
             if (requestedType == CardType.Power && !bp.Body.Any(costModel.IsPersistentCombatOp))
                 continue;
@@ -596,6 +596,7 @@ public sealed class SsaSynthesizer(
     private bool ContainsImmediateDamage(IReadOnlyList<SsaOp> ops) =>
         ops.Any(op => (op is DealDamageOp d && d.Target is not TargetExpr.PlayerSelf)
             || (op is CustomOp cu && registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var ch) && ch.ProducesImmediateDamage)
+            || (op is CustomOp cu2 && cu2.Regions is { Count: > 0 } && cu2.Regions.Values.Any(r => ContainsImmediateDamage(r.Operations)))
             || (op is IfOp ifOp && (ContainsImmediateDamage(ifOp.Then.Operations) || (ifOp.Else is not null && ContainsImmediateDamage(ifOp.Else.Operations))))
             || (op is RepeatOp rep && ContainsImmediateDamage(rep.Body.Operations))
             || (op is ForEachOp fe && ContainsImmediateDamage(fe.Body.Operations))
