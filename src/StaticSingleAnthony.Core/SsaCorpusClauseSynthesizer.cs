@@ -330,6 +330,25 @@ public sealed partial class SsaCorpusClauseBank
                 ? (rarity >= CardRarity.Rare && rng.Next(3) == 0 ? 2 : 1)
                 : (baseCost >= 2 || rarity >= CardRarity.Rare ? rng.Next(2, 4) : (rng.Next(3) == 0 ? 1 : 2));
 
+        // Organic cross-clause typed dataflow chaining: when Clause 1 naturally exposes a CardBag/Int TailOutput
+        // (or ends in DiscardCardsOp / ExhaustCardsOp) at FreeChaos temperature, pipe it into a typed payoff!
+        if (temperature >= 1.0 && targetClauses >= 2 && requestedType is CardType.Attack or CardType.Skill
+            && !hasEnergyX && !hasStarX && registry is not null
+            && (first.TailOutput is { Type: SsaType.CardBag or SsaType.Int } || ops[^1] is DiscardCardsOp or ExhaustCardsOp))
+        {
+            var chainRng = new Random(HashCode.Combine(first.Signature, ops.Count, baseCost, (int)rarity, coherence?.Supply.Count ?? 0));
+            string consumerTag = "";
+            var chainConsumer = chainRng.NextDouble() < 0.55
+                ? TryBuildDataflowConsumer(ops, requestedType, chainRng, registry, scopeCharacterId, fresh, out consumerTag)
+                : null;
+            if (chainConsumer is not null)
+            {
+                ops.AddRange(chainConsumer);
+                traceSteps.Add($"dataflow-chain:{first.SemanticKey}->{consumerTag}");
+                targetClauses = Math.Max(1, targetClauses - 1);
+            }
+        }
+
         var prevKey = first.SemanticKey;
         var usedSigs = new HashSet<string>(StringComparer.Ordinal) { first.Signature };
         var secondaryPool = requestedType switch
@@ -465,5 +484,360 @@ public sealed partial class SsaCorpusClauseBank
             if (roll <= acc) return pool[i];
         }
         return pool[^1];
+    }
+
+    private static List<SsaOp>? TryBuildDataflowConsumer(
+        List<SsaOp> producerOps,
+        CardType requestedType,
+        Random rng,
+        SsaExtensionRegistry registry,
+        string? scopeCharacterId,
+        Func<string, string> fresh,
+        out string consumerTag)
+    {
+        consumerTag = "";
+        if (producerOps.Count == 0) return null;
+
+        var tailVal = FindTailOutput(producerOps);
+        if (tailVal is null)
+        {
+            if (producerOps[^1] is DiscardCardsOp di)
+            {
+                tailVal = new SsaValue(fresh("disc_bag"), SsaType.CardBag);
+                producerOps[^1] = di with { DiscardedResult = tailVal };
+            }
+            else if (producerOps[^1] is ExhaustCardsOp ex)
+            {
+                tailVal = new SsaValue(fresh("exh_bag"), SsaType.CardBag);
+                producerOps[^1] = ex with { ExhaustedResult = tailVal };
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        var consumerOps = new List<SsaOp>();
+        if (tailVal.Type == SsaType.CardBag)
+        {
+            var cntVal = new SsaValue(fresh("bag_cnt"), SsaType.Int);
+            consumerOps.Add(new CountBagOp(tailVal, cntVal));
+
+            if (requestedType == CardType.Attack && !HasImmediateDamageOps(producerOps, registry))
+            {
+                var dmgPerCard = rng.Next(4, 9);
+                var scaledDmg = new SsaValue(fresh("chain_dmg"), SsaType.Int);
+                consumerOps.Add(new RatioScaleOp(cntVal, dmgPerCard, 1, scaledDmg));
+                consumerOps.Add(new DealDamageOp(new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor)), new IntExpr.Var(scaledDmg), new IntExpr.Const(1), DamageProps.Powered));
+                consumerTag = "deal_damage";
+                return consumerOps;
+            }
+
+            var allowedRes = registry.GetAllowedResources(scopeCharacterId)
+                .Where(r => r.AllowRandomGain && r.Id is not ("hp" or "max_hp" or "gold") && !r.IsPersistentSlot)
+                .ToList();
+            var charSpecificRes = allowedRes.Where(r => r.AllowedCharacters is { Count: > 0 }).ToList();
+            var allowedOrbs = registry.GetAllowedOrbs(scopeCharacterId).ToList();
+            var allowedPowers = registry.GetAllowedPowers(scopeCharacterId)
+                .Where(p => !p.IsDebuff && p.Id is "strength" or "dexterity" or "vigor" or "focus" or "plated_armor" or "block_next_turn")
+                .ToList();
+
+            var options = new List<(string Tag, double Weight, Action Emit)>();
+            if (charSpecificRes.Count > 0)
+            {
+                var res = charSpecificRes[rng.Next(charSpecificRes.Count)];
+                options.Add(($"gain_res:{res.Id}", 3.2, new Action(() =>
+                {
+                    if (res.MinRandomGain >= 3)
+                    {
+                        var mult = Math.Clamp(res.MinRandomGain, 2, 5);
+                        var scaled = new SsaValue(fresh("res_amt"), SsaType.Int);
+                        consumerOps.Add(new RatioScaleOp(cntVal, mult, 1, scaled));
+                        consumerOps.Add(new GainResourceOp(res.Id, new IntExpr.Var(scaled)));
+                    }
+                    else
+                    {
+                        consumerOps.Add(new GainResourceOp(res.Id, new IntExpr.Var(cntVal)));
+                    }
+                })));
+            }
+            else if (allowedRes.Count > 0)
+            {
+                var res = allowedRes[rng.Next(allowedRes.Count)];
+                options.Add(($"gain_res:{res.Id}", 1.8, new Action(() =>
+                    consumerOps.Add(new GainResourceOp(res.Id, new IntExpr.Var(cntVal))))));
+            }
+
+            options.Add(("gain_block", 2.0, new Action(() =>
+            {
+                var blkPerCard = rng.Next(4, 8);
+                var scaledBlk = new SsaValue(fresh("chain_blk"), SsaType.Int);
+                consumerOps.Add(new RatioScaleOp(cntVal, blkPerCard, 1, scaledBlk));
+                consumerOps.Add(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Var(scaledBlk), DamageProps.Powered));
+            })));
+
+            if (allowedOrbs.Count > 0)
+            {
+                var orb = allowedOrbs[rng.Next(allowedOrbs.Count)];
+                options.Add(($"channel_orb:{orb.Id}", 1.8, new Action(() =>
+                    consumerOps.Add(new ChannelOrbOp(orb.Id, new IntExpr.Var(cntVal))))));
+            }
+
+            if (allowedPowers.Count > 0)
+            {
+                var pw = allowedPowers[rng.Next(allowedPowers.Count)];
+                options.Add(($"modify_power:{pw.Id}", 1.4, new Action(() =>
+                    consumerOps.Add(new ModifyPowerOp(new TargetExpr.PlayerSelf(), pw.Id, new IntExpr.Var(cntVal))))));
+            }
+
+            if (producerOps[^1] is not DrawCardsOp)
+            {
+                options.Add(("draw_cards", 1.2, new Action(() =>
+                    consumerOps.Add(new DrawCardsOp(new IntExpr.Var(cntVal))))));
+            }
+
+            var totalW = options.Sum(o => o.Weight);
+            var roll = rng.NextDouble() * totalW;
+            var picked = options[0];
+            foreach (var opt in options)
+            {
+                roll -= opt.Weight;
+                if (roll <= 0) { picked = opt; break; }
+            }
+            picked.Emit();
+            consumerTag = picked.Tag;
+            return consumerOps;
+        }
+
+        if (requestedType == CardType.Attack && !HasImmediateDamageOps(producerOps, registry))
+            return null;
+
+        var choice = rng.Next(3);
+        if (choice == 0)
+        {
+            consumerOps.Add(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Var(tailVal), DamageProps.Powered));
+            consumerTag = "gain_block_from_int";
+        }
+        else if (choice == 1)
+        {
+            var scaled = new SsaValue(fresh("half_int"), SsaType.Int);
+            consumerOps.Add(new RatioScaleOp(tailVal, 1, 2, scaled));
+            var res = registry.GetAllowedResources(scopeCharacterId)
+                .FirstOrDefault(r => r.AllowRandomGain && r.AllowedCharacters is { Count: > 0 } && !r.IsPersistentSlot);
+            if (res is not null)
+            {
+                consumerOps.Add(new GainResourceOp(res.Id, new IntExpr.Var(scaled)));
+                consumerTag = $"gain_res_from_int:{res.Id}";
+            }
+            else
+            {
+                consumerOps.Add(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Var(tailVal), DamageProps.Powered));
+                consumerTag = "gain_block_from_int";
+            }
+        }
+        else
+        {
+            consumerOps.Add(new ModifyPowerOp(new TargetExpr.PlayerSelf(), "vigor", new IntExpr.Var(tailVal)));
+            consumerTag = "gain_vigor_from_int";
+        }
+        return consumerOps;
+    }
+
+    /// <summary>
+    /// Builds a typed cross-clause dataflow chain by pairing a corpus producer clause (exposing a CardBag or Int
+    /// TailOutput, or ending in DiscardCardsOp / ExhaustCardsOp) with a character-aligned downstream payoff.
+    /// </summary>
+    public SynthesisBlueprint? TryBuildDataflowChain(
+        CardType requestedType,
+        CardRarity rarity,
+        int baseCost,
+        Random rng,
+        double temperature,
+        SsaExtensionRegistry registry,
+        PoolCoherenceState? coherence,
+        SsaFrequencyTracker? tracker,
+        string? scopeCharacterId,
+        Func<string, string> fresh)
+    {
+        var producers = BodyClauses
+            .Where(c => !c.UsesEnergyX && !c.UsesStarX && !c.HasCombatEvent && !c.UsesSelfCard
+                && !ContainsLifeLoss(c.Ops)
+                && c.Ops.Count <= 3
+                && (requestedType != CardType.Skill || !c.HasImmediateDamage)
+                && (c.TailOutput is { Type: SsaType.CardBag or SsaType.Int }
+                    || c.Ops[^1] is DiscardCardsOp or ExhaustCardsOp))
+            .ToList();
+        if (producers.Count == 0)
+            return null;
+
+        // Strongly prefer CardBag producers (e.g. Scry / Discard / Exhaust) over Int producers for richer combos
+        var bagProducers = producers
+            .Where(c => c.TailOutput?.Type == SsaType.CardBag || c.Ops[^1] is DiscardCardsOp or ExhaustCardsOp)
+            .ToList();
+        var chosenPool = bagProducers.Count > 0 && rng.NextDouble() < 0.78 ? bagProducers : producers;
+        var producer = PickClauseWeighted(chosenPool, prevKey: null, requestedType, rng, temperature, coherence, tracker, registry);
+
+        var renamed = MutateClauseSlots(AlphaRename(producer.Ops, fresh), requestedType, temperature, rng, registry, coherence, tracker, scopeCharacterId, this, fresh).ToList();
+        if (renamed.Count == 0 || HasEmptyRequiredChildRegion(renamed))
+            return null;
+
+        var tailVal = FindTailOutput(renamed);
+        if (tailVal is null)
+        {
+            if (renamed[^1] is DiscardCardsOp di)
+            {
+                tailVal = new SsaValue(fresh("disc_bag"), SsaType.CardBag);
+                renamed[^1] = di with { DiscardedResult = tailVal };
+            }
+            else if (renamed[^1] is ExhaustCardsOp ex)
+            {
+                tailVal = new SsaValue(fresh("exh_bag"), SsaType.CardBag);
+                renamed[^1] = ex with { ExhaustedResult = tailVal };
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        var consumerOps = new List<SsaOp>();
+        string consumerTag;
+
+        if (tailVal.Type == SsaType.CardBag)
+        {
+            var cntVal = new SsaValue(fresh("bag_cnt"), SsaType.Int);
+            consumerOps.Add(new CountBagOp(tailVal, cntVal));
+
+            if (requestedType == CardType.Attack && !HasImmediateDamageOps(renamed, registry))
+            {
+                var dmgPerCard = rng.Next(4, 9);
+                var scaledDmg = new SsaValue(fresh("chain_dmg"), SsaType.Int);
+                consumerOps.Add(new RatioScaleOp(cntVal, dmgPerCard, 1, scaledDmg));
+                consumerOps.Add(new DealDamageOp(new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor)), new IntExpr.Var(scaledDmg), new IntExpr.Const(1), DamageProps.Powered));
+                consumerTag = "deal_damage";
+            }
+            else
+            {
+                var allowedRes = registry.GetAllowedResources(scopeCharacterId)
+                    .Where(r => r.AllowRandomGain && r.Id is not ("hp" or "max_hp" or "gold") && !r.IsPersistentSlot)
+                    .ToList();
+                var charSpecificRes = allowedRes
+                    .Where(r => r.AllowedCharacters is { Count: > 0 })
+                    .ToList();
+                var allowedOrbs = registry.GetAllowedOrbs(scopeCharacterId).ToList();
+                var allowedPowers = registry.GetAllowedPowers(scopeCharacterId)
+                    .Where(p => !p.IsDebuff && p.Id is "strength" or "dexterity" or "vigor" or "focus" or "plated_armor" or "block_next_turn")
+                    .ToList();
+
+                var options = new List<(string Tag, double Weight, Action Emit)>();
+                if (charSpecificRes.Count > 0)
+                {
+                    var res = charSpecificRes[rng.Next(charSpecificRes.Count)];
+                    options.Add(($"gain_res:{res.Id}", 3.2, new Action(() =>
+                    {
+                        if (res.MinRandomGain >= 3)
+                        {
+                            var mult = Math.Clamp(res.MinRandomGain, 2, 5);
+                            var scaled = new SsaValue(fresh("res_amt"), SsaType.Int);
+                            consumerOps.Add(new RatioScaleOp(cntVal, mult, 1, scaled));
+                            consumerOps.Add(new GainResourceOp(res.Id, new IntExpr.Var(scaled)));
+                        }
+                        else
+                        {
+                            consumerOps.Add(new GainResourceOp(res.Id, new IntExpr.Var(cntVal)));
+                        }
+                    })));
+                }
+                else if (allowedRes.Count > 0)
+                {
+                    var res = allowedRes[rng.Next(allowedRes.Count)];
+                    options.Add(($"gain_res:{res.Id}", 1.8, new Action(() =>
+                        consumerOps.Add(new GainResourceOp(res.Id, new IntExpr.Var(cntVal))))));
+                }
+
+                options.Add(("gain_block", 2.0, new Action(() =>
+                {
+                    var blkPerCard = rng.Next(4, 8);
+                    var scaledBlk = new SsaValue(fresh("chain_blk"), SsaType.Int);
+                    consumerOps.Add(new RatioScaleOp(cntVal, blkPerCard, 1, scaledBlk));
+                    consumerOps.Add(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Var(scaledBlk), DamageProps.Powered));
+                })));
+
+                if (allowedOrbs.Count > 0)
+                {
+                    var orb = allowedOrbs[rng.Next(allowedOrbs.Count)];
+                    options.Add(($"channel_orb:{orb.Id}", 1.8, new Action(() =>
+                        consumerOps.Add(new ChannelOrbOp(orb.Id, new IntExpr.Var(cntVal))))));
+                }
+
+                if (allowedPowers.Count > 0)
+                {
+                    var pw = allowedPowers[rng.Next(allowedPowers.Count)];
+                    options.Add(($"modify_power:{pw.Id}", 1.4, new Action(() =>
+                        consumerOps.Add(new ModifyPowerOp(new TargetExpr.PlayerSelf(), pw.Id, new IntExpr.Var(cntVal))))));
+                }
+
+                if (producer.Ops[^1] is not DrawCardsOp)
+                {
+                    options.Add(("draw_cards", 1.2, new Action(() =>
+                        consumerOps.Add(new DrawCardsOp(new IntExpr.Var(cntVal))))));
+                }
+
+                var totalW = options.Sum(o => o.Weight);
+                var roll = rng.NextDouble() * totalW;
+                var picked = options[0];
+                foreach (var opt in options)
+                {
+                    roll -= opt.Weight;
+                    if (roll <= 0) { picked = opt; break; }
+                }
+                picked.Emit();
+                consumerTag = picked.Tag;
+            }
+        }
+        else
+        {
+            // Int TailOutput (e.g., DealDamageOp.DealtResult / FatalCountResult / CustomOp Int result)
+            if (requestedType == CardType.Attack && !HasImmediateDamageOps(renamed, registry))
+                return null;
+
+            var choice = rng.Next(3);
+            if (choice == 0)
+            {
+                consumerOps.Add(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Var(tailVal), DamageProps.Powered));
+                consumerTag = "gain_block_from_int";
+            }
+            else if (choice == 1)
+            {
+                var scaled = new SsaValue(fresh("half_int"), SsaType.Int);
+                consumerOps.Add(new RatioScaleOp(tailVal, 1, 2, scaled));
+                var res = registry.GetAllowedResources(scopeCharacterId)
+                    .FirstOrDefault(r => r.AllowRandomGain && r.AllowedCharacters is { Count: > 0 } && !r.IsPersistentSlot);
+                if (res is not null)
+                {
+                    consumerOps.Add(new GainResourceOp(res.Id, new IntExpr.Var(scaled)));
+                    consumerTag = $"gain_res_from_int:{res.Id}";
+                }
+                else
+                {
+                    consumerOps.Add(new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Var(tailVal), DamageProps.Powered));
+                    consumerTag = "gain_block_from_int";
+                }
+            }
+            else
+            {
+                consumerOps.Add(new ModifyPowerOp(new TargetExpr.PlayerSelf(), "vigor", new IntExpr.Var(tailVal)));
+                consumerTag = "gain_vigor_from_int";
+            }
+        }
+
+        renamed.AddRange(consumerOps);
+        var sources = producer.SourceCardId is not null ? new[] { producer.SourceCardId } : Array.Empty<string>();
+        return new SynthesisBlueprint(
+            renamed,
+            [],
+            CuratedId: $"corpus:chain:{producer.SemanticKey}->{consumerTag}",
+            SourceCardIds: sources,
+            TraceSteps: [$"dataflow-chain:{producer.SemanticKey}->{consumerTag}"]);
     }
 }

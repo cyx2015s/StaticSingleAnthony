@@ -10,6 +10,11 @@ public enum DerivedCardCategory
     Curse
 }
 
+/// <summary>
+/// Declarative resource descriptor.
+/// ABI stability rule: do NOT append parameters to the primary constructor; add future optional
+/// traits as <c>{ get; init; }</c> properties so pre-compiled mod DLLs keep binary compatibility.
+/// </summary>
 public sealed record ResourceDescriptor(
     string Id,
     string ChineseName,
@@ -26,12 +31,14 @@ public sealed record ResourceDescriptor(
     string? SpendEnglishTemplate = null,
     int MinRandomGain = 1,
     int MaxRandomGain = 1,
-    bool AutoHighlightName = true,
-    bool IsPersistentSlot = false,
-    int MinScaledAmount = 1,
-    int MaxScaledAmount = 4,
-    string? CoherenceProvideTag = null,
-    string? CoherenceRequireTag = null);
+    bool AutoHighlightName = true)
+{
+    public bool IsPersistentSlot { get; init; }
+    public int MinScaledAmount { get; init; } = 1;
+    public int MaxScaledAmount { get; init; } = 4;
+    public string? CoherenceProvideTag { get; init; }
+    public string? CoherenceRequireTag { get; init; }
+}
 
 public sealed record CounterDescriptor(
     string Id,
@@ -190,9 +197,11 @@ public sealed record CustomIntArgSpec(
     Func<CustomOp, bool>? AppliesTo = null,
     IReadOnlyList<(int Value, double Weight)>? PreferredValues = null,
     double InterpolationRate = 0.35,
-    IReadOnlyList<int>? UpgradeDeltas = null,
-    bool Mutable = true)
+    IReadOnlyList<int>? UpgradeDeltas = null)
 {
+    /// <summary>When false, temperature-driven slot mutation will not randomize this integer argument.</summary>
+    public bool Mutable { get; init; } = true;
+
     internal static CustomOp ConstrainRewrite(CustomOp original, CustomOp rewritten, ICustomOpHandler handler)
     {
         Dictionary<string, IntExpr>? args = null;
@@ -544,16 +553,19 @@ public sealed class SsaExtensionRegistry
 
         // Resources
         reg.RegisterResource(new("energy", "能量", "Energy", ValuePerPoint: 650, ExpectedPoolAmount: 3.0, IsSpendableCost: true));
-        reg.RegisterResource(new("star", "蓝星", "Star", ValuePerPoint: 420, ExpectedPoolAmount: 3.0, IsSpendableCost: true, AllowedCharacters: ["regent"], MaxScaledAmount: 6, CoherenceProvideTag: "resource:star",
-            MinRandomGain: 1, MaxRandomGain: 2));
-        reg.RegisterResource(new("forge", "锻造", "Forge", ValuePerPoint: 165, ExpectedPoolAmount: 10.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["regent"], MaxScaledAmount: 16, CoherenceProvideTag: "resource:forge",
-            GainChineseTemplate: "铸造{0}。", GainEnglishTemplate: "Forge {0}.", MinRandomGain: 4, MaxRandomGain: 8));
-        reg.RegisterResource(new("arrow_slot", "箭矢槽位", "Arrow Slot", ValuePerPoint: 1200, ExpectedPoolAmount: 1.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["fool"], IsPersistentSlot: true, MaxScaledAmount: 2, CoherenceProvideTag: "mechanic:arrow"));
+        reg.RegisterResource(new("star", "蓝星", "Star", ValuePerPoint: 420, ExpectedPoolAmount: 3.0, IsSpendableCost: true, AllowedCharacters: ["regent"],
+            MinRandomGain: 1, MaxRandomGain: 2) { MaxScaledAmount = 6, CoherenceProvideTag = "resource:star" });
+        reg.RegisterResource(new("forge", "锻造", "Forge", ValuePerPoint: 165, ExpectedPoolAmount: 10.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["regent"],
+            GainChineseTemplate: "铸造{0}。", GainEnglishTemplate: "Forge {0}.", MinRandomGain: 4, MaxRandomGain: 8) { MaxScaledAmount = 16, CoherenceProvideTag = "resource:forge" });
+        reg.RegisterResource(new("arrow_slot", "箭矢槽位", "Arrow Slot", ValuePerPoint: 1200, ExpectedPoolAmount: 1.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["fool"])
+            { IsPersistentSlot = true, MaxScaledAmount = 2, CoherenceProvideTag = "mechanic:arrow" });
         reg.RegisterResource(new("arrow", "箭矢", "Arrow", ValuePerPoint: 450, ExpectedPoolAmount: 1.5, AllowRandomGain: false, AllowRandomThreshold: false, AllowedCharacters: ["fool"]));
-        reg.RegisterResource(new("orb_slot", "充能球栏位", "Orb Slot", ValuePerPoint: 580, ExpectedPoolAmount: 3.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["defect"], IsPersistentSlot: true, MaxScaledAmount: 4, CoherenceRequireTag: "orb:any",
-            GainChineseTemplate: "获得{0}个充能球栏位。", GainEnglishTemplate: "Gain {0} Orb {slot}.", MinRandomGain: 1, MaxRandomGain: 2));
-        reg.RegisterResource(new("osty_summon", "奥斯提", "Osty", ValuePerPoint: 150, ExpectedPoolAmount: 5.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["necrobinder"], MaxScaledAmount: 20, CoherenceProvideTag: "mechanic:osty",
-            GainChineseTemplate: "召唤{0}点奥斯提。", GainEnglishTemplate: "Summon {0} Osty.", MinRandomGain: 4, MaxRandomGain: 7, AutoHighlightName: false));
+        reg.RegisterResource(new("orb_slot", "充能球栏位", "Orb Slot", ValuePerPoint: 580, ExpectedPoolAmount: 3.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["defect"],
+            GainChineseTemplate: "获得{0}个充能球栏位。", GainEnglishTemplate: "Gain {0} Orb {slot}.", MinRandomGain: 1, MaxRandomGain: 2)
+            { IsPersistentSlot = true, MaxScaledAmount = 4, CoherenceRequireTag = "orb:any" });
+        reg.RegisterResource(new("osty_summon", "奥斯提", "Osty", ValuePerPoint: 150, ExpectedPoolAmount: 5.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["necrobinder"],
+            GainChineseTemplate: "召唤{0}点奥斯提。", GainEnglishTemplate: "Summon {0} Osty.", MinRandomGain: 4, MaxRandomGain: 7, AutoHighlightName: false)
+            { MaxScaledAmount = 20, CoherenceProvideTag = "mechanic:osty" });
         reg.RegisterResource(new("gold", "金币", "Gold", ValuePerPoint: 50, ExpectedPoolAmount: 150.0, AllowRandomGain: false, AllowRandomThreshold: false, AllowedCharacters: ["colorless"]));
         reg.RegisterResource(new("hp", "生命", "HP", ValuePerPoint: 220, ExpectedPoolAmount: 65.0, AllowRandomGain: false, AllowRandomThreshold: false));
         reg.RegisterResource(new("max_hp", "最大生命", "Max HP", ValuePerPoint: 450, ExpectedPoolAmount: 80.0, AllowRandomGain: false, AllowRandomThreshold: false));
@@ -869,4 +881,115 @@ public sealed class SsaExtensionRegistry
 
     public IEnumerable<ISnippetHandler> GetAllowedSnippets(string? characterId) =>
         Snippets.Values.Where(s => IsAllowedForCharacter(s.AllowedCharacters, characterId));
+
+    private static readonly HashSet<string> BuiltInCoreResourceIds = new(StringComparer.Ordinal)
+    {
+        "energy", "star", "hp", "max_hp", "gold", "forge", "osty_summon", "orb_slot", "arrow", "arrow_slot"
+    };
+
+    /// <summary>
+    /// Validates that every reference card in a character registration is structurally valid SSA
+    /// and that every referenced CustomOp, Resource, Power, Token, and Orb has its descriptor
+    /// (and optional live runtime binding) registered before pool takeover begins.
+    /// </summary>
+    public SsaRegistrationValidationResult ValidateReferenceCards(
+        string characterId,
+        IReadOnlyList<SsaCard>? referenceCards,
+        Func<string, bool>? hasCustomOpRuntime = null,
+        Func<string, bool>? hasResourceRuntime = null)
+    {
+        var issues = new List<SsaRegistrationValidationIssue>();
+        if (referenceCards is null || referenceCards.Count == 0)
+            return new SsaRegistrationValidationResult(true, issues);
+
+        var reportedMissing = new HashSet<string>(StringComparer.Ordinal);
+        void AddUnique(string key, string category, string message)
+        {
+            if (reportedMissing.Add($"{category}:{key}"))
+                issues.Add(new SsaRegistrationValidationIssue("ERROR", category, message));
+        }
+
+        void WalkRegion(SsaRegion region, string cardId)
+        {
+            foreach (var op in region.Operations)
+            {
+                switch (op)
+                {
+                    case CustomOp cu:
+                    {
+                        var key = $"{cu.Namespace}:{cu.Opcode}";
+                        if (!CustomOps.ContainsKey(key))
+                            AddUnique(key, "MissingDescriptor", $"CustomOp '{key}' (used in '{cardId}') has no ICustomOpHandler registered in SsaExtensionRegistry.");
+                        else if (hasCustomOpRuntime is not null && !hasCustomOpRuntime(key))
+                            AddUnique(key, "MissingRuntime", $"CustomOp '{key}' (used in '{cardId}') is missing a live STS2 runtime executor binding.");
+                        break;
+                    }
+                    case GainResourceOp gr:
+                        CheckResource(gr.ResourceId, cardId);
+                        break;
+                    case SpendResourceOp sr:
+                        CheckResource(sr.ResourceId, cardId);
+                        break;
+                    case TrySpendResourceOp tsr:
+                        CheckResource(tsr.ResourceId, cardId);
+                        break;
+                    case QueryResourceOp qr:
+                        CheckResource(qr.ResourceId, cardId);
+                        break;
+                    case ModifyPowerOp mp when !Powers.ContainsKey(mp.PowerId):
+                        AddUnique(mp.PowerId, "MissingDescriptor", $"Power '{mp.PowerId}' (used in '{cardId}') has no PowerDescriptor registered.");
+                        break;
+                    case QueryPowerOp qp when !Powers.ContainsKey(qp.PowerId):
+                        AddUnique(qp.PowerId, "MissingDescriptor", $"Power '{qp.PowerId}' (used in '{cardId}') has no PowerDescriptor registered.");
+                        break;
+                    case InstantiateTokenOp tk when !Tokens.ContainsKey(tk.TokenId):
+                        AddUnique(tk.TokenId, "MissingDescriptor", $"Token '{tk.TokenId}' (used in '{cardId}') has no TokenDescriptor registered.");
+                        break;
+                    case ChannelOrbOp ch when ch.OrbId != "random" && !Orbs.ContainsKey(ch.OrbId):
+                        AddUnique(ch.OrbId, "MissingDescriptor", $"Orb '{ch.OrbId}' (used in '{cardId}') has no OrbDescriptor registered.");
+                        break;
+                }
+                foreach (var child in op.ChildRegions())
+                    WalkRegion(child.Region, cardId);
+            }
+        }
+
+        void CheckResource(string resId, string cardId)
+        {
+            if (!Resources.ContainsKey(resId))
+                AddUnique(resId, "MissingDescriptor", $"Resource '{resId}' (used in '{cardId}') has no ResourceDescriptor registered.");
+            else if (hasResourceRuntime is not null && !BuiltInCoreResourceIds.Contains(resId) && !hasResourceRuntime(resId))
+                AddUnique(resId, "MissingRuntime", $"Resource '{resId}' (used in '{cardId}') is missing a live SsaResourceRuntime binding.");
+        }
+
+        foreach (var card in referenceCards)
+        {
+            var val = SsaValidator.Validate(card);
+            if (!val.IsValid)
+            {
+                var firstErr = val.Errors.FirstOrDefault() ?? "Invalid SSA IR";
+                issues.Add(new SsaRegistrationValidationIssue("ERROR", "InvalidReferenceCard",
+                    $"Reference card '{card.Shell.Id}' failed SSA validation: {firstErr}"));
+            }
+            WalkRegion(card.Prelude, card.Shell.Id);
+            WalkRegion(card.Body, card.Shell.Id);
+            WalkRegion(card.Passives, card.Shell.Id);
+        }
+
+        return new SsaRegistrationValidationResult(issues.Count == 0, issues);
+    }
 }
+
+public sealed record SsaRegistrationValidationIssue(string Severity, string Category, string Message);
+
+public sealed record SsaRegistrationValidationResult(bool IsValid, IReadOnlyList<SsaRegistrationValidationIssue> Issues)
+{
+    public string FormatReport(string characterId)
+    {
+        if (Issues.Count == 0)
+            return $"Character '{characterId}' passed registration validation.";
+        var lines = Issues.Select(i => $"  - [{i.Severity}/{i.Category}] {i.Message}");
+        return $"Character '{characterId}' failed registration validation ({Issues.Count} issue(s)):\n{string.Join("\n", lines)}";
+    }
+}
+

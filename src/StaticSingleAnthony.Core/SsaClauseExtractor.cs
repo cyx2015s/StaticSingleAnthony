@@ -17,7 +17,8 @@ public sealed record ExtractedSsaClause(
     CardType SourceCardType,
     IReadOnlySet<string> Provides,
     IReadOnlySet<string> Requires,
-    string? SourceCardId = null);
+    string? SourceCardId = null,
+    SsaValue? TailOutput = null);
 
 public sealed record ExtractedEventContainer(
     string Signature,
@@ -152,13 +153,37 @@ public sealed partial class SsaCorpusClauseBank
                 isPassive ? SsaRegion.FromOps() : SsaRegion.FromOps(clauseOps));
             var tags = SsaCoherenceAnalyzer.Analyze(probeCard, registry);
 
+            var tailOutput = FindTailOutput(clauseOps);
             result.Add(new ExtractedSsaClause(
                 sig, semKey, clauseOps, isPassive, usesTarget, usesSelf, usesEnergyX, usesStarX,
                 hasImmediateDmg, isPersistentPwr, hasCombatEvent,
-                sourceType, tags.Provides, tags.Requires, sourceCardId));
+                sourceType, tags.Provides, tags.Requires, sourceCardId, tailOutput));
         }
 
         return result;
+    }
+
+    internal static SsaValue? FindTailOutput(IReadOnlyList<SsaOp> ops)
+    {
+        for (var i = ops.Count - 1; i >= 0; i--)
+        {
+            switch (ops[i])
+            {
+                case CustomOp { Result: { Type: SsaType.CardBag or SsaType.Int } r }:
+                    return r;
+                case DiscardCardsOp { DiscardedResult: { } dr }:
+                    return dr;
+                case ExhaustCardsOp { ExhaustedResult: { } er }:
+                    return er;
+                case DrawCardsOp { DrawnResult: { } drw }:
+                    return drw;
+                case DealDamageOp { DealtResult: { } dmg }:
+                    return dmg;
+                case DealDamageOp { FatalCountResult: { } fat }:
+                    return fat;
+            }
+        }
+        return null;
     }
 
     private static bool HasImmediateDamageOps(IReadOnlyList<SsaOp> ops, SsaExtensionRegistry registry) =>

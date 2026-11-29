@@ -161,9 +161,34 @@ public static class SsaRunManager
         }
     }
 
+    internal static SsaRegistrationValidationResult ValidateRegistration(SsaCharacterRegistration registration)
+    {
+        var issues = new List<SsaRegistrationValidationIssue>();
+        var charId = registration.Profile.CharacterId;
+        if (string.IsNullOrWhiteSpace(charId))
+            issues.Add(new SsaRegistrationValidationIssue("ERROR", "InvalidProfile", "CharacterPoolProfile.CharacterId must not be empty."));
+        if (registration.Profile.TotalCards <= 0)
+            issues.Add(new SsaRegistrationValidationIssue("ERROR", "InvalidProfile", $"Character '{charId}' must have Profile.TotalCards > 0 (got {registration.Profile.TotalCards})."));
+        if (registration.CustomCardSlotTypes is not null && registration.CustomCardSlotTypes.Count < registration.Profile.TotalCards)
+            issues.Add(new SsaRegistrationValidationIssue("ERROR", "InsufficientSlots",
+                $"Character '{charId}' declares {registration.Profile.TotalCards} cards in Profile.TotalCards, but CustomCardSlotTypes only provides {registration.CustomCardSlotTypes.Count} slot types."));
+
+        var refCheck = Registry.ValidateReferenceCards(
+            charId,
+            registration.ReferenceCards,
+            hasCustomOpRuntime: SsaSts2Executor.HasCustomOpExecutor,
+            hasResourceRuntime: SsaSts2Executor.HasResourceRuntime);
+        issues.AddRange(refCheck.Issues);
+        return new SsaRegistrationValidationResult(issues.Count == 0, issues);
+    }
+
     internal static void RegisterExternalCharacter(SsaCharacterRegistration registration)
     {
         EnsureBuiltInsRegistered();
+        var validation = ValidateRegistration(registration);
+        if (!validation.IsValid)
+            throw new InvalidOperationException(validation.FormatReport(registration.Profile.CharacterId));
+
         lock (Sync)
         {
             RegisterInternal(registration);

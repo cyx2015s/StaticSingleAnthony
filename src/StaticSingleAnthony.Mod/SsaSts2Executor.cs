@@ -155,6 +155,13 @@ internal static class SsaSts2Executor
     public static void RegisterRuleRuntime(string ruleId, SsaRuleRuntime runtime) =>
         RuleRuntimes[ruleId] = runtime;
 
+    internal static bool HasCustomOpExecutor(string namespacedOpcode) =>
+        namespacedOpcode.StartsWith("sts2:", StringComparison.Ordinal)
+        || CustomOpExecutors.ContainsKey(namespacedOpcode);
+
+    internal static bool HasResourceRuntime(string resourceId) =>
+        ResourceRuntimes.ContainsKey(resourceId);
+
     internal static bool TryCheckShouldClearBlock(string? ruleId, Creature creature, out bool allowClear)
     {
         if (!string.IsNullOrEmpty(ruleId) && RuleRuntimes.TryGetValue(ruleId, out var rt) && rt.ShouldClearBlock is not null)

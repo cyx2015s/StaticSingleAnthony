@@ -95,7 +95,7 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
     {
         var range = RangeFor(card.Shell.Rarity, EffectiveBudgetCost(card, costModel), balanced);
         var (shortCap, midCap, longCap) = HorizonCapsFor(range, balanced);
-        var candidate = card;
+        var candidate = CapExcessiveSelfDamage(card);
 
         for (var pass = 0; pass < 4; pass++)
         {
@@ -190,6 +190,49 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
         reconciled = card;
         return false;
     }
+
+    /// <summary>
+    /// Softly caps total constant immediate self-HP loss on a single card so cross-bred cards
+    /// retain risky self-damage flavor without spiking to lethal self-damage totals (e.g. 22+ HP).
+    /// </summary>
+    public static SsaCard CapExcessiveSelfDamage(SsaCard card)
+    {
+        var maxSelfHp = card.Shell.Rarity >= CardRarity.Rare ? 12 : 8;
+        var totalSelfHp = SumConstantSelfHpLoss(card.Body);
+        if (totalSelfHp <= maxSelfHp || totalSelfHp <= 0)
+            return card;
+
+        var ratio = (double)maxSelfHp / totalSelfHp;
+        var cappedBody = ScaleSelfHpLoss(card.Body, ratio);
+        var next = card with { Body = cappedBody };
+        return SsaValidator.Validate(next).IsValid ? next : card;
+    }
+
+    private static int SumConstantSelfHpLoss(SsaRegion region)
+    {
+        var sum = 0;
+        foreach (var op in region.Operations)
+        {
+            if (op is DealDamageOp { Amount: IntExpr.Const a } d && d.TargetsOwner())
+                sum += Math.Max(0, a.Value) * (d.Hits is IntExpr.Const h ? Math.Max(1, h.Value) : 1);
+            else if (op is SpendResourceOp { ResourceId: "hp", Amount: IntExpr.Const hp })
+                sum += Math.Max(0, hp.Value);
+        }
+        return sum;
+    }
+
+    private static SsaRegion ScaleSelfHpLoss(SsaRegion region, double ratio) =>
+        region with
+        {
+            Operations = region.Operations.Select(op => op switch
+            {
+                DealDamageOp { Amount: IntExpr.Const a } d when d.TargetsOwner() =>
+                    d with { Amount = a with { Value = Math.Max(1, (int)Math.Round(a.Value * ratio, MidpointRounding.AwayFromZero)) } },
+                SpendResourceOp { ResourceId: "hp", Amount: IntExpr.Const hp } sr =>
+                    sr with { Amount = hp with { Value = Math.Max(1, (int)Math.Round(hp.Value * ratio, MidpointRounding.AwayFromZero)) } },
+                _ => op
+            }).ToArray()
+        };
 
     private SsaRegion ScaleRegion(SsaRegion region, double factor) =>
         region with { Operations = region.Operations.Select(op => ScaleOp(op, factor)).ToArray() };

@@ -5560,9 +5560,11 @@ Console.WriteLine("\n=== 26. Reviewed Vanilla Upgrade Pairs, Extended DiffRegion
 Console.WriteLine("\n=== 27. Phase 1 Type & Trait System Verification ===");
 {
     var s26Reg = SsaExtensionRegistry.CreateWithBuiltIns();
-    s26Reg.RegisterResource(new("mod_rune_slot", "符文槽", "Rune Slot", ValuePerPoint: 500, ExpectedPoolAmount: 2.0,
-        IsPersistentSlot: true, MinScaledAmount: 1, MaxScaledAmount: 12,
-        CoherenceProvideTag: "mod:rune", CoherenceRequireTag: "mod:sigil"));
+    s26Reg.RegisterResource(new("mod_rune_slot", "符文槽", "Rune Slot", ValuePerPoint: 500, ExpectedPoolAmount: 2.0)
+    {
+        IsPersistentSlot = true, MinScaledAmount = 1, MaxScaledAmount = 12,
+        CoherenceProvideTag = "mod:rune", CoherenceRequireTag = "mod:sigil"
+    });
     s26Reg.RegisterCustomOp("watcher", "enter_stance", new WatcherStanceTraitMockHandler());
     var s26Cost = new SsaCostModel(s26Reg);
     var env26 = SsaCard.DefaultEnvironment(TargetMode.Other);
@@ -5704,6 +5706,128 @@ Console.WriteLine("\n=== 28. Multi-Output DefinedValues/DealtResult, SynthesisTr
             "CustomRegionSpec(Replaceable=false, AllowSlotMutation=false) must protect region from cross-breeding and slot mutation.");
     }
     Console.WriteLine($"[Section 28] Step 1 & Step 2 OK: DealDamageOp dual outputs renamed & validated, SynthesisTrace attached ({tracePool.Entries.Count}/{tracePool.Entries.Count}), PreserveWhole & CustomRegionSpec enforced.");
+}
+
+// =========================================================================
+// 29. Step 3 & Step 4 (Registration Validation, Cross-Clause Dataflow Chaining,
+//     Self-Damage Soft Cap, and PrettyPrinter Natural-Language Optimization)
+// =========================================================================
+Console.WriteLine("\n=== 29. Step 3 & Step 4 (Validation, Dataflow Chaining & PrettyPrinter) ===");
+{
+    var s29Reg = SsaExtensionRegistry.CreateWithBuiltIns();
+    s29Reg.RegisterResource(new("lexninja:kela", "蕾克拉", "LexKela", ValuePerPoint: 360, ExpectedPoolAmount: 3.0,
+        IsSpendableCost: true, AllowRandomGain: true, AllowedCharacters: ["lexninja"], MinRandomGain: 1, MaxRandomGain: 2)
+    {
+        MaxScaledAmount = 6,
+        CoherenceProvideTag = "resource:lexninja:kela"
+    });
+    s29Reg.RegisterCustomOp("watcher", "scry", new WatcherScryMockHandler());
+    var s29Printer = new SsaPrettyPrinter(s29Reg);
+    var s29Cost = new SsaCostModel(s29Reg);
+    var envOther29 = SsaCard.DefaultEnvironment(TargetMode.Other);
+    var envEnemy29 = SsaCard.DefaultEnvironment(TargetMode.SingleEnemy);
+
+    // 29.1 Registration-time validation catches missing CustomOp descriptor & missing runtime binding
+    var missingOpCard = new SsaCard(
+        new CardShell("m29_missing", "缺绑卡", "Missing", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        envOther29,
+        SsaRegion.FromOps(
+            new CustomOp("unregistered", "boom", new Dictionary<string, IntExpr>(), new Dictionary<string, SsaValue>(), new Dictionary<string, string>()),
+            new GainResourceOp("lexninja:kela", new IntExpr.Const(1))));
+    var badRes = s29Reg.ValidateReferenceCards("lexninja", [missingOpCard],
+        hasCustomOpRuntime: k => k == "watcher:scry",
+        hasResourceRuntime: _ => false);
+    Assert(!badRes.IsValid && badRes.Issues.Any(i => i.Category == "MissingDescriptor" && i.Message.Contains("unregistered:boom"))
+        && badRes.Issues.Any(i => i.Category == "MissingRuntime" && i.Message.Contains("lexninja:kela")),
+        $"ValidateReferenceCards must report both missing descriptor and missing runtime binding. Report:\n{badRes.FormatReport("lexninja")}");
+
+    var scryBag = new SsaValue("%scry_disc", SsaType.CardBag);
+    var scryCard = new SsaCard(
+        new CardShell("m29_scry", "预见", "Scry", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        envOther29,
+        SsaRegion.FromOps(new CustomOp("watcher", "scry",
+            new Dictionary<string, IntExpr> { ["amount"] = new IntExpr.Const(3) },
+            new Dictionary<string, SsaValue>(),
+            new Dictionary<string, string>(),
+            Result: scryBag)));
+    var okRes = s29Reg.ValidateReferenceCards("lexninja", [scryCard],
+        hasCustomOpRuntime: k => k == "watcher:scry",
+        hasResourceRuntime: r => r == "lexninja:kela");
+    Assert(okRes.IsValid, $"Valid reference card should pass ValidateReferenceCards: {okRes.FormatReport("lexninja")}");
+
+    // 29.2 Cross-clause typed dataflow chaining: Scry -> CountBagOp -> GainResourceOp("lexninja:kela")
+    var bank29 = SsaCorpusClauseBank.BuildFrom([scryCard], s29Reg);
+    Assert(bank29.BodyClauses.Count == 1 && bank29.BodyClauses[0].TailOutput is { Type: SsaType.CardBag },
+        "SsaClauseExtractor must expose CardBag TailOutput from CustomOp.Result.");
+
+    SsaCard? scryToKelaCard = null;
+    var rng29 = new Random(2029);
+    var v29 = 0;
+    for (var attempt = 0; attempt < 40 && scryToKelaCard is null; attempt++)
+    {
+        var bp = bank29.TryBuildDataflowChain(CardType.Skill, CardRarity.Uncommon, 1, rng29, 1.45,
+            s29Reg, coherence: null, tracker: null, scopeCharacterId: "lexninja", fresh: p => $"%c29_{v29++}_{p}");
+        if (bp is not null && bp.Body.Any(o => o is GainResourceOp { ResourceId: "lexninja:kela" }))
+        {
+            scryToKelaCard = new SsaCard(
+                new CardShell("m29_scry_kela", "忍术预见", "Ninjutsu Scry", 1, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+                envOther29, SsaRegion.FromOps([.. bp.Body]));
+        }
+    }
+    Assert(scryToKelaCard is not null && SsaValidator.Validate(scryToKelaCard).IsValid,
+        "TryBuildDataflowChain must synthesize a valid Scry -> CountBagOp -> GainResourceOp(lexninja:kela) card.");
+    var scryKelaZh = s29Printer.RenderChinese(scryToKelaCard!);
+    var scryKelaEn = s29Printer.RenderEnglish(scryToKelaCard!);
+    Assert(scryKelaZh.Contains("预见", StringComparison.Ordinal) && scryKelaZh.Contains("每丢弃1张牌，获得1点蕾克拉。", StringComparison.Ordinal),
+        $"Expected natural Chinese Scry->Kela phrasing, got: {scryKelaZh}");
+    Assert(scryKelaEn.Contains("Scry", StringComparison.Ordinal) && scryKelaEn.Contains("Gain 1 LexKela for each card discarded.", StringComparison.Ordinal),
+        $"Expected natural English Scry->Kela phrasing, got: {scryKelaEn}");
+
+    // 29.3 PrettyPrinter: Discard -> CountBag -> ChannelOrb & DealDamage.DealtResult -> GainResource
+    var discBag29 = new SsaValue("%disc_bag", SsaType.CardBag);
+    var discCnt29 = new SsaValue("%disc_cnt", SsaType.Int);
+    var discOrbCard = new SsaCard(
+        new CardShell("m29_disc_orb", "弃牌冰球", "Discard Frost", 1, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+        envOther29,
+        SsaRegion.FromOps(
+            new SelectCardsOp(ZoneId.Hand, SelectionMode.UpTo, new IntExpr.Const(2), "any", new SsaValue("%picked", SsaType.CardBag)),
+            new DiscardCardsOp(new SsaValue("%picked", SsaType.CardBag), DiscardedResult: discBag29),
+            new CountBagOp(discBag29, discCnt29),
+            new ChannelOrbOp("frost", new IntExpr.Var(discCnt29))));
+    var discOrbZh = s29Printer.RenderChinese(discOrbCard);
+    var discOrbEn = s29Printer.RenderEnglish(discOrbCard);
+    Assert(discOrbZh.Contains("每丢弃1张牌，生成1个冰霜充能球。", StringComparison.Ordinal),
+        $"Expected natural Chinese Discard->Orb phrasing, got: {discOrbZh}");
+    Assert(discOrbEn.Contains("Channel 1 Frost for each card discarded.", StringComparison.Ordinal),
+        $"Expected natural English Discard->Orb phrasing, got: {discOrbEn}");
+
+    var dealt29 = new SsaValue("%dealt29", SsaType.Int);
+    var dealtKelaCard = new SsaCard(
+        new CardShell("m29_dealt_kela", "噬伤蕾克拉", "Siphon Kela", 1, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Uncommon, [], []),
+        envEnemy29,
+        SsaRegion.FromOps(
+            new DealDamageOp(new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor)), new IntExpr.Const(7), new IntExpr.Const(1), DamageProps.Powered, DealtResult: dealt29),
+            new GainResourceOp("lexninja:kela", new IntExpr.Var(dealt29))));
+    var dealtKelaZh = s29Printer.RenderChinese(dealtKelaCard);
+    var dealtKelaEn = s29Printer.RenderEnglish(dealtKelaCard);
+    Assert(dealtKelaZh.Contains("获得等同于所造成伤害的蕾克拉。", StringComparison.Ordinal),
+        $"Expected DealtResult->GainResource Chinese phrasing (via multi-output FindOpByResult), got: {dealtKelaZh}");
+    Assert(dealtKelaEn.Contains("Gain LexKela equal to damage dealt.", StringComparison.Ordinal),
+        $"Expected DealtResult->GainResource English phrasing, got: {dealtKelaEn}");
+
+    // 29.4 Single-card self-damage soft cap prevents 22-HP self-damage spikes
+    var heavySelfDmg = new SsaCard(
+        new CardShell("m29_self22", "过载自伤", "Self 22", 1, CardType.Skill, TargetMode.Other, CardRarity.Uncommon, [], []),
+        envOther29,
+        SsaRegion.FromOps(
+            new SpendResourceOp("hp", new IntExpr.Const(22)),
+            new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(18), DamageProps.Powered)));
+    var capped = SsaBudgetEnvelope.CapExcessiveSelfDamage(heavySelfDmg);
+    var cappedHp = ((IntExpr.Const)((SpendResourceOp)capped.Body.Operations[0]).Amount).Value;
+    Assert(cappedHp <= 8 && cappedHp >= 1 && SsaValidator.Validate(capped).IsValid,
+        $"Expected Uncommon self-HP loss to be softly capped to <=8, got {cappedHp}.");
+
+    Console.WriteLine($"[Section 29] Step 3 & Step 4 OK: ValidateReferenceCards, Scry->Kela ({scryKelaZh.Replace("\n", " ")}), Discard->Frost, DealtResult->Kela, SelfDamageCap (22->{cappedHp}).");
 }
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
@@ -5884,7 +6008,7 @@ file sealed class WatcherStanceTraitMockHandler : ICustomOpHandler
 {
     private static readonly IReadOnlyList<CustomIntArgSpec> Specs =
     [
-        new CustomIntArgSpec("tier", Min: 0, Max: 5, Mutable: false)
+        new CustomIntArgSpec("tier", Min: 0, Max: 5) { Mutable = false }
     ];
     public IReadOnlyList<CustomIntArgSpec>? GetIntArgSpecs(CustomOp op) => Specs;
     public void CollectCoherenceTags(CustomOp op, ISet<string> provides, ISet<string> requires)
@@ -5912,4 +6036,15 @@ file sealed class NonReplaceableRegionMockHandler : ICustomOpHandler
     public double EvaluateCost(CustomOp op, Func<SsaRegion, double> evalRegion, Func<IntExpr, double> evalInt) => 600.0;
     public string RenderChinese(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) => "锁定区域。";
     public string RenderEnglish(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) => "Locked region.";
+}
+
+file sealed class WatcherScryMockHandler : ICustomOpHandler
+{
+    public (string Zh, string En)? DescribeResult(CustomOp op) => ("被丢弃的牌", "discarded cards");
+    public double EvaluateCost(CustomOp op, Func<SsaRegion, double> evalRegion, Func<IntExpr, double> evalInt) =>
+        (op.IntArgs.TryGetValue("amount", out var a) ? evalInt(a) : 2.0) * 140.0;
+    public string RenderChinese(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) =>
+        $"预见{fmtInt(op.IntArgs["amount"])}。";
+    public string RenderEnglish(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) =>
+        $"Scry {fmtInt(op.IntArgs["amount"])}.";
 }

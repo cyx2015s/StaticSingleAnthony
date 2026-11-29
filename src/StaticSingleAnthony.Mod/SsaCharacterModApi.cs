@@ -94,6 +94,20 @@ public static class SsaCharacterModApi
 {
     public const int ApiVersion = 1;
 
+    /// <summary>
+    /// Verifies that an external character adapter was compiled against the running host API version.
+    /// Call this at the top of your adapter's initialization so ABI mismatches report a clear rebuild hint.
+    /// </summary>
+    public static void EnsureApiVersion(int expectedApiVersion, string adapterName)
+    {
+        if (expectedApiVersion != ApiVersion)
+        {
+            throw new InvalidOperationException(
+                $"Adapter '{adapterName}' targets StaticSingleAnthony API v{expectedApiVersion}, " +
+                $"but host is running API v{ApiVersion}. Please rebuild '{adapterName}' against the matching host DLL.");
+        }
+    }
+
     public static SsaExtensionRegistry ExtensionRegistry => SsaRunManager.Registry;
 
     /// <summary>
@@ -444,6 +458,25 @@ public static class SsaCharacterModApi
 
         SsaRunManager.RegisterExternalCharacter(reg);
     }
+
+    /// <summary>
+    /// Registers an external mod character using an explicit <see cref="SsaCharacterRegistration"/> options record
+    /// and optional API version check (binary-stable overload for future registration extensions).
+    /// </summary>
+    public static void RegisterCharacter(SsaCharacterRegistration registration, int? expectedApiVersion = null)
+    {
+        ArgumentNullException.ThrowIfNull(registration);
+        if (expectedApiVersion is { } expected)
+            EnsureApiVersion(expected, registration.Profile.CharacterId);
+        SsaRunManager.RegisterExternalCharacter(registration);
+    }
+
+    /// <summary>
+    /// Validates a character registration's profile quotas, custom slot count, reference cards,
+    /// and live runtime bindings without mutating host state.
+    /// </summary>
+    public static SsaRegistrationValidationResult ValidateCharacterRegistration(SsaCharacterRegistration registration) =>
+        SsaRunManager.ValidateRegistration(registration);
 
     public static IReadOnlyList<string> GetRegisteredCharacterIds() => SsaRunManager.GetRegisteredCharacterIds();
 
