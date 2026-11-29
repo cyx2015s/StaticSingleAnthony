@@ -241,6 +241,10 @@ public interface ICustomOpHandler
     IReadOnlyList<string>? AllowedCharacters => null;
     bool ProducesImmediateDamage => false;
     bool ProducesImmediateDamageFor(CustomOp op) => ProducesImmediateDamage;
+    (string Zh, string En)? DescribeResult(CustomOp op) => null;
+
+    double? EstimateBoolResultProbability(CustomOp op) => null;
+    double HomeClauseWeight(CustomOp op) => 1.0;
     bool TargetsSingleEnemy(CustomOp op) => false;
     IReadOnlyList<CustomIntArgSpec> IntArgSpecs => [];
     IReadOnlyList<CustomIntArgSpec>? GetIntArgSpecs(CustomOp op) => IntArgSpecs;

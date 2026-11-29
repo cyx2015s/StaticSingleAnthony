@@ -824,6 +824,12 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     env.IntExpectation[d.FatalCountResult.Name] = 0.18;
                     env.FatalVars.Add(d.FatalCountResult.Name);
                 }
+                if (d.TargetsOwner())
+                {
+                    var hpValue = registry.Resources.GetValueOrDefault("hp")?.ValuePerPoint ?? 220;
+                    return -Math.Max(0.0, amt) * Math.Max(0.0, hits)
+                        * (d.Props == DamageProps.Unblockable ? hpValue : unitDmg);
+                }
                 return val;
             }
 
@@ -1225,9 +1231,12 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     var sh = cu.IntArgs.TryGetValue("hits", out var shExpr) ? Math.Max(1.0, EvalInt(shExpr, env)) : 1.0;
                     env.IntExpectation[cuRes.Name] = sd * sh;
                 }
-                return registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var handler)
-                    ? handler.EvaluateCost(cu, r => EvaluateRegion(r, env), e => EvalInt(e, env))
-                    : 400.0;
+                if (!registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var handler))
+                    return 400.0;
+                if (cu.Result is { Type: SsaType.Bool } flag
+                    && handler.EstimateBoolResultProbability(cu) is { } probability)
+                    env.BoolProbability[flag.Name] = Math.Clamp(probability, 0.0, 1.0);
+                return handler.EvaluateCost(cu, r => EvaluateRegion(r, env), e => EvalInt(e, env));
 
             default:
                 return 0.0;

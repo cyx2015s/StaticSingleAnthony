@@ -248,6 +248,8 @@ public sealed class SsaSynthesizer(
             _activeTemperature = (frequency?.SamplingTemperature is > 0.0) ? frequency.SamplingTemperature : (isChaos ? 1.45 : 0.65);
             ownsClauseBank = true;
         }
+        if (tracker.FreedomMode == SynthesisFreedomMode.FreeChaos)
+            _activeClauseBank.PreferredCharacterId = EffectiveCharacterId;
         var inBudget = 0;
 
         foreach (var spec in shellPlan)
@@ -383,6 +385,9 @@ public sealed class SsaSynthesizer(
                     var kwProb = corpusCkw > 0.0
                         ? Math.Clamp(corpusCkw * Math.Max(0.5, tracker.KeywordWeight(ck.Id)), 0.0, 0.55)
                         : Math.Clamp(0.16 * tracker.KeywordWeight(ck.Id), 0.0, 0.85);
+                    if (!SsaExtensionRegistry.IsAllowedForCharacter(ck.AllowedCharacters, EffectiveCharacterId))
+                        kwProb *= 0.10;
+
                     if (!spec.HasEnergyCostX && _rng.NextDouble() < kwProb)
                     {
                         customKeywords.Add(ck.Id);
@@ -604,7 +609,7 @@ public sealed class SsaSynthesizer(
     }
 
     private bool ContainsImmediateDamage(IReadOnlyList<SsaOp> ops) =>
-        ops.Any(op => (op is DealDamageOp d && d.Target is not TargetExpr.PlayerSelf)
+        ops.Any(op => (op is DealDamageOp d && !d.TargetsOwner())
             || (op is CustomOp cu && registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var ch) && ch.ProducesImmediateDamageFor(cu))
             || (op is CustomOp cu2 && cu2.Regions is { Count: > 0 } && cu2.Regions.Values.Any(r => ContainsImmediateDamage(r.Operations)))
             || (op is IfOp ifOp && (ContainsImmediateDamage(ifOp.Then.Operations) || (ifOp.Else is not null && ContainsImmediateDamage(ifOp.Else.Operations))))

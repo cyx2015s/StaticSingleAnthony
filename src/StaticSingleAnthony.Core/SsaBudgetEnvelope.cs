@@ -211,7 +211,7 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
 
         return op switch
         {
-            DealDamageOp { Amount: IntExpr.Const { Upgradable: true } a } d =>
+            DealDamageOp { Amount: IntExpr.Const { Upgradable: true } a } d when !d.TargetsOwner() =>
                 d with { Amount = a with { Value = ScaleConst(a.Value, 2, 45) } },
             GainBlockOp { Amount: IntExpr.Const { Upgradable: true } b } g =>
                 g with { Amount = b with { Value = ScaleConst(b.Value, 2, 45) } },

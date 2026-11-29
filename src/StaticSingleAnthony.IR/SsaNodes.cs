@@ -296,6 +296,8 @@ public sealed record DealDamageOp(
     SsaValue? DealtResult = null,
     SsaValue? FatalCountResult = null) : SsaOp
 {
+    public bool TargetsOwner() => Target is TargetExpr.PlayerSelf or TargetExpr.BoundActor { ActorVar.Name: "%player" };
+
     public override SsaValue? Output => DealtResult ?? FatalCountResult;
     public override IEnumerable<SsaValue> ReferencedValues() => Ref(Target).Concat(Ref(Amount)).Concat(Ref(Hits));
 }

@@ -1797,7 +1797,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         {
             Operations = region.Operations.Select(op => op switch
             {
-                DealDamageOp { Amount: IntExpr.Const c } d => d with { Amount = c with { Value = Math.Max(0, c.Value + delta) } },
+                DealDamageOp { Amount: IntExpr.Const c } d when !d.TargetsOwner() => d with { Amount = c with { Value = Math.Max(0, c.Value + delta) } },
                 _ => op
             }).ToArray()
         };

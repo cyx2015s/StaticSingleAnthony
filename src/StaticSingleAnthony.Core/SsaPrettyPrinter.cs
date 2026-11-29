@@ -1480,9 +1480,11 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         }
                         var thenInner = EvaluateYieldExpr(ifOp.Then, exprs, chinese);
                         var elseInner = ifOp.Else is null ? cond : EvaluateYieldExpr(ifOp.Else, exprs, chinese);
-                        exprs[res.Name] = new(
-                            $"({cond.Zh}时直接满足，否则{elseInner.Zh})",
-                            $"({elseInner.En}, or automatically if {cond.En})");
+                        exprs[res.Name] = res.Type == SsaType.Int
+                            ? new($"（若{cond.Zh}则为{thenInner.Zh}，否则为{elseInner.Zh}）",
+                                $"({thenInner.En} if {cond.En}, otherwise {elseInner.En})")
+                            : new($"({cond.Zh}时直接满足，否则{elseInner.Zh})",
+                                $"({elseInner.En}, or automatically if {cond.En})");
                         break;
                     }
                     var thenStr = JoinClauses(RenderRegion(ifOp.Then, exprs, chinese, highlightKeywords, previewMap), chinese);
@@ -1851,7 +1853,12 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                 case CustomOp cu when registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var chHandler):
                 {
                     if (cu.Result is { } cuRes)
-                        exprs[cuRes.Name] = new("所造成伤害", "damage dealt");
+                    {
+                        var label = chHandler.DescribeResult(cu);
+                        exprs[cuRes.Name] = label is { } text ? new(text.Zh, text.En)
+                            : cuRes.Type == SsaType.Bool ? new("条件成立", "the condition is met")
+                            : new("所造成伤害", "damage dealt");
+                    }
                     var cPrev = previewMap is not null && previewMap.TryGet(cu, out var cpv) ? cpv : null;
                     var cuConstExpr = cu.IntArgs.TryGetValue("amount", out var cua) && cua is IntExpr.Const ? cua : null;
                     string FmtCuInt(IntExpr e, bool zh) =>

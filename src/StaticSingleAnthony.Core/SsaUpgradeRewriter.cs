@@ -284,7 +284,7 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     break;
                 }
 
-                case DealDamageOp dmg:
+                case DealDamageOp dmg when !dmg.TargetsOwner():
                     if (dmg.Amount is IntExpr.Const { Upgradable: true } da)
                     {
                         var delta = Math.Max(da.Value >= 5 ? 3 : 2, (int)Math.Ceiling(da.Value * 0.35));
@@ -329,7 +329,7 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                             TryAdd("BoostBlockAndChoose", $"Block {pba.Value} -> {pba.Value + 2}, Random -> Choose",
                                 rebuildCard(region with { Operations = pairedOps }), baseScore, candidates);
                         }
-                        else if (region.Operations[j] is DealDamageOp pairedDmg && pairedDmg.Amount is IntExpr.Const { Upgradable: true, Value: >= 5 } pda)
+                        else if (region.Operations[j] is DealDamageOp pairedDmg && !pairedDmg.TargetsOwner() && pairedDmg.Amount is IntExpr.Const { Upgradable: true, Value: >= 5 } pda)
                         {
                             var pairedOps = region.Operations.ToArray();
                             pairedOps[i] = chosen;
@@ -395,7 +395,8 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     break;
                 }
 
-                case SpendResourceOp sp when sp.Amount is IntExpr.Const { Upgradable: true, Value: > 1 } sa:
+                case SpendResourceOp sp when sp.ResourceId != "hp"
+                    && sp.Amount is IntExpr.Const { Upgradable: true, Value: > 1 } sa:
                     EmitOpRewrite("ReduceSpendCost", $"Spend {sp.ResourceId} {sa.Value} -> {sa.Value - 1}",
                         sp with { Amount = sa with { Value = sa.Value - 1 } });
                     break;

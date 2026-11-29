@@ -322,7 +322,7 @@ public static class SsaDownsideComposer
         switch (chosen)
         {
             case "hp_loss":
-                ops.Add(new SpendResourceOp("hp", new IntExpr.Const(rng.Next(2, 5))));
+                ops.Add(new SpendResourceOp("hp", new IntExpr.Const(rng.Next(2, 5), Upgradable: false)));
                 if (rarity >= CardRarity.Rare && rng.Next(3) == 0) forceExhaust = true;
                 return true;
 

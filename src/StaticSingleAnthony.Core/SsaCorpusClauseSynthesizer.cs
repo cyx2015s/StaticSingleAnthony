@@ -53,6 +53,9 @@ public sealed class SsaCorpusClauseBank
     public Dictionary<(string SemanticKey, CardKeyword Keyword), int> KeywordCountsByClause { get; } = new();
     public Dictionary<(CardType Type, string CustomKeyword), int> CustomKeywordCountsByType { get; } = new();
 
+    internal string? PreferredCharacterId { get; set; }
+    private readonly Dictionary<string, double> _clauseAffinity = new(StringComparer.Ordinal);
+
     private static readonly HashSet<string> AmbientVars = new(StringComparer.Ordinal)
     {
         "%player", "%all_enemies", "%target", "%self",
@@ -282,7 +285,7 @@ public sealed class SsaCorpusClauseBank
     }
 
     private static bool HasImmediateDamageOps(IReadOnlyList<SsaOp> ops, SsaExtensionRegistry registry) =>
-        ops.Any(op => (op is DealDamageOp d && d.Target is not TargetExpr.PlayerSelf)
+        ops.Any(op => (op is DealDamageOp d && !d.TargetsOwner())
             || (op is CustomOp cu && registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var ch) && ch.ProducesImmediateDamageFor(cu))
             || (op is CustomOp cu2 && cu2.Regions is { Count: > 0 } && cu2.Regions.Values.Any(r => HasImmediateDamageOps(r.Operations, registry)))
             || (op is IfOp ifOp && (HasImmediateDamageOps(ifOp.Then.Operations, registry) || (ifOp.Else is not null && HasImmediateDamageOps(ifOp.Else.Operations, registry))))
@@ -722,16 +725,17 @@ public sealed class SsaCorpusClauseBank
             }
         }
 
-        // 1b. Generic CustomOp region-container cross-breeding (e.g. 3rd-party Ninjutsu N/X riders x ANY corpus clause!)
+        // 1b. Generic CustomOp region-customContainer cross-breeding (e.g. 3rd-party Ninjutsu N/X riders x ANY corpus clause!)
         if (requestedType is CardType.Attack or CardType.Skill && !hasEnergyX && !hasStarX
-            && CustomRegionContainers.Count > 0 && rng.NextDouble() < Math.Clamp(0.22 * temperature, 0.14, 0.42))
+            && CustomRegionContainers.Count > 0
+            && SampleCustomContainer(rng, registry, temperature) is { } customContainer)
         {
-            var container = CustomRegionContainers[rng.Next(CustomRegionContainers.Count)];
             var payoffPool = BodyClauses
                 .Where(c => !c.UsesSelfCard && !c.UsesEnergyX && !c.UsesStarX
                     && !c.HasCombatEvent
                     && !c.Ops.Any(o => o is OnEventOp || (o is CustomOp cu && cu.Regions is { Count: > 0 }))
                     && (requestedType == CardType.Attack ? c.HasImmediateDamage : !c.HasImmediateDamage)
+                    && !ContainsLifeLoss(c.Ops)
                     && c.Ops.Count <= 3)
                 .ToList();
             if (payoffPool.Count > 0)
@@ -740,17 +744,17 @@ public sealed class SsaCorpusClauseBank
                 var mutatedPayoff = MutateClauseSlots(AlphaRename(payoff.Ops, fresh), requestedType, temperature, rng, registry, coherence, tracker, scopeCharacterId, sampleBank: this);
                 if (mutatedPayoff.Length > 0 && !HasEmptyRequiredChildRegion(mutatedPayoff))
                 {
-                    var finalPayoff = container.IntParam is not null
-                        ? InjectIntParam(mutatedPayoff, container.IntParam, rng)
+                    var finalPayoff = customContainer.IntParam is not null
+                        ? InjectIntParam(mutatedPayoff, customContainer.IntParam, rng)
                         : mutatedPayoff;
-                    var finalRegion = container.IntParam is not null
-                        ? new SsaRegion([container.IntParam], finalPayoff)
+                    var finalRegion = customContainer.IntParam is not null
+                        ? new SsaRegion([customContainer.IntParam], finalPayoff)
                         : SsaRegion.FromOps(finalPayoff);
-                    var newRegions = new Dictionary<string, SsaRegion>(container.TemplateOp.Regions!, StringComparer.Ordinal)
+                    var newRegions = new Dictionary<string, SsaRegion>(customContainer.TemplateOp.Regions!, StringComparer.Ordinal)
                     {
-                        [container.RegionKey] = finalRegion
+                        [customContainer.RegionKey] = finalRegion
                     };
-                    var wrappedOp = MutateCustomOpIntArgs(container.TemplateOp with { Regions = newRegions }, temperature, Math.Clamp(0.45 * temperature, 0.25, 0.78), rng, registry, this);
+                    var wrappedOp = MutateCustomOpIntArgs(customContainer.TemplateOp with { Regions = newRegions }, temperature, Math.Clamp(0.45 * temperature, 0.25, 0.78), rng, registry, this);
                     var wrappedOps = new List<SsaOp> { wrappedOp };
                     // Optional companion clause on 2+ cost or Rare cards
                     if ((baseCost >= 1 || rarity >= CardRarity.Uncommon) && rng.Next(3) != 0)
@@ -765,7 +769,7 @@ public sealed class SsaCorpusClauseBank
                             wrappedOps.AddRange(MutateClauseSlots(AlphaRename(comp.Ops, fresh), requestedType, temperature, rng, registry, coherence, tracker, scopeCharacterId, sampleBank: this));
                         }
                     }
-                    return new SynthesisBlueprint(wrappedOps, [], CuratedId: $"corpus:region:{container.TemplateOp.Namespace}:{container.TemplateOp.Opcode}");
+                    return new SynthesisBlueprint(wrappedOps, [], CuratedId: $"corpus:region:{customContainer.TemplateOp.Namespace}:{customContainer.TemplateOp.Opcode}");
                 }
             }
         }
@@ -796,8 +800,10 @@ public sealed class SsaCorpusClauseBank
                 CardType.Power => BodyClauses.Where(c => !c.UsesEnergyX && !c.UsesStarX && !c.UsesSelectedTarget && c.IsPersistentPower && c.Ops.Count <= 2).ToList(),
                 _ => []
             };
+            basePool.RemoveAll(c => ContainsLifeLoss(c.Ops));
             if (basePool.Count == 0)
-                basePool = BodyClauses.Where(c => !c.UsesEnergyX && !c.UsesStarX && (requestedType != CardType.Power || !c.UsesSelectedTarget)).ToList();
+                basePool = BodyClauses.Where(c => !c.UsesEnergyX && !c.UsesStarX && !ContainsLifeLoss(c.Ops)
+                    && (requestedType != CardType.Power || !c.UsesSelectedTarget)).ToList();
             if (basePool.Count == 0) return null;
 
             var xClause = PickClauseWeighted(basePool, prevKey: null, requestedType, rng, temperature, coherence, tracker, registry);
@@ -1210,7 +1216,7 @@ public sealed class SsaCorpusClauseBank
                         && temperature >= 0.85 && rng.NextDouble() < Math.Clamp(0.45 * temperature, 0.25, 0.72))
                     {
                         var swapped = TrySampleCrossBreedPayoff(crossBreedBank, cardType, temperature, rng, fresh, registry, coherence, tracker, scopeCharacterId);
-                        if (swapped is { Length: > 0 })
+                        if (swapped is { Length: > 0 } && !ContainsLifeLoss(swapped))
                             regOps = regIntParam is not null ? InjectIntParam(swapped, regIntParam, rng) : swapped;
                         else
                             regOps = MutateClauseSlots(regOps, cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId, sampleBank: sampleBank);
@@ -1420,6 +1426,11 @@ public sealed class SsaCorpusClauseBank
     /// Deal 6 damage X times) or by wrapping the clause in RepeatOp(xParam, ...).
     /// Guarantees the resulting ops always reference <paramref name="xParam"/>.
     /// </summary>
+    private static bool ContainsLifeLoss(IEnumerable<SsaOp> ops) => ops.Any(op =>
+        op is SpendResourceOp { ResourceId: "hp" } or TrySpendResourceOp { ResourceId: "hp" }
+        || op is DealDamageOp damage && damage.TargetsOwner()
+        || op.ChildRegions().Any(child => ContainsLifeLoss(child.Region.Operations)));
+
     public static SsaOp[] InjectIntParam(SsaOp[] ops, SsaValue xParam, Random rng)
     {
         if (ops.Length == 0) return ops;
@@ -1581,6 +1592,69 @@ public sealed class SsaCorpusClauseBank
         return SsaPatternKind.Direct;
     }
 
+    private ExtractedCustomRegionContainer? SampleCustomContainer(Random rng, SsaExtensionRegistry? registry, double temperature)
+    {
+        var chance = Math.Clamp(0.22 * temperature, 0.14, 0.42);
+        var roll = rng.NextDouble();
+        if (roll >= chance) return null;
+
+        if (PreferredCharacterId is null || registry is null)
+            return CustomRegionContainers[rng.Next(CustomRegionContainers.Count)];
+
+        var local = new List<ExtractedCustomRegionContainer>();
+        var foreign = new List<ExtractedCustomRegionContainer>();
+        foreach (var container in CustomRegionContainers)
+        {
+            var allowed = OperationOwners(container.TemplateOp, registry);
+            (SsaExtensionRegistry.IsAllowedForCharacter(allowed, PreferredCharacterId) ? local : foreign).Add(container);
+        }
+
+        // Keep foreign wrappers possible in a shared corpus without letting them dominate
+        // pools whose own reference cards do not define a wrapper.
+        var pool = foreign.Count > 0 && roll < chance * 0.15 ? foreign : local;
+        return pool.Count > 0 ? pool[rng.Next(pool.Count)] : null;
+    }
+
+    private static IReadOnlyList<string>? OperationOwners(SsaOp op, SsaExtensionRegistry registry) => op switch
+    {
+        CustomOp custom => registry.CustomOps.GetValueOrDefault($"{custom.Namespace}:{custom.Opcode}")?.AllowedCharacters,
+        ModifyPowerOp power => registry.Powers.GetValueOrDefault(power.PowerId)?.AllowedCharacters,
+        GainResourceOp resource => registry.Resources.GetValueOrDefault(resource.ResourceId)?.AllowedCharacters,
+        SpendResourceOp resource => registry.Resources.GetValueOrDefault(resource.ResourceId)?.AllowedCharacters,
+        InstantiateTokenOp token => registry.Tokens.GetValueOrDefault(token.TokenId)?.AllowedCharacters,
+        _ => null
+    };
+
+    private double ClauseAffinity(ExtractedSsaClause clause, SsaExtensionRegistry registry, string characterId)
+    {
+        if (_clauseAffinity.TryGetValue(clause.Signature, out var weight)) return weight;
+
+        var localWeight = 0.0;
+        var hasForeign = false;
+        void Visit(IEnumerable<SsaOp> operations)
+        {
+            foreach (var op in operations)
+            {
+                if (OperationOwners(op, registry) is { Count: > 0 } owners)
+                {
+                    if (SsaExtensionRegistry.IsAllowedForCharacter(owners, characterId))
+                    {
+                        var opWeight = op is CustomOp custom
+                            ? registry.CustomOps[$"{custom.Namespace}:{custom.Opcode}"].HomeClauseWeight(custom)
+                            : 1.0;
+                        localWeight = Math.Max(localWeight, opWeight);
+                    }
+                    else hasForeign = true;
+                }
+                foreach (var child in op.ChildRegions())
+                    Visit(child.Region.Operations);
+            }
+        }
+
+        Visit(clause.Ops);
+        return _clauseAffinity[clause.Signature] = hasForeign ? 0.30 : localWeight > 0.0 ? 8.0 * localWeight : 1.0;
+    }
+
     private ExtractedSsaClause PickClauseWeighted(
         IReadOnlyList<ExtractedSsaClause> pool,
         string? prevKey,
@@ -1598,6 +1672,8 @@ public sealed class SsaCorpusClauseBank
             var c = pool[i];
             var freq = Math.Max(1, CorpusModel.ClauseFrequencies.GetValueOrDefault(c.SemanticKey, 1));
             var w = Math.Pow(1.0 + Math.Log2(freq), invT);
+            if (PreferredCharacterId is { } characterId && registry is not null)
+                w *= ClauseAffinity(c, registry, characterId);
             if (c.Ops.OfType<InstantiateTokenOp>().Any(t => t.Result.Name == "%mod_tok"))
                 w *= 12.0;
             if (prevKey is not null)

@@ -628,50 +628,37 @@ internal static class SsaPoolPatches
     internal static class CardLibraryPoolFilterPatch
     {
         private static readonly FieldInfo? PoolFiltersField = AccessTools.Field(typeof(NCardLibrary), "_poolFilters");
+        private static readonly FieldInfo? CharacterFiltersField = AccessTools.Field(typeof(NCardLibrary), "_cardPoolFilters");
 
         [HarmonyPrefix]
         public static void Prefix() => SsaLibraryContext.Depth++;
 
         [HarmonyPostfix]
-        public static void Postfix(NCardLibrary __instance)
-        {
-            if (PoolFiltersField?.GetValue(__instance) is not Dictionary<NCardPoolFilter, Func<CardModel, bool>> filters)
-                return;
+        public static void Postfix(NCardLibrary __instance) => BindCharacterFilters(__instance);
 
-            var matchedKeys = new HashSet<NCardPoolFilter>();
+        internal static void BindCharacterFilters(NCardLibrary library)
+        {
+            if (PoolFiltersField?.GetValue(library) is not Dictionary<NCardPoolFilter, Func<CardModel, bool>> filters)
+                return;
+            var characterFilters = CharacterFiltersField?.GetValue(library) as Dictionary<CharacterModel, NCardPoolFilter>;
             foreach (var host in SsaRunManager.AllHosts)
             {
-                var filterCtrl = host.Registration.LibraryFilterResolver?.Invoke(__instance);
-                if (filterCtrl is null || !filters.ContainsKey(filterCtrl))
-                    continue;
-                var ssaType = host.SsaPoolType;
-                var origType = host.Registration.OriginalCardPoolType;
-                filters[filterCtrl] = c => ShouldShowSsaInLibrary
-                    ? (c.Pool.GetType() == ssaType || (c.Pool.GetType() == origType && IsStarterOrBasicCard(c)))
-                    : c.Pool.GetType() == origType;
-                matchedKeys.Add(filterCtrl);
-            }
+                var registration = host.Registration;
+                var filter = registration.LibraryFilterResolver?.Invoke(library);
+                if (filter is null && registration.CharacterType is { } type
+                    && ModelDb.GetByIdOrNull<CharacterModel>(ModelDb.GetId(type)) is { } character
+                    && characterFilters is not null)
+                    characterFilters.TryGetValue(character, out filter);
 
-            // Auto-remap external mod character pool filters (e.g. RitsuLib) whose predicates matched the original pool.
-            foreach (var kv in filters.ToList())
-            {
-                if (matchedKeys.Contains(kv.Key))
+                if (filter is null || !filters.ContainsKey(filter))
                     continue;
-                var origPredicate = kv.Value;
-                foreach (var host in SsaRunManager.AllHosts)
-                {
-                    var origPool = ModelDb.GetById<CardPoolModel>(ModelDb.GetId(host.Registration.OriginalCardPoolType));
-                    var sampleOrig = origPool.AllCards.FirstOrDefault();
-                    if (sampleOrig is not null && origPredicate(sampleOrig))
-                    {
-                        var ssaType = host.SsaPoolType;
-                        var origType = host.Registration.OriginalCardPoolType;
-                        filters[kv.Key] = c => ShouldShowSsaInLibrary
-                            ? (c.Pool.GetType() == ssaType || (c.Pool.GetType() == origType && IsStarterOrBasicCard(c)))
-                            : origPredicate(c);
-                        break;
-                    }
-                }
+
+                var characterId = registration.Profile.CharacterId;
+                var originalPoolType = registration.OriginalCardPoolType;
+                filters[filter] = card => card is SsaCardModel generated
+                    ? ShouldShowSsaInLibrary && generated.CharacterId == characterId
+                    : card.Pool.GetType() == originalPoolType
+                        && (!ShouldShowSsaInLibrary || IsStarterOrBasicCard(card));
             }
         }
 
@@ -709,7 +696,12 @@ internal static class SsaPoolPatches
     internal static class CardLibraryUpdateFilterPatch
     {
         [HarmonyPrefix]
-        public static void Prefix() => SsaLibraryContext.Depth++;
+        public static void Prefix(NCardLibrary __instance)
+        {
+            SsaLibraryContext.Depth++;
+            // External character mods may install filters after _Ready.
+            CardLibraryPoolFilterPatch.BindCharacterFilters(__instance);
+        }
 
         [HarmonyFinalizer]
         public static Exception? Finalizer(Exception? __exception)
@@ -742,6 +734,22 @@ internal static class SsaPoolPatches
                 cards.RemoveAll(c => c is not SsaCardModel
                     && !IsStarterOrBasicCard(c)
                     && SsaRunManager.TryGetHostByOriginalPoolType(c.Pool.GetType(), out _));
+
+                var present = cards.Select(card => card.Id).ToHashSet();
+                foreach (var host in SsaRunManager.AllHosts)
+                {
+                    foreach (var generated in host.CardModels)
+                        if (present.Add(generated.Id))
+                            cards.Add(generated);
+
+                    if (host.Registration.CharacterType is { } type
+                        && ModelDb.GetByIdOrNull<CharacterModel>(ModelDb.GetId(type)) is { } character)
+                    {
+                        foreach (var starter in character.StartingDeck)
+                            if (present.Add(starter.Id))
+                                cards.Add(starter);
+                    }
+                }
             }
         }
 
