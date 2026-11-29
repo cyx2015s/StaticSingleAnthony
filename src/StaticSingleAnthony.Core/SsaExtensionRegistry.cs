@@ -87,7 +87,11 @@ public sealed record PowerDescriptor(
     string? SelfGainEnglishTemplate = null,
     string? PluralSelfGainEnglishTemplate = null,
     bool AllowInSynthesis = true,
-    bool AutoHighlightName = true);
+    bool AutoHighlightName = true)
+{
+    /// <summary>Maximum constant stack grant the generator may create for this power.</summary>
+    public int? MaxGeneratedStacks { get; init; }
+}
 
 public sealed record OrbDescriptor(
     string Id,
@@ -183,6 +187,24 @@ public sealed record CustomIntArgSpec(
     double InterpolationRate = 0.35,
     IReadOnlyList<int>? UpgradeDeltas = null)
 {
+    internal static CustomOp ConstrainRewrite(CustomOp original, CustomOp rewritten, ICustomOpHandler handler)
+    {
+        Dictionary<string, IntExpr>? args = null;
+        foreach (var spec in handler.GetIntArgSpecs(rewritten) ?? handler.IntArgSpecs)
+        {
+            if (spec.AppliesTo is not null && !spec.AppliesTo(rewritten))
+                continue;
+            if (rewritten.IntArgs.GetValueOrDefault(spec.ArgName) is not IntExpr.Const value
+                || Equals(original.IntArgs.GetValueOrDefault(spec.ArgName), value))
+                continue;
+            var snapped = spec.SnapValue(value.Value);
+            if (snapped == value.Value) continue;
+            args ??= new Dictionary<string, IntExpr>(rewritten.IntArgs, StringComparer.Ordinal);
+            args[spec.ArgName] = value with { Value = snapped };
+        }
+        return args is null ? rewritten : rewritten with { IntArgs = args };
+    }
+
     public int[] ResolveDomain()
     {
         var step = Math.Max(1, Step);
@@ -218,6 +240,7 @@ public interface ICustomOpHandler
 {
     IReadOnlyList<string>? AllowedCharacters => null;
     bool ProducesImmediateDamage => false;
+    bool ProducesImmediateDamageFor(CustomOp op) => ProducesImmediateDamage;
     bool TargetsSingleEnemy(CustomOp op) => false;
     IReadOnlyList<CustomIntArgSpec> IntArgSpecs => [];
     IReadOnlyList<CustomIntArgSpec>? GetIntArgSpecs(CustomOp op) => IntArgSpecs;
@@ -690,6 +713,9 @@ public sealed class SsaExtensionRegistry
         reg.RegisterCustomKeyword(new("ki", "叽", "Ki", AllowedCharacters: ["fool"], ShowInCardTitleInsteadOfBody: true));
 
         // Built-in Events (explicitly declaring payload SSA variables and cadence)
+        reg.RegisterEvent(new("before_turn_start", "在你的回合开始前", "Before your turn starts",
+            [], 3.0, 1.0, AllowInRandomEventSlot: false));
+        reg.RegisterPredicate(new("upgradable", "可升级", "upgradable", 0.8, AllowInSynthesis: false));
         reg.RegisterEvent(new("turn_start", "在你的回合开始时", "At the start of your turn",
             [], ExpectedTriggersPerCombat: 3.0, ExpectedTriggersThisTurn: 0.0));
         reg.RegisterEvent(new("turn_end", "在你的回合结束时", "At the end of your turn",
@@ -797,7 +823,7 @@ public sealed class SsaExtensionRegistry
         Resources.Values.Where(r => IsAllowedForCharacter(r.AllowedCharacters, characterId));
 
     public IEnumerable<PowerDescriptor> GetAllowedPowers(string? characterId) =>
-        Powers.Values.Where(p => IsAllowedForCharacter(p.AllowedCharacters, characterId));
+        Powers.Values.Where(p => p.AllowInSynthesis && IsAllowedForCharacter(p.AllowedCharacters, characterId));
 
     public IEnumerable<OrbDescriptor> GetAllowedOrbs(string? characterId) =>
         Orbs.Values.Where(o => IsAllowedForCharacter(o.AllowedCharacters, characterId));

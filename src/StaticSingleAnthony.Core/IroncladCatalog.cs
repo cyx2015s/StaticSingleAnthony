@@ -50,6 +50,58 @@ public static class IroncladCatalog
         Func<SsaRegion> buildBody) =>
         MakeCard(id, zh, en, cost, CardType.Power, rarity, TargetMode.Other, _ => buildBody());
 
+    public static IReadOnlyList<(SsaCard Base, SsaCard Upgraded)> BuildReviewedUpgradePairs(IEnumerable<SsaCard> cards)
+    {
+        var pairs = new List<(SsaCard, SsaCard)>();
+        foreach (var card in cards)
+        {
+            SsaCard? upgraded = card.Shell.Id switch
+            {
+                "Ironclad/Aggression" => card with
+                {
+                    Shell = card.Shell with { Keywords = [.. card.Shell.Keywords, CardKeyword.Innate] }
+                },
+                "Ironclad/Anger" => RewriteBody(card, op => op is DealDamageOp damage ? damage with { Amount = C(8) } : op),
+                "Ironclad/Armaments" => RewriteBody(card, op => op is SelectCardsOp select ? select with { Mode = SelectionMode.All } : op),
+                "Ironclad/AshenStrike" => RewriteBody(card, op => op is RatioScaleOp ratio ? ratio with { Multiplier = 4 } : op),
+                "Ironclad/Barricade" when SsaPrelude.TryRewriteFixedEnergyCost(card, _ => 2, out var barCheaper) => barCheaper,
+                "Ironclad/Bash" => RewriteBody(card, op => op switch
+                {
+                    DealDamageOp dmg => dmg with { Amount = C(10) },
+                    ModifyPowerOp pwr => pwr with { Amount = C(3) },
+                    _ => op
+                }),
+                "Ironclad/BattleTrance" => RewriteBody(card, op => op is DrawCardsOp draw ? draw with { Count = C(4) } : op),
+                "Ironclad/Bloodletting" => RewriteBody(card, op => op is GainResourceOp gain ? gain with { Amount = C(3) } : op),
+                "Ironclad/BodySlam" when SsaPrelude.TryRewriteFixedEnergyCost(card, _ => 0, out var slamCheaper) => slamCheaper,
+                "Ironclad/BurningPact" => RewriteBody(card, op => op is DrawCardsOp draw ? draw with { Count = C(3) } : op),
+                "Ironclad/Corruption" when SsaPrelude.TryRewriteFixedEnergyCost(card, _ => 2, out var corrCheaper) => corrCheaper,
+                "Ironclad/DarkEmbrace" when SsaPrelude.TryRewriteFixedEnergyCost(card, _ => 1, out var deCheaper) => deCheaper,
+                "Ironclad/DefendIronclad" => RewriteBody(card, op => op is GainBlockOp blk ? blk with { Amount = C(8) } : op),
+                "Ironclad/PommelStrike" => RewriteBody(card, op => op switch
+                {
+                    DealDamageOp dmg => dmg with { Amount = C(10) },
+                    DrawCardsOp draw => draw with { Count = C(2) },
+                    _ => op
+                }),
+                "Ironclad/StrikeIronclad" => RewriteBody(card, op => op is DealDamageOp dmg ? dmg with { Amount = C(9) } : op),
+                "Ironclad/SwordBoomerang" => RewriteBody(card, op => op is DealDamageOp dmg ? dmg with { Hits = C(4) } : op),
+                "Ironclad/TrueGrit" => RewriteBody(card, op => op switch
+                {
+                    GainBlockOp blk => blk with { Amount = C(9) },
+                    SampleZoneOp sz => new SelectCardsOp(sz.Zone, SelectionMode.Exact, C(1, false), sz.PredicateId, sz.Result),
+                    _ => op
+                }),
+                _ => null
+            };
+            if (upgraded is not null) pairs.Add((card, upgraded));
+        }
+        return pairs;
+
+        static SsaCard RewriteBody(SsaCard card, Func<SsaOp, SsaOp> rewrite) =>
+            card with { Body = card.Body with { Operations = card.Body.Operations.Select(rewrite).ToArray() } };
+    }
+
     public static IReadOnlyList<SsaCard> BuildAll()
     {
         SsaValue aggCard = Val("%agg_atk", SsaType.CardBag);
@@ -100,11 +152,14 @@ public static class IroncladCatalog
         [
             // 01. Aggression
             MakePower("Aggression", "好勇斗狠", "Aggression", 1, CardRarity.Rare, () => SsaRegion.FromOps(
-                new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
+                new OnEventOp("before_turn_start", EventLifetime.Combat, SsaRegion.FromOps(
                     new ReadStateOp("amt", slotAmt),
                     new SampleZoneOp(ZoneId.Discard, V(slotAmt), "attack", aggCard),
-                    new MoveCardsOp(aggCard, ZoneId.Hand, ZoneId.Discard),
-                    new UpgradeCardsOp(aggCard)),
+                    new ForEachOp(aggCard, new SsaRegion([Val("%agg_one", SsaType.CardRef)],
+                    [
+                        new MoveCardsOp(Val("%agg_one", SsaType.CardRef), ZoneId.Hand, ZoneId.Discard),
+                        new UpgradeCardsOp(Val("%agg_one", SsaType.CardRef))
+                    ]))),
                     Algebra: PowerAlgebraKind.AdditiveGroup,
                     StateSlots: [new PowerStateSlot("amt", SsaType.Int, C(1, false), ExposedAsAmount: true)]))),
 
@@ -117,7 +172,7 @@ public static class IroncladCatalog
             // 03. Armaments
             MakeSkill("Armaments", "武装", "Armaments", 1, CardRarity.Common, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(5), DamageProps.Powered),
-                new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, C(1), "any", sel),
+                new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, C(1, false), "upgradable", sel),
                 new UpgradeCardsOp(sel))),
 
             // 04. AshenStrike
@@ -163,8 +218,8 @@ public static class IroncladCatalog
 
             // 12. Brand
             MakeSkill("Brand", "烙印", "Brand", 0, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
-                new SpendResourceOp("hp", C(1)),
-                new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, C(1), "any", sel),
+                new SpendResourceOp("hp", C(1, false)),
+                new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, C(1, false), "any", sel),
                 new ExhaustCardsOp(sel),
                 new ModifyPowerOp(Player, "strength", C(1)))),
 
@@ -175,7 +230,7 @@ public static class IroncladCatalog
 
             // 14. Breakthrough
             MakeStrike("Breakthrough", "突破", "Breakthrough", 1, CardRarity.Common, TargetMode.Other, _ => SsaRegion.FromOps(
-                new SpendResourceOp("hp", C(1)),
+                new SpendResourceOp("hp", C(1, false)),
                 new DealDamageOp(AllEnemies, C(9), C(1), DamageProps.Powered))),
 
             // 15. Bully
@@ -187,7 +242,7 @@ public static class IroncladCatalog
 
             // 16. BurningPact
             MakeSkill("BurningPact", "燃烧契约", "Burning Pact", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
-                new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, C(1), "any", sel),
+                new SelectCardsOp(ZoneId.Hand, SelectionMode.Exact, C(1, false), "any", sel),
                 new ExhaustCardsOp(sel),
                 new DrawCardsOp(C(2)))),
 
@@ -199,7 +254,7 @@ public static class IroncladCatalog
             // 18. Cinder
             MakeStrike("Cinder", "余烬", "Cinder", 2, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(18), C(1), DamageProps.Powered),
-                new SampleZoneOp(ZoneId.Hand, C(1), "any", rnd),
+                new SampleZoneOp(ZoneId.Hand, C(1, false), "any", rnd),
                 new ExhaustCardsOp(rnd))),
 
             // 19. Colossus
@@ -257,7 +312,7 @@ public static class IroncladCatalog
                 var bonusHits = Val("%bonus_hits", SsaType.Int);
                 return SsaRegion.FromOps(
                     new QueryPowerOp(tgt, "vulnerable", vuln),
-                    new CompareIntOp(V(vuln), CompareOp.GreaterThan, C(0), cond),
+                    new CompareIntOp(V(vuln), CompareOp.GreaterThan, C(0, false), cond),
                     new IfOp(cond,
                         Then: SsaRegion.FromOps(new AddIntOp(C(1, false), C(0, false), t1), new YieldOp(t1)),
                         Else: SsaRegion.FromOps(new AddIntOp(C(0, false), C(0, false), f0), new YieldOp(f0)),
@@ -328,7 +383,7 @@ public static class IroncladCatalog
             MakeStrike("FightMe", "与我一战！", "Fight Me", 2, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(5), C(2), DamageProps.Powered),
                 new ModifyPowerOp(Player, "strength", C(3)),
-                new ModifyPowerOp(tgt, "strength", C(1)))),
+                new ModifyPowerOp(tgt, "strength", C(1, false)))),
 
             // 36. FlameBarrier
             MakeSkill("FlameBarrier", "火焰屏障", "Flame Barrier", 2, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
@@ -339,7 +394,7 @@ public static class IroncladCatalog
             // 37. ForgottenRitual
             MakeSkill("ForgottenRitual", "被遗忘的仪式", "Forgotten Ritual", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new QueryCounterOp("cards_exhausted_this_turn", cnt),
-                new CompareIntOp(V(cnt), CompareOp.GreaterThan, C(0), cond),
+                new CompareIntOp(V(cnt), CompareOp.GreaterThan, C(0, false), cond),
                 new IfOp(cond, SsaRegion.FromOps(new GainResourceOp("energy", C(3))))), [CardKeyword.Exhaust]),
 
             // 38. Havoc
@@ -351,7 +406,7 @@ public static class IroncladCatalog
             // 39. Headbutt
             MakeStrike("Headbutt", "头槌", "Headbutt", 1, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(9), C(1), DamageProps.Powered),
-                new SelectCardsOp(ZoneId.Discard, SelectionMode.Exact, C(1), "any", sel),
+                new SelectCardsOp(ZoneId.Discard, SelectionMode.Exact, C(1, false), "any", sel),
                 new MoveCardsOp(sel, ZoneId.Draw, ZoneId.Discard, ZoneEdge.Top))),
 
             // 40. Hellraiser
@@ -360,7 +415,7 @@ public static class IroncladCatalog
 
             // 41. Hemokinesis
             MakeStrike("Hemokinesis", "御血术", "Hemokinesis", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
-                new SpendResourceOp("hp", C(2)),
+                new SpendResourceOp("hp", C(2, false)),
                 new DealDamageOp(tgt, C(15), C(1), DamageProps.Powered))),
 
             // 42. HowlFromBeyond
@@ -376,7 +431,7 @@ public static class IroncladCatalog
 
             // 44. InfernalBlade
             MakeSkill("InfernalBlade", "地狱之刃", "Infernal Blade", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
-                new SamplePoolOp("current_character_pool", C(1), "attack", gen),
+                new SamplePoolOp("current_character_pool", C(1, false), "attack", gen),
                 new ModifyCardOp(gen, CardModKind.SetCost, C(0, false), CardModLifetime.ThisTurn),
                 new MoveCardsOp(gen, ZoneId.Hand)), [CardKeyword.Exhaust]),
 
@@ -548,7 +603,7 @@ public static class IroncladCatalog
             // 68. Stampede
             MakePower("Stampede", "惊逃", "Stampede", 2, CardRarity.Uncommon, () => SsaRegion.FromOps(
                 new OnEventOp("turn_end", EventLifetime.Combat, SsaRegion.FromOps(
-                    new SampleZoneOp(ZoneId.Hand, C(1), "attack", rnd),
+                    new SampleZoneOp(ZoneId.Hand, C(1, false), "attack", rnd),
                     new AutoPlayOp(rnd))))),
 
             // 69. Stoke
@@ -593,7 +648,7 @@ public static class IroncladCatalog
             // 76. Thrash
             MakeStrike("Thrash", "痛殴", "Thrash", 1, CardRarity.Rare, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(4), C(2), DamageProps.Powered),
-                new SampleZoneOp(ZoneId.Hand, C(1), "attack", rnd),
+                new SampleZoneOp(ZoneId.Hand, C(1, false), "attack", rnd),
                 new ExhaustCardsOp(rnd, exh),
                 new ForEachOp(exh, SsaRegion.WithParams([item],
                     new QueryStatOp(new TargetExpr.BoundCard(item), "base_damage", baseDmg),
@@ -611,7 +666,7 @@ public static class IroncladCatalog
             // 79. TrueGrit
             MakeSkill("TrueGrit", "坚毅", "True Grit", 1, CardRarity.Common, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(7), DamageProps.Powered),
-                new SampleZoneOp(ZoneId.Hand, C(1), "any", rnd),
+                new SampleZoneOp(ZoneId.Hand, C(1, false), "any", rnd),
                 new ExhaustCardsOp(rnd))),
 
             // 80. TwinStrike

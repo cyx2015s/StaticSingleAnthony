@@ -5510,6 +5510,58 @@ Console.WriteLine("\n=== 25. CustomOp Auto Numeric Interpolation, External Custo
     Console.WriteLine($"[Section 25] Auto-interp T=1.45 tiers=[{string.Join(',', hiSet.OrderBy(x => x))}] | M3 cost=8 proportional delta={propDelta8} (condRate={condRate:F2}) | Spec override=[{string.Join(',', specSamples.OrderBy(x => x))}]");
 }
 
+// =========================================================================
+// 26. Reviewed Vanilla Upgrade Pairs, Extended DiffRegion & Non-Upgradable Guards
+// =========================================================================
+Console.WriteLine("\n=== 26. Reviewed Vanilla Upgrade Pairs, Extended DiffRegion & Non-Upgradable Guards ===");
+{
+    var icCards = IroncladCatalog.BuildAll();
+    var reviewedPairs = IroncladCatalog.BuildReviewedUpgradePairs(icCards);
+    Assert(reviewedPairs.Count >= 16, $"Expected >=16 reviewed Ironclad upgrade pairs, got {reviewedPairs.Count}.");
+
+    var reviewedDiff = SsaUpgradeDiffModel.LearnFromPairs(reviewedPairs);
+    Assert(reviewedDiff.HasPattern("RatioMultDelta", "RatioScale.Multiplier"), "DiffRegion must learn RatioScale.Multiplier from AshenStrike.");
+    Assert(reviewedDiff.HasPattern("ConstDelta", "DealDamage.Hits"), "DiffRegion must learn DealDamage.Hits from SwordBoomerang.");
+    Assert(reviewedDiff.HasPattern("ConstDelta", "GainResource:energy"), "DiffRegion must learn GainResource:energy from Bloodletting.");
+    Assert(reviewedDiff.HasPattern("WidenSelectToAll", "SelectCards:Hand"), "DiffRegion must learn SelectCards:Hand widening from Armaments.");
+    Assert(reviewedDiff.HasPattern("ReduceCost", "Shell.Cost"), "DiffRegion must learn Shell.Cost reductions.");
+
+    var ruleBase = new SsaCard(new CardShell("rule_b", "算定", "Calc", 1, CardType.Power, TargetMode.Other, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other),
+        SsaRegion.FromOps(new ApplyRuleOp("necro_calcify", new IntExpr.Const(4))));
+    var ruleUpg = ruleBase with { Body = SsaRegion.FromOps(new ApplyRuleOp("necro_calcify", new IntExpr.Const(6))) };
+    var ruleDiff = SsaUpgradeDiffModel.LearnFromPairs([(ruleBase, ruleUpg)]);
+    Assert(ruleDiff.HasPattern("ConstDelta", "ApplyRule:necro_calcify"), "DiffRegion must learn ApplyRule.Amount deltas.");
+
+    // Verify FightMe does not offer upgrading enemy Strength grant (C(1, false))
+    var fightMe = icCards.First(c => c.Shell.Id == "Ironclad/FightMe");
+    var fightUpgs = upgrader.GenerateCandidates(fightMe, reviewedDiff);
+    Assert(!fightUpgs.Any(c => c.RewriteKind == "BoostPower" && c.Description.StartsWith("strength ", StringComparison.Ordinal) && c.Description.EndsWith("-> 2", StringComparison.Ordinal)),
+        $"FightMe must not offer upgrading enemy Strength 1 -> 2, got [{string.Join(',', fightUpgs.Select(c => $"{c.RewriteKind}:{c.Description}"))}].");
+
+    // Verify Upgradable:false ModifyPowerOp stays protected during MutateClauseSlots
+    var reg26 = SsaExtensionRegistry.CreateWithBuiltIns();
+    var bank26 = SsaCorpusClauseBank.BuildFrom(icCards, reg26);
+    var fixedPwr = new ModifyPowerOp(new TargetExpr.PlayerSelf(), "strength", new IntExpr.Const(1, Upgradable: false));
+    var mutRng = new Random(2601);
+    for (var i = 0; i < 40; i++)
+    {
+        var mut = SsaCorpusClauseBank.MutateClauseSlots([fixedPwr], CardType.Power, 1.8, mutRng, reg26, sampleBank: bank26);
+        Assert(mut.Length == 1 && mut[0] is ModifyPowerOp { PowerId: "strength", Amount: IntExpr.Const { Value: 1, Upgradable: false } },
+            $"Fixed Upgradable:false ModifyPowerOp must not be mutated during clause mutation, got {mut[0]}.");
+    }
+
+    // Verify WithReferenceUpgradePairs supplements corpus diffs rather than replacing them
+    var supSynth = new SsaSynthesizer(registry, costModel, seed: 2626)
+        .WithReferenceUpgradePairs([(ruleBase, ruleUpg)]);
+    var supPool = supSynth.GeneratePoolFromCards(
+        [(CardRarity.Common, CardType.Attack, 1), (CardRarity.Uncommon, CardType.Skill, 1)],
+        icCards,
+        balanced: true);
+    Assert(supPool.Entries.Count == 2, "Supplement-paired pool synthesis must produce expected entry count.");
+    Console.WriteLine($"[Section 26] ReviewedPairs={reviewedPairs.Count}, Patterns={reviewedDiff.Patterns.Count} (Hits/Ratio/Energy/ApplyRule learned), FixedPower & FightMe guarded.");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 if (args.Contains("--dump-pool"))
 {

@@ -220,9 +220,10 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
                 {
                     Amount = p with
                     {
-                        Value = ScaleConst(p.Value,
-                            m.PowerId is "doom" or "aim" or "stretch" or "vigor" ? 2 : 1,
-                            m.PowerId == "doom" ? 28 : m.PowerId is "aim" or "stretch" or "vigor" ? 24 : 10)
+                        Value = Math.Min(ScaleConst(p.Value,
+                                m.PowerId is "doom" or "aim" or "stretch" or "vigor" ? 2 : 1,
+                                m.PowerId == "doom" ? 28 : m.PowerId is "aim" or "stretch" or "vigor" ? 24 : 10),
+                            costModel.Registry.Powers.GetValueOrDefault(m.PowerId)?.MaxGeneratedStacks ?? int.MaxValue)
                     }
                 },
             DrawCardsOp { Count: IntExpr.Const { Upgradable: true } c } dr =>
@@ -294,6 +295,7 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
         ICustomOpHandler handler,
         double factor)
     {
+        scaled = CustomIntArgSpec.ConstrainRewrite(original, scaled, handler);
         var specs = handler.GetIntArgSpecs(scaled) ?? handler.IntArgSpecs;
         if (specs.Count == 0 || Math.Abs(factor - 1.0) < 0.04)
             return scaled;

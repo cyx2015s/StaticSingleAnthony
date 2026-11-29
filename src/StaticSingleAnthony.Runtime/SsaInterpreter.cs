@@ -78,6 +78,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         string predicateId,
         bool defaultIfUnknown)
     {
+        if (predicateId == "upgradable")
+            return card => !card.Upgraded;
         if (state.PredicateEvaluators.TryGetValue(predicateId, out var fn))
             return fn;
         if (registry.Predicates.TryGetValue(predicateId, out var desc) && desc.CardMatcher is not null)
@@ -561,6 +563,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 listener.InstanceState["uses_left"] = Math.Max(1, listener.InitialState.GetValueOrDefault("uses_left", 1));
         }
         state.EventLog.Add($"TurnStart(T{state.TurnNumber})");
+        DispatchEvent(state, "before_turn_start", eventCard: null, eventActor: null, sourcePlayId: -1);
         DispatchEvent(state, "turn_start", eventCard: null, eventActor: null, sourcePlayId: -1);
     }
 

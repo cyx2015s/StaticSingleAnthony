@@ -46,6 +46,7 @@ public sealed class SsaCorpusClauseBank
     public List<ExtractedEventContainer> EventContainers { get; } = [];
     public List<ExtractedCustomRegionContainer> CustomRegionContainers { get; } = [];
     public SsaCorpusModel CorpusModel { get; } = new();
+    private readonly Dictionary<(string PowerId, Type Target, int Sign), List<int>> _powerAmountSamples = new();
     public Dictionary<string, List<int>> CustomIntArgSamples { get; } = new(StringComparer.Ordinal);
     public Dictionary<CardType, int> CardCountsByType { get; } = new();
     public Dictionary<(CardType Type, CardKeyword Keyword), int> KeywordCountsByType { get; } = new();
@@ -69,7 +70,8 @@ public sealed class SsaCorpusClauseBank
         foreach (var card in cards)
         {
             bank.CorpusModel.Ingest(card);
-            CollectCustomIntArgSamples(card.Body.Operations, bank.CustomIntArgSamples);
+            bank.CollectNumericSamples(card.Body);
+            bank.CollectNumericSamples(card.Passives);
             bank.CardCountsByType[card.Shell.Type] = bank.CardCountsByType.GetValueOrDefault(card.Shell.Type) + 1;
             foreach (var kw in card.Shell.Keywords)
                 bank.KeywordCountsByType[(card.Shell.Type, kw)] = bank.KeywordCountsByType.GetValueOrDefault((card.Shell.Type, kw)) + 1;
@@ -281,7 +283,7 @@ public sealed class SsaCorpusClauseBank
 
     private static bool HasImmediateDamageOps(IReadOnlyList<SsaOp> ops, SsaExtensionRegistry registry) =>
         ops.Any(op => (op is DealDamageOp d && d.Target is not TargetExpr.PlayerSelf)
-            || (op is CustomOp cu && registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var ch) && ch.ProducesImmediateDamage)
+            || (op is CustomOp cu && registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var ch) && ch.ProducesImmediateDamageFor(cu))
             || (op is CustomOp cu2 && cu2.Regions is { Count: > 0 } && cu2.Regions.Values.Any(r => HasImmediateDamageOps(r.Operations, registry)))
             || (op is IfOp ifOp && (HasImmediateDamageOps(ifOp.Then.Operations, registry) || (ifOp.Else is not null && HasImmediateDamageOps(ifOp.Else.Operations, registry))))
             || (op is RepeatOp rep && HasImmediateDamageOps(rep.Body.Operations, registry))
@@ -672,7 +674,7 @@ public sealed class SsaCorpusClauseBank
             if (payoffPool.Count > 0)
             {
                 var payoff = PickClauseWeighted(payoffPool, prevKey: null, requestedType, rng, temperature, coherence, tracker, registry);
-                var renamedPayoff = MutateClauseSlots(AlphaRename(payoff.Ops, fresh), requestedType, temperature, rng, registry, coherence, tracker, scopeCharacterId);
+                var renamedPayoff = MutateClauseSlots(AlphaRename(payoff.Ops, fresh), requestedType, temperature, rng, registry, coherence, tracker, scopeCharacterId, sampleBank: this);
                 OnEventOp evOp;
                 if (container.EventId == "energy_spent" && registry is not null && registry.Events.TryGetValue("energy_spent", out var esDesc))
                 {
@@ -735,7 +737,7 @@ public sealed class SsaCorpusClauseBank
             if (payoffPool.Count > 0)
             {
                 var payoff = PickClauseWeighted(payoffPool, prevKey: null, requestedType, rng, temperature, coherence, tracker, registry);
-                var mutatedPayoff = MutateClauseSlots(AlphaRename(payoff.Ops, fresh), requestedType, temperature, rng, registry, coherence, tracker, scopeCharacterId);
+                var mutatedPayoff = MutateClauseSlots(AlphaRename(payoff.Ops, fresh), requestedType, temperature, rng, registry, coherence, tracker, scopeCharacterId, sampleBank: this);
                 if (mutatedPayoff.Length > 0 && !HasEmptyRequiredChildRegion(mutatedPayoff))
                 {
                     var finalPayoff = container.IntParam is not null
@@ -760,7 +762,7 @@ public sealed class SsaCorpusClauseBank
                         if (compPool.Count > 0)
                         {
                             var comp = PickClauseWeighted(compPool, prevKey: null, requestedType, rng, temperature, coherence, tracker, registry);
-                            wrappedOps.AddRange(MutateClauseSlots(AlphaRename(comp.Ops, fresh), requestedType, temperature, rng, registry, coherence, tracker, scopeCharacterId));
+                            wrappedOps.AddRange(MutateClauseSlots(AlphaRename(comp.Ops, fresh), requestedType, temperature, rng, registry, coherence, tracker, scopeCharacterId, sampleBank: this));
                         }
                     }
                     return new SynthesisBlueprint(wrappedOps, [], CuratedId: $"corpus:region:{container.TemplateOp.Namespace}:{container.TemplateOp.Opcode}");
@@ -801,7 +803,7 @@ public sealed class SsaCorpusClauseBank
             var xClause = PickClauseWeighted(basePool, prevKey: null, requestedType, rng, temperature, coherence, tracker, registry);
             var xVar = hasStarX ? SsaPrelude.StarXValue : SsaPrelude.EnergyXValue;
             var xExpr = new IntExpr.Var(xVar);
-            var renamed = MutateClauseSlots(AlphaRename(xClause.Ops, fresh), requestedType, temperature, rng, registry, coherence, tracker, scopeCharacterId);
+            var renamed = MutateClauseSlots(AlphaRename(xClause.Ops, fresh), requestedType, temperature, rng, registry, coherence, tracker, scopeCharacterId, sampleBank: this);
             for (var ri = 0; ri < renamed.Length; ri++)
             {
                 if (renamed[ri] is DealDamageOp dd0 && dd0.Amount is IntExpr.Const { Value: > 10 } dc0)
@@ -1109,7 +1111,9 @@ public sealed class SsaCorpusClauseBank
                 return tk;
             }
 
-            case ModifyPowerOp mp when registry.Powers.TryGetValue(mp.PowerId, out var origPd)
+            case ModifyPowerOp { Amount: IntExpr.Const { Upgradable: true } powerAmount } mp
+                when sampleBank is not null && registry.Powers.TryGetValue(mp.PowerId, out var origPd)
+                && origPd.AllowInSynthesis
                 && origPd.Algebra == PowerAlgebraKind.AdditiveGroup
                 && origPd.Id is not ("impaled" or "strength_loss_this_turn"):
             {
@@ -1121,6 +1125,7 @@ public sealed class SsaCorpusClauseBank
                         .Where(pd => pd.Algebra == PowerAlgebraKind.AdditiveGroup
                             && pd.Id is not ("impaled" or "strength_loss_this_turn" or "strength_this_turn" or "strength_gain")
                             && (tracker is null || tracker.PowerSlotWeight(pd) > 0.0)
+                            && sampleBank._powerAmountSamples.ContainsKey((pd.Id, mp.Target.GetType(), Math.Sign(powerAmount.Value)))
                             && (isSelf
                                 ? (!pd.IsDebuff && (!mustBeOngoing || (!pd.DiminishingDuration && VanillaExtensionDefinitions.IsOngoingPowerBuff(pd))))
                                 : pd.IsDebuff))
@@ -1128,7 +1133,11 @@ public sealed class SsaCorpusClauseBank
                     if (powers.Length > 1)
                     {
                         var picked = PickCoherenceWeighted(powers, p => $"power:{p.Id}", rng, coherence);
-                        return mp with { PowerId = picked.Id };
+                        if (picked.Id == mp.PowerId) return mp;
+                        var observed = sampleBank._powerAmountSamples[(picked.Id, mp.Target.GetType(), Math.Sign(powerAmount.Value))];
+                        var amount = observed[rng.Next(observed.Count)];
+                        if (picked.MaxGeneratedStacks is int cap && amount > cap) amount = cap;
+                        return mp with { PowerId = picked.Id, Amount = powerAmount with { Value = amount } };
                     }
                 }
                 return mp;
@@ -1229,32 +1238,41 @@ public sealed class SsaCorpusClauseBank
         }
     }
 
-    private static void CollectCustomIntArgSamples(IReadOnlyList<SsaOp> ops, Dictionary<string, List<int>> samples)
+    private void CollectNumericSamples(SsaRegion region)
     {
-        foreach (var op in ops)
+        foreach (var op in region.Operations)
         {
-            if (op is CustomOp cu && cu.IntArgs.Count > 0)
+            if (op is ModifyPowerOp { Amount: IntExpr.Const { Upgradable: true } amount } power)
+                AddSample(_powerAmountSamples, (power.PowerId, power.Target.GetType(), Math.Sign(amount.Value)), amount.Value);
+            if (op is CustomOp custom)
             {
-                foreach (var (argName, expr) in cu.IntArgs)
+                foreach (var (name, expression) in custom.IntArgs)
                 {
-                    if (expr is IntExpr.Const { Upgradable: true } ic)
-                    {
-                        if (argName == "cost" && string.Equals(cu.SymbolArgs.GetValueOrDefault("x"), "yes", StringComparison.OrdinalIgnoreCase))
-                            continue;
-                        var key = $"{cu.Namespace}:{cu.Opcode}:{argName}";
-                        if (!samples.TryGetValue(key, out var list))
-                        {
-                            list = [];
-                            samples[key] = list;
-                        }
-                        list.Add(ic.Value);
-                    }
+                    if (expression is IntExpr.Const { Upgradable: true } literal)
+                        AddSample(CustomIntArgSamples, CustomSampleKey(custom, name), literal.Value);
                 }
             }
-            foreach (var child in op.ChildRegions())
-                CollectCustomIntArgSamples(child.Region.Operations, samples);
+            foreach (var child in op.ChildRegions()) CollectNumericSamples(child.Region);
+        }
+
+        static void AddSample<TKey>(Dictionary<TKey, List<int>> samples, TKey key, int value) where TKey : notnull
+        {
+            if (!samples.TryGetValue(key, out var observed)) samples[key] = observed = [];
+            observed.Add(value);
         }
     }
+
+    private static string CustomSampleKey(CustomOp op, string name) =>
+        $"{op.Namespace}:{op.Opcode}:{name}:" + System.Text.Json.JsonSerializer.Serialize(
+            op.SymbolArgs.OrderBy(arg => arg.Key, StringComparer.Ordinal));
+
+    // Interpolate a single varying field; preserve correlated multi-field tuples.
+    private bool CanInferCustomArgument(CustomOp op, string argName) =>
+        op.Namespace is not ("vanilla" or "sts2")
+        && op.IntArgs.All(arg => arg.Key == argName
+            || arg.Value is not IntExpr.Const { Upgradable: true } other
+            || (CustomIntArgSamples.TryGetValue(CustomSampleKey(op, arg.Key), out var samples)
+                && samples.All(value => value == other.Value)));
 
     private static CustomIntArgSpec? FindCustomIntArgSpec(CustomOp cu, string argName, SsaExtensionRegistry? registry)
     {
@@ -1334,8 +1352,8 @@ public sealed class SsaCorpusClauseBank
             return domain[^1];
         }
 
-        var key = $"{cu.Namespace}:{cu.Opcode}:{argName}";
-        if (bank is null || !bank.CustomIntArgSamples.TryGetValue(key, out var observed) || observed.Count == 0)
+        var key = CustomSampleKey(cu, argName);
+        if (bank is null || !bank.CanInferCustomArgument(cu, argName) || !bank.CustomIntArgSamples.TryGetValue(key, out var observed) || observed.Count == 0)
             return origVal;
 
         var distinct = observed.Distinct().OrderBy(v => v).ToArray();
@@ -1350,7 +1368,7 @@ public sealed class SsaCorpusClauseBank
             if (i2 >= i1) i2++;
             var lo = Math.Min(distinct[i1], distinct[i2]);
             var hi = Math.Max(distinct[i1], distinct[i2]);
-            return rng.Next(lo, hi + 1);
+            return (int)rng.NextInt64(lo, (long)hi + 1);
         }
 
         return observed[rng.Next(observed.Count)];
@@ -1376,11 +1394,10 @@ public sealed class SsaCorpusClauseBank
             if (spec is null)
             {
                 // Built-in vanilla CustomOps manage numeric scaling via TryScaleForBudget; auto-learning targets unannotated 3rd-party ops.
-                if (string.Equals(cu.Namespace, "vanilla", StringComparison.Ordinal))
-                    continue;
-                // Avoid consuming RNG or mutating constant/unseen CustomOp IntArgs
-                var key = $"{cu.Namespace}:{cu.Opcode}:{argName}";
-                if (bank is null || !bank.CustomIntArgSamples.TryGetValue(key, out var obs) || obs.Distinct().Take(2).Count() <= 1)
+                // Avoid consuming RNG or mutating a constant, unseen, or correlated argument.
+                var key = CustomSampleKey(cu, argName);
+                if (bank is null || !bank.CanInferCustomArgument(cu, argName)
+                    || !bank.CustomIntArgSamples.TryGetValue(key, out var obs) || obs.Distinct().Take(2).Count() <= 1)
                     continue;
             }
             if (rng.NextDouble() >= mutRate)
@@ -1457,7 +1474,7 @@ public sealed class SsaCorpusClauseBank
             .ToList();
         if (pool.Count == 0) return null;
         var picked = bank.PickClauseWeighted(pool, prevKey: null, cardType, rng, temperature, coherence, tracker, registry);
-        var mutated = MutateClauseSlots(AlphaRename(picked.Ops, fresh), cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId);
+        var mutated = MutateClauseSlots(AlphaRename(picked.Ops, fresh), cardType, temperature, rng, registry, coherence, tracker, scopeCharacterId, sampleBank: bank);
         return mutated.Length > 0 && !HasEmptyRequiredChildRegion(mutated) ? mutated : null;
     }
 

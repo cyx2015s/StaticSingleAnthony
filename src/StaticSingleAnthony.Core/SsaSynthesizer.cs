@@ -35,8 +35,18 @@ public sealed class SsaSynthesizer(
     private SsaCorpusClauseBank? _activeClauseBank;
     private SsaUpgradeDiffModel? _activeUpgradeDiff;
     private SsaUpgradeDiffModel? _externalUpgradeDiff;
+    private IReadOnlyList<(SsaCard Base, SsaCard Upgraded)>? _supplementUpgradePairs;
 
     public SsaSynthesizer WithUpgradeDiffModel(SsaUpgradeDiffModel model) { _externalUpgradeDiff = model; return this; }
+    public SsaSynthesizer WithReferenceUpgradePairs(IReadOnlyList<(SsaCard Base, SsaCard Upgraded)> pairs) { _supplementUpgradePairs = pairs; return this; }
+
+    private SsaUpgradeDiffModel BuildDefaultUpgradeDiff(IEnumerable<SsaCard> cards)
+    {
+        var model = SsaUpgradeDiffModel.LearnFromCorpus(cards, _upgrader);
+        if (_supplementUpgradePairs is { Count: > 0 })
+            model.IngestPairs(_supplementUpgradePairs);
+        return model;
+    }
     private double _activeTemperature = 1.0;
     private string? _overrideCharacterId;
     private string? EffectiveCharacterId => _overrideCharacterId ?? characterId;
@@ -86,7 +96,7 @@ public sealed class SsaSynthesizer(
         };
         _activeClauseBank = SsaCorpusClauseBank.BuildFrom(refList, registry);
         _activeCorpus = _activeClauseBank.CorpusModel;
-        _activeUpgradeDiff = _externalUpgradeDiff ?? SsaUpgradeDiffModel.LearnFromCorpus(refList, _upgrader);
+        _activeUpgradeDiff = _externalUpgradeDiff ?? BuildDefaultUpgradeDiff(refList);
         _activeTemperature = Math.Clamp(temperature, 0.25, 3.0);
         try
         {
@@ -118,7 +128,7 @@ public sealed class SsaSynthesizer(
             var corpusCards = isChaos ? AllVanillaCardsCache.Value : GetVanillaCatalogForCharacter(characterId);
             _activeClauseBank = SsaCorpusClauseBank.BuildFrom(corpusCards, registry);
             _activeCorpus = _activeClauseBank.CorpusModel;
-            _activeUpgradeDiff = _externalUpgradeDiff ?? SsaUpgradeDiffModel.LearnFromCorpus(corpusCards, _upgrader);
+            _activeUpgradeDiff = _externalUpgradeDiff ?? BuildDefaultUpgradeDiff(corpusCards);
             _activeTemperature = (frequency?.SamplingTemperature is > 0.0) ? frequency.SamplingTemperature : (isChaos ? 1.45 : 0.65);
         }
         try
@@ -197,7 +207,7 @@ public sealed class SsaSynthesizer(
         var bankCards = bankSource as IReadOnlyList<SsaCard> ?? bankSource.ToArray();
         _activeClauseBank = SsaCorpusClauseBank.BuildFrom(bankCards, registry);
         _activeCorpus = _activeClauseBank.CorpusModel;
-        _activeUpgradeDiff = _externalUpgradeDiff ?? SsaUpgradeDiffModel.LearnFromCorpus(bankCards, _upgrader);
+        _activeUpgradeDiff = _externalUpgradeDiff ?? BuildDefaultUpgradeDiff(bankCards);
         _activeTemperature = (cfg?.SamplingTemperature is > 0.0) ? cfg.SamplingTemperature : (isChaos ? 1.45 : 0.65);
         try
         {
@@ -234,7 +244,7 @@ public sealed class SsaSynthesizer(
             var strictChar = (!isChaos && !isKnownVanilla && effChar is not null) ? effChar : null;
             _activeClauseBank = SsaCorpusClauseBank.BuildFrom(corpusSource, registry, strictCharacterId: strictChar);
             _activeCorpus ??= _activeClauseBank.CorpusModel;
-            _activeUpgradeDiff ??= _externalUpgradeDiff ?? SsaUpgradeDiffModel.LearnFromCorpus(corpusSource, _upgrader);
+            _activeUpgradeDiff ??= _externalUpgradeDiff ?? BuildDefaultUpgradeDiff(corpusSource);
             _activeTemperature = (frequency?.SamplingTemperature is > 0.0) ? frequency.SamplingTemperature : (isChaos ? 1.45 : 0.65);
             ownsClauseBank = true;
         }
@@ -595,7 +605,7 @@ public sealed class SsaSynthesizer(
 
     private bool ContainsImmediateDamage(IReadOnlyList<SsaOp> ops) =>
         ops.Any(op => (op is DealDamageOp d && d.Target is not TargetExpr.PlayerSelf)
-            || (op is CustomOp cu && registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var ch) && ch.ProducesImmediateDamage)
+            || (op is CustomOp cu && registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var ch) && ch.ProducesImmediateDamageFor(cu))
             || (op is CustomOp cu2 && cu2.Regions is { Count: > 0 } && cu2.Regions.Values.Any(r => ContainsImmediateDamage(r.Operations)))
             || (op is IfOp ifOp && (ContainsImmediateDamage(ifOp.Then.Operations) || (ifOp.Else is not null && ContainsImmediateDamage(ifOp.Else.Operations))))
             || (op is RepeatOp rep && ContainsImmediateDamage(rep.Body.Operations))
@@ -715,12 +725,12 @@ public sealed class SsaSynthesizer(
         else if (orphanTag.StartsWith("power:", StringComparison.Ordinal))
         {
             var pwrId = orphanTag["power:".Length..];
-            if (!registry.Powers.TryGetValue(pwrId, out var pd)) return false;
+            if (!registry.Powers.TryGetValue(pwrId, out var pd) || !pd.AllowInSynthesis) return false;
             var tgt = pd.IsDebuff
                 ? (TargetExpr)new TargetExpr.AllEnemies(env.First(v => v.Name == "%all_enemies"))
                 : player;
             ops.Add(new GainBlockOp(player, new IntExpr.Const(cost == 0 ? 4 : 6), DamageProps.Powered));
-            ops.Add(new ModifyPowerOp(tgt, pwrId, new IntExpr.Const(pd.IsDebuff ? 3 : 1)));
+            ops.Add(new ModifyPowerOp(tgt, pwrId, new IntExpr.Const(Math.Min(pd.IsDebuff ? 3 : 1, pd.MaxGeneratedStacks ?? int.MaxValue))));
         }
         else
         {

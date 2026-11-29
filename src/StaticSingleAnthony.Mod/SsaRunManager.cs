@@ -89,7 +89,8 @@ public static class SsaRunManager
                 ReferenceCards: VanillaIroncladReference,
                 CustomCardSlotTypes: SsaCardRegistry.IroncladTypes,
                 CustomSsaCardPoolType: typeof(SsaIroncladCardPool),
-                LibraryFilterResolver: lib => GetLibraryFilter(lib, "_ironcladFilter")));
+                LibraryFilterResolver: lib => GetLibraryFilter(lib, "_ironcladFilter"),
+                ReferenceUpgradePairs: IroncladCatalog.BuildReviewedUpgradePairs(VanillaIroncladReference)));
 
             RegisterInternal(new SsaCharacterRegistration(
                 CharacterPoolProfile.Silent,
@@ -583,7 +584,7 @@ public static class SsaRunManager
             ? Hosts.Values.SelectMany(h => h.Registration.ReferenceUpgradePairs ?? []).ToArray()
             : (host.Registration.ReferenceUpgradePairs?.ToArray() ?? []);
         if (upgradePairs.Length > 0)
-            synth.WithUpgradeDiffModel(SsaUpgradeDiffModel.LearnFromPairs(upgradePairs));
+            synth.WithReferenceUpgradePairs(upgradePairs);
         var report = synth.GenerateCharacterPool(profile with { Frequency = freq }, effectiveRefs, balanced: true);
         var cap = Math.Min(host.SlotTypes.Count, report.Entries.Count);
         var slots = new SsaCard[cap];

@@ -433,6 +433,7 @@ internal static class SsaSts2Executor
         return predicateId switch
         {
             "any" or "" => true,
+            "upgradable" => card.IsUpgradable,
             "attack" => card.Type == StsCardType.Attack,
             "skill" => card.Type == StsCardType.Skill,
             "power" => card.Type == StsCardType.Power,
@@ -2005,7 +2006,13 @@ internal static class SsaSts2Executor
         CardPlay? cardPlay)
     {
         var amt = Math.Max(0, EvalStaticInt(dd.Amount, values));
-        var hits = Math.Max(1, EvalStaticInt(dd.Hits, values));
+        var hits = EvalStaticInt(dd.Hits, values);
+        if (hits <= 0)
+        {
+            if (dd.DealtResult is not null) values[dd.DealtResult.Name] = 0;
+            if (dd.FatalCountResult is not null) values[dd.FatalCountResult.Name] = 0;
+            return;
+        }
 
         if (dd.Props == SsaDamageProps.Unblockable)
         {
@@ -2129,6 +2136,9 @@ internal static class SsaSts2Executor
         IReadOnlyList<SsaOp> regionOps,
         int nextOpIndex)
     {
+        if (sc is { Zone: ZoneId.Hand, Mode: SelectionMode.Exact, PredicateId: "upgradable", Count: IntExpr.Const { Value: 1 } })
+            return await CardSelectCmd.FromHandForUpgrade(choiceContext, owner, sourceCard) is { } upgrade ? [upgrade] : [];
+
         var pool = GetPileCards(owner, sc.Zone).Where(c => MatchesPredicate(c, sc.PredicateId)).ToList();
         if (pool.Count == 0 || sc.Mode == SelectionMode.All)
             return pool;

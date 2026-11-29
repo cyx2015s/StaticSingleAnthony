@@ -26,9 +26,14 @@ public sealed class SsaUpgradeDiffModel
     public static SsaUpgradeDiffModel LearnFromPairs(IEnumerable<(SsaCard Base, SsaCard Upgraded)> pairs)
     {
         var model = new SsaUpgradeDiffModel();
-        foreach (var (baseCard, upgradedCard) in pairs)
-            model.IngestPair(baseCard, upgradedCard);
+        model.IngestPairs(pairs);
         return model;
+    }
+
+    public void IngestPairs(IEnumerable<(SsaCard Base, SsaCard Upgraded)> pairs)
+    {
+        foreach (var (baseCard, upgradedCard) in pairs)
+            IngestPair(baseCard, upgradedCard);
     }
 
     /// <summary>
@@ -108,16 +113,38 @@ public sealed class SsaUpgradeDiffModel
 
             switch (b, u)
             {
-                case (DealDamageOp bd, DealDamageOp ud) when bd.Amount is IntExpr.Const ba && ud.Amount is IntExpr.Const ua && ua.Value != ba.Value:
-                    Record("ConstDelta", "DealDamage.Amount", $"Damage +{ua.Value - ba.Value}", ua.Value - ba.Value);
+                case (DealDamageOp bd, DealDamageOp ud):
+                    if (bd.Amount is IntExpr.Const bda && ud.Amount is IntExpr.Const uda && uda.Value != bda.Value)
+                        Record("ConstDelta", "DealDamage.Amount", $"Damage +{uda.Value - bda.Value}", uda.Value - bda.Value);
+                    if (bd.Hits is IntExpr.Const bdh && ud.Hits is IntExpr.Const udh && udh.Value != bdh.Value)
+                        Record("ConstDelta", "DealDamage.Hits", $"Hits {udh.Value - bdh.Value:+#;-#;0}", udh.Value - bdh.Value);
                     break;
 
-                case (GainBlockOp bg, GainBlockOp ug) when bg.Amount is IntExpr.Const ba && ug.Amount is IntExpr.Const ua && ua.Value != ba.Value:
-                    Record("ConstDelta", "GainBlock.Amount", $"Block +{ua.Value - ba.Value}", ua.Value - ba.Value);
+                case (GainBlockOp bg, GainBlockOp ug) when bg.Amount is IntExpr.Const bga && ug.Amount is IntExpr.Const uga && uga.Value != bga.Value:
+                    Record("ConstDelta", "GainBlock.Amount", $"Block +{uga.Value - bga.Value}", uga.Value - bga.Value);
                     break;
 
-                case (ModifyPowerOp bp, ModifyPowerOp up) when bp.PowerId == up.PowerId && bp.Amount is IntExpr.Const ba && up.Amount is IntExpr.Const ua && ua.Value != ba.Value:
-                    Record("ConstDelta", $"ModifyPower:{bp.PowerId}", $"{bp.PowerId} +{ua.Value - ba.Value}", ua.Value - ba.Value);
+                case (RatioScaleOp br, RatioScaleOp ur):
+                    if (ur.Multiplier != br.Multiplier)
+                        Record("RatioMultDelta", "RatioScale.Multiplier", $"Multiplier {br.Multiplier}->{ur.Multiplier}", ur.Multiplier - br.Multiplier);
+                    if (ur.Divisor != br.Divisor)
+                        Record("RatioDivDelta", "RatioScale.Divisor", $"Divisor {br.Divisor}->{ur.Divisor}", ur.Divisor - br.Divisor);
+                    break;
+
+                case (ModifyPowerOp bp, ModifyPowerOp up) when bp.PowerId == up.PowerId && bp.Amount is IntExpr.Const bpa && up.Amount is IntExpr.Const upa && upa.Value != bpa.Value:
+                    Record("ConstDelta", $"ModifyPower:{bp.PowerId}", $"{bp.PowerId} {upa.Value - bpa.Value:+#;-#;0}", upa.Value - bpa.Value);
+                    break;
+
+                case (GainResourceOp bgr, GainResourceOp ugr) when bgr.ResourceId == ugr.ResourceId && bgr.Amount is IntExpr.Const bra && ugr.Amount is IntExpr.Const ura && ura.Value != bra.Value:
+                    Record("ConstDelta", $"GainResource:{bgr.ResourceId}", $"{bgr.ResourceId} {ura.Value - bra.Value:+#;-#;0}", ura.Value - bra.Value);
+                    break;
+
+                case (ApplyRuleOp bar, ApplyRuleOp uar) when bar.RuleId == uar.RuleId && bar.Amount is IntExpr.Const brla && uar.Amount is IntExpr.Const urla && urla.Value != brla.Value:
+                    Record("ConstDelta", $"ApplyRule:{bar.RuleId}", $"{bar.RuleId} {urla.Value - brla.Value:+#;-#;0}", urla.Value - brla.Value);
+                    break;
+
+                case (ReplayCardOp brep, ReplayCardOp urep) when brep.ExtraTimes is IntExpr.Const brt && urep.ExtraTimes is IntExpr.Const urt && urt.Value != brt.Value:
+                    Record("ConstDelta", "ReplayCard.ExtraTimes", $"Replay {urt.Value - brt.Value:+#;-#;0}", urt.Value - brt.Value);
                     break;
 
                 case (DrawCardsOp bdr, DrawCardsOp udr) when bdr.Count is IntExpr.Const ba && udr.Count is IntExpr.Const ua && ua.Value != ba.Value:

@@ -119,8 +119,15 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                 {
                     "ReduceCost" => learnedModel.GetSupport("ReduceCost", "Shell.Cost"),
                     "BoostDamage" => learnedModel.GetSupport("ConstDelta", "DealDamage.Amount"),
+                    "BoostHits" => learnedModel.GetSupport("ConstDelta", "DealDamage.Hits"),
                     "BoostBlock" => learnedModel.GetSupport("ConstDelta", "GainBlock.Amount"),
                     "BoostDraw" => learnedModel.GetSupport("ConstDelta", "DrawCards.Count"),
+                    "TightenRatioDivisor" => learnedModel.GetSupport("RatioDivDelta", "RatioScale.Divisor"),
+                    "RaiseRatioMultiplier" => learnedModel.GetSupport("RatioMultDelta", "RatioScale.Multiplier"),
+                    "BoostPower" => learnedModel.GetSupport("ConstDelta", $"ModifyPower:{HeadToken(c.Description)}"),
+                    "BoostResource" => learnedModel.GetSupport("ConstDelta", $"GainResource:{HeadToken(c.Description)}"),
+                    "BoostRuleAmount" => learnedModel.GetSupport("ConstDelta", $"ApplyRule:{HeadToken(c.Description)}"),
+                    "BoostReplay" => learnedModel.GetSupport("ConstDelta", "ReplayCard.ExtraTimes"),
                     "UpgradeBeforeAutoPlay" => learnedModel.GetSupport("InsertOpBefore", "AutoPlay"),
                     "WidenSelectToAll" => learnedModel.GetSupport("WidenSelectToAll", "SelectCards:Hand"),
                     "AddKeyword" => learnedModel.GetSupport("AddKeyword", $"Keyword:{c.Description.TrimStart('+')}"),
@@ -136,10 +143,15 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
         return RankCandidatesForVariety(baseCard, currentCost, candidates);
     }
 
-    private static int ScoreLearnedCustomOpSupport(SsaUpgradeDiffModel learnedModel, string description)
+    private static string HeadToken(string description)
     {
         var sp = description.IndexOf(' ');
-        var head = sp > 0 ? description[..sp] : description;
+        return sp > 0 ? description[..sp] : description;
+    }
+
+    private static int ScoreLearnedCustomOpSupport(SsaUpgradeDiffModel learnedModel, string description)
+    {
+        var head = HeadToken(description);
         var dot = head.IndexOf('.');
         if (dot <= 0 || dot >= head.Length - 1)
             return 0;
@@ -350,8 +362,11 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     else
                     {
                         var delta = pa.Value >= 4 ? 2 : 1;
-                        EmitOpRewrite("BoostPower", $"{pwr.PowerId} {pa.Value} -> {pa.Value + delta}",
-                            pwr with { Amount = pa with { Value = pa.Value + delta } });
+                        var next = Math.Min(pa.Value + delta,
+                            registry.Powers.GetValueOrDefault(pwr.PowerId)?.MaxGeneratedStacks ?? int.MaxValue);
+                        if (next > pa.Value)
+                            EmitOpRewrite("BoostPower", $"{pwr.PowerId} {pa.Value} -> {next}",
+                                pwr with { Amount = pa with { Value = next } });
                     }
                     break;
                 }
@@ -596,10 +611,11 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     var emittedArgKeys = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var (rk, desc, rew) in cuHandler.GenerateUpgrades(cu, _ => []))
                     {
-                        EmitOpRewrite(rk, desc, rew);
+                        var constrained = CustomIntArgSpec.ConstrainRewrite(cu, rew, cuHandler);
+                        EmitOpRewrite(rk, desc, constrained);
                         foreach (var spec in specs)
                         {
-                            if (rew.IntArgs.TryGetValue(spec.ArgName, out var rExpr)
+                            if (constrained.IntArgs.TryGetValue(spec.ArgName, out var rExpr)
                                 && rExpr is IntExpr.Const rc)
                             {
                                 emittedArgKeys.Add($"{spec.ArgName}:{rc.Value}");

@@ -598,6 +598,8 @@ public sealed class SsaEventPower : PowerModel
             InstanceState["uses_left"] = slot.InitialInt is null ? 1 : SsaSts2Executor.EvalStaticInt(slot.InitialInt, CapturedValues);
             SyncExposedAmount();
         }
+        if (participants.Contains(Owner))
+            await TryFireAsync("before_turn_start", choiceContext);
         if (!Owner.IsPlayer)
             await TryFireAsync("turn_start", choiceContext);
     }
