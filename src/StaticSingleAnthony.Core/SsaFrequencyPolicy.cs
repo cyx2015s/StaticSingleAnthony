@@ -76,38 +76,6 @@ public sealed class SsaFrequencyTracker
             _eventSourceCounts.TryAdd(ev, 1);
     }
 
-    public double PatternWeight(CardRarity rarity, CardType type, SsaPatternKind pattern)
-    {
-        var configured = _config.GetPatternWeight(type, pattern);
-        if (type == CardType.Power && pattern is not (SsaPatternKind.EventTrigger or SsaPatternKind.Direct))
-            return 0.0;
-
-        var configuredSum = Math.Max(1e-6, Enum.GetValues<SsaPatternKind>().Sum(p => _config.GetPatternWeight(type, p)));
-        var configRate = Math.Max(0.0, configured) / configuredSum;
-
-        var cellTotal = _sourceCellTotals.GetValueOrDefault((rarity, type));
-        var cellCount = _sourceCellCounts.GetValueOrDefault((rarity, type, pattern));
-        var typeCount = _sourceTypePatterns.GetValueOrDefault((type, pattern));
-        var typeTotal = _sourceTypeTotals.GetValueOrDefault(type);
-        var corpusRate = (cellCount * 3.0 + typeCount + 0.25) / (cellTotal * 3.0 + typeTotal + 1.25);
-
-        var blend = type == CardType.Power ? 0.0 : Math.Clamp(_config.CorpusBlendWeight, 0.0, 1.0);
-        var targetRate = (1.0 - blend) * configRate + blend * corpusRate;
-        if (configRate <= 0.0) return 0.0;
-        var baseWeight = targetRate * 1000.0;
-
-        // Closed-loop squared feedback across the entire CardType (not just narrow Rarity x Type cells)
-        // so Skill EventTrigger stays closely aligned with vanilla (~8%).
-        var obsTotal = _observedCellTotals.Where(kv => kv.Key.Type == type).Sum(kv => kv.Value);
-        if (obsTotal < 2) return Math.Max(0.5, baseWeight);
-
-        var obsCount = _observedCellPatterns.Where(kv => kv.Key.Type == type && kv.Key.Pattern == pattern).Sum(kv => kv.Value);
-        var obsRate = (obsCount + 0.25) / (obsTotal + 1.0);
-        if (obsTotal >= 6 && obsCount >= 3 && obsRate >= targetRate * 2.0)
-            return 0.01;
-        var ratio = Math.Clamp(targetRate / Math.Max(0.02, obsRate), 0.01, 3.0);
-        return Math.Max(0.01, baseWeight * ratio * ratio * (obsRate > targetRate * 1.3 ? ratio : 1.0));
-    }
 
     public double ActionWeight(string family)
     {

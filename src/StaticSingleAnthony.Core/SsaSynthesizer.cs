@@ -17,6 +17,32 @@ public sealed record GeneratedPoolReport(
     IReadOnlyDictionary<SsaPatternKind, int> PatternCounts,
     PoolCoherenceReport? Coherence = null);
 
+public sealed record SynthesisBlueprint(
+    List<SsaOp> Body,
+    List<SsaOp> Passives,
+    bool ForceUnplayable = false,
+    bool ForceExhaust = false,
+    bool ForbidExhaust = false,
+    bool ForbidRetain = false,
+    bool ForceRetain = false,
+    string? CuratedId = null);
+
+public sealed class PoolVarietyState
+{
+    public int BareDamageCount;
+    public int BareBlockCount;
+    public int StatefulGrowingPowerCount;
+    public int InfiniteCostRuleCount;
+    public int RetainBlockRuleCount;
+    public int TurnCardMultCount;
+    public int DamageMultRuleCount;
+    public int ArrowSlotCount;
+    public Dictionary<string, int> SingleEventPowerCounts { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, int> CuratedIdCounts { get; } = new(StringComparer.Ordinal);
+    public int CurseCount;
+    public int OstyAttackCount;
+}
+
 /// <summary>
 /// Constrained SSA card and pool synthesizer using PCFG priors, pool-level archetype caps,
 /// composable clause blueprints (downsides, conditions, Fatal gates, rules, multi-clause Powers),
@@ -332,33 +358,13 @@ public sealed class SsaSynthesizer(
         for (var attempt = 0; attempt < 512; attempt++)
         {
             _varCounter = 0;
-            var singleEnv = SsaCard.DefaultEnvironment(TargetMode.SingleEnemy);
-            var player = new TargetExpr.PlayerSelf();
-            var allEnemies = new TargetExpr.AllEnemies(singleEnv.First(v => v.Name == "%all_enemies"));
-            var enemyTarget = new TargetExpr.SelectedEnemy(singleEnv.First(v => v.Name == "%target"));
 
-            SynthesisBlueprint? extBp = null;
-            if (registry.CuratedRecipes.Count > 0 && attempt < 64)
-            {
-                var extCtx = new SsaSynthesisContext(registry, tracker, _rng, EffectiveCharacterId, rarity, requestedType, baseCost,
-                    player, allEnemies, enemyTarget, singleEnv, Fresh, spec.StarCost, spec.HasEnergyCostX, spec.HasStarCostX);
-                var eligible = registry.CuratedRecipes.Where(r =>
-                    r.Type == requestedType && r.MinRarity <= rarity
-                    && baseCost >= r.MinCost && baseCost <= r.MaxCost
-                    && variety.CuratedIdCounts.GetValueOrDefault(r.Id) < r.MaxPerPool
-                    && (r.Eligible is null || r.Eligible(extCtx))).ToList();
-                if (eligible.Count > 0)
-                {
-                    var picked = eligible[_rng.Next(eligible.Count)];
-                    var lowered = picked.Lower(extCtx); if (lowered is not null) extBp = lowered with { CuratedId = picked.Id };
-                }
-            }
-            var bp = extBp ?? (_activeClauseBank!.SynthesizeBlueprint(
+            var bp = _activeClauseBank!.SynthesizeBlueprint(
                 requestedType, rarity, baseCost, spec.HasEnergyCostX, spec.HasStarCostX,
                 _rng, Fresh, _activeTemperature, _activeCoherence,
                 registry: registry,
                 allowCurseDownside: tracker.FreedomMode == SynthesisFreedomMode.FreeChaos, tracker: tracker, scopeCharacterId: ScopeCharacterId(tracker))
-                ?? new SynthesisBlueprint([], []));
+                ?? new SynthesisBlueprint([], []);
             var pattern = SsaCorpusClauseBank.InferPatternFromOps(bp.Body);
             if ((bp.Body.Count == 0 && bp.Passives.Count == 0) || SsaCorpusClauseBank.HasEmptyRequiredChildRegion(bp.Body) || SsaCorpusClauseBank.HasEmptyRequiredChildRegion(bp.Passives))
                 continue;

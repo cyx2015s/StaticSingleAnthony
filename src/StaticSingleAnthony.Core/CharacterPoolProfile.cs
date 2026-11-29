@@ -40,28 +40,6 @@ public sealed record CharacterPoolProfile(
     new CharacterFrequencyConfig
     {
         StrictAllowlists = true,
-        CorpusBlendWeight = 0.0,
-        AttackPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.Direct] = 71.0,
-            [SsaPatternKind.RepeatOrRatio] = 15.0,
-            [SsaPatternKind.ResourceIfElse] = 5.0,
-            [SsaPatternKind.ExhaustForEach] = 4.0,
-            [SsaPatternKind.EventTrigger] = 5.0
-        },
-        SkillPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.Direct] = 71.0,
-            [SsaPatternKind.ResourceIfElse] = 5.0,
-            [SsaPatternKind.EventTrigger] = 8.0,
-            [SsaPatternKind.ExhaustForEach] = 7.0,
-            [SsaPatternKind.RepeatOrRatio] = 9.0
-        },
-        PowerPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.EventTrigger] = 72.0,
-            [SsaPatternKind.Direct] = 28.0
-        },
         ActionFamilyWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
             ["damage"] = 1.2, ["block"] = 1.1, ["power_buff"] = 1.3, ["power_debuff"] = 1.5,
@@ -116,28 +94,6 @@ public sealed record CharacterPoolProfile(
     new CharacterFrequencyConfig
     {
         StrictAllowlists = true,
-        CorpusBlendWeight = 0.0,
-        AttackPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.Direct] = 76.0,
-            [SsaPatternKind.RepeatOrRatio] = 13.0,
-            [SsaPatternKind.ResourceIfElse] = 5.0,
-            [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.EventTrigger] = 6.0
-        },
-        SkillPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.Direct] = 76.0,
-            [SsaPatternKind.ResourceIfElse] = 5.0,
-            [SsaPatternKind.EventTrigger] = 9.0,
-            [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.RepeatOrRatio] = 10.0
-        },
-        PowerPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.EventTrigger] = 75.0,
-            [SsaPatternKind.Direct] = 25.0
-        },
         ActionFamilyWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
             ["damage"] = 0.9, ["block"] = 1.1, ["token"] = 1.6, ["power_buff"] = 1.0,
@@ -185,28 +141,6 @@ public sealed record CharacterPoolProfile(
     new CharacterFrequencyConfig
     {
         StrictAllowlists = true,
-        CorpusBlendWeight = 0.0,
-        AttackPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.Direct] = 77.0,
-            [SsaPatternKind.RepeatOrRatio] = 12.0,
-            [SsaPatternKind.ResourceIfElse] = 5.0,
-            [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.EventTrigger] = 6.0
-        },
-        SkillPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.Direct] = 74.0,
-            [SsaPatternKind.ResourceIfElse] = 6.0,
-            [SsaPatternKind.EventTrigger] = 9.0,
-            [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.RepeatOrRatio] = 11.0
-        },
-        PowerPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.EventTrigger] = 75.0,
-            [SsaPatternKind.Direct] = 25.0
-        },
         ActionFamilyWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
             ["damage"] = 0.9, ["block"] = 1.0, ["orb"] = 5.4, ["power_buff"] = 1.6, ["power_debuff"] = 0.35,
@@ -261,28 +195,6 @@ public sealed record CharacterPoolProfile(
     new CharacterFrequencyConfig
     {
         StrictAllowlists = true,
-        CorpusBlendWeight = 0.0,
-        AttackPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.Direct] = 76.0,
-            [SsaPatternKind.RepeatOrRatio] = 13.0,
-            [SsaPatternKind.ResourceIfElse] = 5.0,
-            [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.EventTrigger] = 6.0
-        },
-        SkillPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.Direct] = 76.0,
-            [SsaPatternKind.ResourceIfElse] = 5.0,
-            [SsaPatternKind.EventTrigger] = 9.0,
-            [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.RepeatOrRatio] = 10.0
-        },
-        PowerPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.EventTrigger] = 75.0,
-            [SsaPatternKind.Direct] = 25.0
-        },
         ActionFamilyWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
             ["damage"] = 0.9, ["block"] = 0.9, ["token"] = 1.8, ["power_debuff"] = 2.4,
@@ -330,28 +242,6 @@ public sealed record CharacterPoolProfile(
     new CharacterFrequencyConfig
     {
         StrictAllowlists = true,
-        CorpusBlendWeight = 0.0,
-        AttackPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.Direct] = 77.0,
-            [SsaPatternKind.RepeatOrRatio] = 14.0,
-            [SsaPatternKind.ResourceIfElse] = 4.0,
-            [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.EventTrigger] = 5.0
-        },
-        SkillPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.Direct] = 79.0,
-            [SsaPatternKind.ResourceIfElse] = 5.0,
-            [SsaPatternKind.EventTrigger] = 8.0,
-            [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.RepeatOrRatio] = 8.0
-        },
-        PowerPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.EventTrigger] = 78.0,
-            [SsaPatternKind.Direct] = 22.0
-        },
         ActionFamilyWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
             ["damage"] = 0.9, ["block"] = 0.9, ["token"] = 0.8, ["status_draw"] = 0.6, ["resource"] = 3.2,
@@ -402,28 +292,6 @@ public sealed record CharacterPoolProfile(
     new CharacterFrequencyConfig
     {
         StrictAllowlists = true,
-        CorpusBlendWeight = 0.0,
-        AttackPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.Direct] = 77.0,
-            [SsaPatternKind.RepeatOrRatio] = 14.0,
-            [SsaPatternKind.ResourceIfElse] = 4.0,
-            [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.EventTrigger] = 5.0
-        },
-        SkillPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.Direct] = 77.0,
-            [SsaPatternKind.ResourceIfElse] = 5.0,
-            [SsaPatternKind.EventTrigger] = 9.0,
-            [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.RepeatOrRatio] = 9.0
-        },
-        PowerPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.EventTrigger] = 70.0,
-            [SsaPatternKind.Direct] = 30.0
-        },
         ActionFamilyWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
             ["damage"] = 1.2, ["block"] = 1.2, ["token"] = 1.8, ["resource"] = 1.1,
@@ -473,28 +341,6 @@ public sealed record CharacterPoolProfile(
     new CharacterFrequencyConfig
     {
         StrictAllowlists = true,
-        CorpusBlendWeight = 0.0,
-        AttackPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.Direct] = 82.0,
-            [SsaPatternKind.RepeatOrRatio] = 12.0,
-            [SsaPatternKind.ResourceIfElse] = 3.0,
-            [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.EventTrigger] = 3.0
-        },
-        SkillPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.Direct] = 85.0,
-            [SsaPatternKind.ResourceIfElse] = 4.0,
-            [SsaPatternKind.EventTrigger] = 6.0,
-            [SsaPatternKind.ExhaustForEach] = 0.0,
-            [SsaPatternKind.RepeatOrRatio] = 5.0
-        },
-        PowerPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.EventTrigger] = 82.0,
-            [SsaPatternKind.Direct] = 18.0
-        },
         ActionFamilyWeights = new Dictionary<string, double>(StringComparer.Ordinal)
         {
             ["damage"] = 1.0, ["block"] = 1.1, ["sample_pool"] = 2.2, ["draw"] = 1.6,

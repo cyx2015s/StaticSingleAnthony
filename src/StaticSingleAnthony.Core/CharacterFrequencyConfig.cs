@@ -29,32 +29,8 @@ public sealed record CharacterFrequencyConfig
     /// </summary>
     public bool UseCorpusClauseSynthesis { get; init; } = false;
 
-    public IReadOnlyDictionary<SsaPatternKind, double> AttackPatternWeights { get; init; } =
-        new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.Direct] = 70.0,
-            [SsaPatternKind.RepeatOrRatio] = 15.0,
-            [SsaPatternKind.ResourceIfElse] = 6.0,
-            [SsaPatternKind.ExhaustForEach] = 3.0,
-            [SsaPatternKind.EventTrigger] = 6.0
-        };
 
-    public IReadOnlyDictionary<SsaPatternKind, double> SkillPatternWeights { get; init; } =
-        new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.Direct] = 71.0,
-            [SsaPatternKind.ResourceIfElse] = 6.0,
-            [SsaPatternKind.EventTrigger] = 8.0,
-            [SsaPatternKind.ExhaustForEach] = 5.0,
-            [SsaPatternKind.RepeatOrRatio] = 10.0
-        };
 
-    public IReadOnlyDictionary<SsaPatternKind, double> PowerPatternWeights { get; init; } =
-        new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.EventTrigger] = 90.0,
-            [SsaPatternKind.Direct] = 10.0
-        };
 
     public IReadOnlyDictionary<string, double> ActionFamilyWeights { get; init; } =
         new Dictionary<string, double>(StringComparer.Ordinal)
@@ -107,7 +83,6 @@ public sealed record CharacterFrequencyConfig
     /// Controls how much an optional reference corpus overrides configured Attack/Skill pattern weights (0..1).
     /// Keeping this modest (0.10) ensures explicit per-character configs stay faithful even with sparse seed corpora.
     /// </summary>
-    public double CorpusBlendWeight { get; init; } = 0.10;
 
     /// <summary>
     /// When true (Standard vanilla profiles), omitted Powers/Events/Counters/Rules/Predicates/Resources/Keywords/Tokens/Orbs
@@ -143,16 +118,6 @@ public sealed record CharacterFrequencyConfig
 
     public double UnlistedSlotFallback => StrictAllowlists ? 0.0 : 1.0;
 
-    public double GetPatternWeight(CardType type, SsaPatternKind pattern)
-    {
-        var map = type switch
-        {
-            CardType.Attack => AttackPatternWeights,
-            CardType.Power => PowerPatternWeights,
-            _ => SkillPatternWeights
-        };
-        return map.GetValueOrDefault(pattern, 0.0);
-    }
 
     public double GetActionWeight(string family) =>
         ActionFamilyWeights.GetValueOrDefault(family, UnlistedSlotFallback);

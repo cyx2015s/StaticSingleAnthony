@@ -522,7 +522,6 @@ public sealed class SsaExtensionRegistry
     public Dictionary<string, CounterDescriptor> Counters { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, StatDescriptor> Stats { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, PoolDescriptor> Pools { get; } = new(StringComparer.Ordinal);
-    public List<CuratedRecipe> CuratedRecipes { get; } = [];
     public List<CoherenceTagExtractor> CoherenceExtractors { get; } = [];
     public Dictionary<string, CoherenceEnablerBuilder> CoherenceEnablers { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, ISnippetHandler> Snippets { get; } = new(StringComparer.Ordinal);
@@ -797,11 +796,6 @@ public sealed class SsaExtensionRegistry
     public void RegisterCounter(CounterDescriptor d) => Counters[d.Id] = d;
     public void RegisterStat(StatDescriptor d) => Stats[d.Id] = d;
     public void RegisterPool(PoolDescriptor d) => Pools[d.Id] = d;
-    public void RegisterCuratedRecipe(CuratedRecipe recipe)
-    {
-        CuratedRecipes.RemoveAll(r => string.Equals(r.Id, recipe.Id, StringComparison.Ordinal));
-        CuratedRecipes.Add(recipe);
-    }
 
     public void RegisterCoherenceExtractor(CoherenceTagExtractor extractor)
     {

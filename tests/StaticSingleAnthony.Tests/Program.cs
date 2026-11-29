@@ -1501,14 +1501,6 @@ Console.WriteLine("\n=== 8. Exact Singleplayer 6-Character + Colorless Rarity Di
 
     var ninjaFreq = new CharacterFrequencyConfig
     {
-        SkillPatternWeights = new Dictionary<SsaPatternKind, double>
-        {
-            [SsaPatternKind.Direct] = 84.0,
-            [SsaPatternKind.ResourceIfElse] = 10.0,
-            [SsaPatternKind.EventTrigger] = 3.0,
-            [SsaPatternKind.ExhaustForEach] = 2.0,
-            [SsaPatternKind.RepeatOrRatio] = 1.0
-        },
         TokenWeights = new Dictionary<string, double>(StringComparer.Ordinal) { ["ninja_minion"] = 6.0 }
     };
     var ninjaPool = new SsaSynthesizer(modReg, modCost, seed: 777, characterId: "lex_ninja")
@@ -2256,37 +2248,36 @@ Console.WriteLine("\n=== 10. Keyword Multipliers, Sly Template Cost, Fatal 0.18,
     Console.WriteLine("\n=== 8d. Open Stat / Pool / CuratedRecipe / XCardSlots Verification ===");
     fnPredReg.RegisterStat(new("hand_index_parity", "手牌奇偶加成", "Hand Parity Bonus", ExpectedValue: 3.0));
     fnPredReg.RegisterPool(new("ninjutsu_scroll_pool", "忍术卷轴", "Ninjutsu Scroll"));
-    fnPredReg.RegisterCuratedRecipe(new CuratedRecipe(
-        "cur_mod_custom_stance", CardType.Skill, CardRarity.Common, 1, 1, BaseWeight: 500.0, MaxPerPool: 4,
-        Eligible: c => c.IsChar("mod_ext_char"),
-        Lower: c =>
-        {
-            var pBag = new SsaValue(c.Fresh("mp"), SsaType.CardBag);
-            return new([
-                new GainBlockOp(c.Player, new IntExpr.Const(6), DamageProps.Powered),
-                new SamplePoolOp("ninjutsu_scroll_pool", new IntExpr.Const(1), "skill", pBag),
-                new MoveCardsOp(pBag, ZoneId.Hand)
-            ], []);
-        }));
-    fnPredReg.RegisterCuratedRecipe(new CuratedRecipe(
-        "cur_x_custom_blast", CardType.Attack, CardRarity.Uncommon, 0, 0, BaseWeight: 500.0, MaxPerPool: 2,
-        Eligible: c => c.IsChar("mod_ext_char"),
-        Lower: c => new([
-            new DealDamageOp(c.EnemyTarget, new IntExpr.Const(5), new IntExpr.XParam("energy"), DamageProps.Powered)
-        ], [])));
-
+    var extRefBag = new SsaValue("%mp0", SsaType.CardBag);
+    var extRefCards = new SsaCard[]
+    {
+        new(new CardShell("ext_sk_scroll", "忍术卷轴", "Ninjutsu Scroll", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+            SsaCard.DefaultEnvironment(TargetMode.Other),
+            SsaRegion.FromOps(
+                new GainBlockOp(new TargetExpr.PlayerSelf(), new IntExpr.Const(6), DamageProps.Powered),
+                new SamplePoolOp("ninjutsu_scroll_pool", new IntExpr.Const(1), "skill", extRefBag),
+                new MoveCardsOp(extRefBag, ZoneId.Hand))),
+        new(new CardShell("ext_atk_x", "忍术爆破", "Ninjutsu Blast", 1, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], []),
+            SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+            SsaRegion.FromOps(
+                new DealDamageOp(new TargetExpr.SelectedEnemy(new("%target", SsaType.Actor)), new IntExpr.Const(8), new IntExpr.Const(1), DamageProps.Powered))),
+        new(new CardShell("ext_pwr", "忍术心法", "Ninjutsu Focus", 1, CardType.Power, TargetMode.Other, CardRarity.Uncommon, [], []),
+            SsaCard.DefaultEnvironment(TargetMode.Other),
+            SsaRegion.FromOps(
+                new ModifyPowerOp(new TargetExpr.PlayerSelf(), "strength", new IntExpr.Const(2))))
+    };
     var extProfile = new CharacterPoolProfile(
         "mod_ext_char",
         [
-            new(CardRarity.Common, AttackCount: 2, SkillCount: 4, PowerCount: 0),
-            new(CardRarity.Uncommon, AttackCount: 2, SkillCount: 2, PowerCount: 1)
+            new(CardRarity.Common, AttackCount: 2, SkillCount: 2, PowerCount: 0),
+            new(CardRarity.Uncommon, AttackCount: 1, SkillCount: 1, PowerCount: 1)
         ],
-        Frequency: new CharacterFrequencyConfig { StrictAllowlists = false, CorpusBlendWeight = 0.0 });
+        Frequency: new CharacterFrequencyConfig { StrictAllowlists = false });
     var extReport = new SsaSynthesizer(fnPredReg, new SsaCostModel(fnPredReg), seed: 20261126, characterId: "mod_ext_char")
-        .GenerateCharacterPool(extProfile, balanced: true);
+        .GenerateCharacterPool(extProfile, extRefCards, balanced: false);
     var extPretty = new SsaPrettyPrinter(fnPredReg);
     Assert(extReport.Entries.Any(e => extPretty.RenderChinese(e.BaseCard).Contains("忍术卷轴", StringComparison.Ordinal)),
-        "External CuratedRecipe + PoolDescriptor must synthesize & render cleanly in SsaPrettyPrinter.");
+        "External corpus card + PoolDescriptor must synthesize & render cleanly in SsaPrettyPrinter.");
 
     var extStatVal = new SsaValue("%st_val", SsaType.Int);
     var extPoolBag = new SsaValue("%pl_bag", SsaType.CardBag);
@@ -3912,8 +3903,9 @@ Console.WriteLine("\n=== 11. Decomposed Event Guards, Multi-Trigger Powers, Gene
     Assert(st2.Player.Actor.Block == 8, $"FirstNTimesPerTurn(2) must reset to InitialInt=2 on BeginTurn (Block={st2.Player.Actor.Block}).");
 
     // 11.3 Multi-Trigger Tradeoff Power (negative turn_start HP loss + positive owner_hp_lost_during_turn AoE)
-    var negTrg = SsaDownsideComposer.BuildNegativePowerTrigger(dReg,
-        new SsaFrequencyTracker(SsaFrequencyTracker.BuildDefaultSeedCorpus(), dReg, "ironclad"), new Random(7), FreshVar, new TargetExpr.PlayerSelf());
+    var negTrg = new OnEventOp("turn_start", EventLifetime.Combat,
+        SsaRegion.FromOps(new SpendResourceOp("hp", new IntExpr.Const(1))),
+        Algebra: PowerAlgebraKind.AdditiveGroup);
     var posTrg = SsaEventTriggerComposer.BuildGuardedEventOp(
         dReg.Events["owner_hp_lost_during_turn"],
         EventLifetime.Combat,

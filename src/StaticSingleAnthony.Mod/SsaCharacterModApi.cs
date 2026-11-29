@@ -358,12 +358,6 @@ public static class SsaCharacterModApi
         SsaSts2Executor.RegisterRuleRuntime(ruleId, runtime);
     }
 
-    /// <summary>Registers a curated synthesis recipe for VanillaCurated and FreeChaos card generation.</summary>
-    public static void RegisterCuratedRecipe(CuratedRecipe recipe)
-    {
-        ArgumentNullException.ThrowIfNull(recipe);
-        SsaRunManager.Registry.RegisterCuratedRecipe(recipe);
-    }
 
     /// <summary>
     /// Registers a custom M1 pool-coherence tag extractor so the WFC-like synthesizer understands
