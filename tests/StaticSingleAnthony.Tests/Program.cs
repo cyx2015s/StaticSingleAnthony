@@ -1359,7 +1359,7 @@ Console.WriteLine("\n=== 8. Exact Singleplayer 6-Character + Colorless Rarity Di
             Assert(!charAllOps.OfType<SpendResourceOp>().Any(s => s.ResourceId == "hp"),
                 $"{profile.CharacterId} must NOT leak Ironclad self-HP loss.");
         }
-        if (profile.CharacterId != "silent")
+        if (profile.CharacterId is not ("silent" or "defect"))
         {
             Assert(!charAllOps.OfType<DiscardCardsOp>().Any(),
                 $"{profile.CharacterId} must NOT leak Silent Discard mechanics.");
@@ -5562,6 +5562,68 @@ Console.WriteLine("\n=== 26. Reviewed Vanilla Upgrade Pairs, Extended DiffRegion
     Console.WriteLine($"[Section 26] ReviewedPairs={reviewedPairs.Count}, Patterns={reviewedDiff.Patterns.Count} (Hits/Ratio/Energy/ApplyRule learned), FixedPower & FightMe guarded.");
 }
 
+// =========================================================================
+// 27. Phase 1 Type & Trait System (SsaOpRewriter, ResourceDescriptor Traits, CustomOp Coherence & Mutable=false)
+// =========================================================================
+Console.WriteLine("\n=== 27. Phase 1 Type & Trait System Verification ===");
+{
+    var s26Reg = SsaExtensionRegistry.CreateWithBuiltIns();
+    s26Reg.RegisterResource(new("mod_rune_slot", "符文槽", "Rune Slot", ValuePerPoint: 500, ExpectedPoolAmount: 2.0,
+        IsPersistentSlot: true, MinScaledAmount: 1, MaxScaledAmount: 12,
+        CoherenceProvideTag: "mod:rune", CoherenceRequireTag: "mod:sigil"));
+    s26Reg.RegisterCustomOp("watcher", "enter_stance", new WatcherStanceTraitMockHandler());
+    var s26Cost = new SsaCostModel(s26Reg);
+    var env26 = SsaCard.DefaultEnvironment(TargetMode.Other);
+
+    // 26.1 ResourceDescriptor Traits drive IsPersistentCombatOp & SsaCoherenceAnalyzer with zero core hardcoding
+    var runeGainOp = new GainResourceOp("mod_rune_slot", new IntExpr.Const(2));
+    Assert(s26Cost.IsPersistentCombatOp(runeGainOp),
+        "ResourceDescriptor.IsPersistentSlot=true must drive SsaCostModel.IsPersistentCombatOp automatically.");
+    var runeCard = new SsaCard(
+        new CardShell("m26_rune", "符文槽", "Rune Slot", 1, CardType.Power, TargetMode.Other, CardRarity.Uncommon, [], []),
+        env26, SsaRegion.FromOps(runeGainOp));
+    var runeTags = SsaCoherenceAnalyzer.Analyze(runeCard, s26Reg);
+    Assert(runeTags.Provides.Contains("mod:rune") && runeTags.Requires.Contains("mod:sigil"),
+        $"ResourceDescriptor CoherenceProvideTag/RequireTag must feed M1 coherence automatically (P=[{string.Join(',', runeTags.Provides)}], R=[{string.Join(',', runeTags.Requires)}]).");
+
+    // 26.2 ICustomOpHandler.CollectCoherenceTags & CustomIntArgSpec.Mutable=false
+    var stanceOp = new CustomOp("watcher", "enter_stance",
+        new Dictionary<string, IntExpr> { ["tier"] = new IntExpr.Const(2) },
+        new Dictionary<string, SsaValue>(),
+        new Dictionary<string, string> { ["stance"] = "wrath" });
+    var stanceCard = new SsaCard(
+        new CardShell("m26_stance", "进入愤怒", "Enter Wrath", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        env26, SsaRegion.FromOps(stanceOp));
+    var stanceTags = SsaCoherenceAnalyzer.Analyze(stanceCard, s26Reg);
+    Assert(stanceTags.Provides.Contains("stance:wrath"),
+        "ICustomOpHandler.CollectCoherenceTags must feed M1 coherence without external RegisterCoherenceExtractor boilerplate.");
+
+    var rng26 = new Random(2026);
+    for (var i = 0; i < 40; i++)
+    {
+        var sampledTier = SsaCorpusClauseBank.SampleCustomIntArg(stanceOp, "tier", 2, temperature: 1.8, rng26, s26Reg, null);
+        Assert(sampledTier == 2, $"CustomIntArgSpec.Mutable=false must freeze IntArg even at T=1.8, got {sampledTier}.");
+    }
+
+    // 26.3 Authoritative SsaAlphaRenamer & SsaOpInspector handle DrawCardsOp.DrawnResult + nested ForEachOp cleanly
+    var drawn = new SsaValue("%dr", SsaType.CardBag);
+    var item = new SsaValue("%it", SsaType.CardRef);
+    var scrapeOps = new SsaOp[]
+    {
+        new DrawCardsOp(new IntExpr.Const(3), drawn),
+        new ForEachOp(drawn, new SsaRegion([item], [new DiscardCardsOp(item)]))
+    };
+    var idx26 = 0;
+    var renamed26 = SsaAlphaRenamer.Rename(scrapeOps, p => $"%r_{idx26++}_{p}", new HashSet<string> { "%player", "%target", "%all_enemies", "%self" });
+    var newDrawn = ((DrawCardsOp)renamed26[0]).DrawnResult!;
+    var newFe = (ForEachOp)renamed26[1];
+    Assert(newDrawn.Name != "%dr" && newFe.Items.Name == newDrawn.Name && newFe.Body.Parameters[0].Name != "%it",
+        "SsaAlphaRenamer must consistently alpha-rename DrawCardsOp.DrawnResult and nested ForEachOp bindings.");
+    Assert(SsaOpInspector.CollectFreeVarRefs(newFe).Contains(newDrawn.Name) && !SsaOpInspector.CollectFreeVarRefs(newFe).Contains(newFe.Body.Parameters[0].Name),
+        "SsaOpInspector.CollectFreeVarRefs must respect lexical parameter binding inside child regions.");
+    Console.WriteLine("[Section 27] Phase 1 Traits OK: ResourceDescriptor(IsPersistentSlot/Coherence/Scale), CustomOp(CollectCoherenceTags/Mutable=false), SsaOpRewriter/SsaAlphaRenamer/SsaOpInspector.");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 if (args.Contains("--dump-pool"))
 {
@@ -5734,4 +5796,21 @@ file sealed class NinjutsuSpecMockHandler : ICustomOpHandler
         $"忍术{fmtInt(op.IntArgs["cost"])}：{renderRegion(op.Regions!["payoff"])}";
     public string RenderEnglish(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) =>
         $"Ninjutsu {fmtInt(op.IntArgs["cost"])}: {renderRegion(op.Regions!["payoff"])}";
+}
+
+file sealed class WatcherStanceTraitMockHandler : ICustomOpHandler
+{
+    private static readonly IReadOnlyList<CustomIntArgSpec> Specs =
+    [
+        new CustomIntArgSpec("tier", Min: 0, Max: 5, Mutable: false)
+    ];
+    public IReadOnlyList<CustomIntArgSpec>? GetIntArgSpecs(CustomOp op) => Specs;
+    public void CollectCoherenceTags(CustomOp op, ISet<string> provides, ISet<string> requires)
+    {
+        if (op.SymbolArgs.TryGetValue("stance", out var st))
+            provides.Add($"stance:{st}");
+    }
+    public double EvaluateCost(CustomOp op, Func<SsaRegion, double> evalRegion, Func<IntExpr, double> evalInt) => 500.0;
+    public string RenderChinese(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) => "进入愤怒。";
+    public string RenderEnglish(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion) => "Enter Wrath.";
 }

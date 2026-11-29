@@ -278,7 +278,7 @@ public static class SsaValidator
                     {
                         if (rp.Type == SsaType.Int
                             && !rp.Name.StartsWith("%_", StringComparison.Ordinal)
-                            && !RegionReferencesValue(reg, rp.Name))
+                            && !SsaOpInspector.ReferencesValue(reg, rp.Name))
                         {
                             errors.Add($"CustomOp '{cu.Namespace}:{cu.Opcode}' region '{rKey}' declares Int parameter '{rp.Name}' which is never used.");
                         }
@@ -325,8 +325,5 @@ public static class SsaValidator
             errors.Add($"IfOp {branchName} yields {yieldOp.Value.Type}, expected {expectedType}.");
     }
 
-    private static bool RegionReferencesValue(SsaRegion region, string valueName) =>
-        region.Operations.Any(op =>
-            op.ReferencedValues().Any(v => v.Name == valueName)
-            || op.ChildRegions().Any(c => RegionReferencesValue(c.Region, valueName)));
+
 }

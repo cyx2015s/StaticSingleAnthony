@@ -26,7 +26,12 @@ public sealed record ResourceDescriptor(
     string? SpendEnglishTemplate = null,
     int MinRandomGain = 1,
     int MaxRandomGain = 1,
-    bool AutoHighlightName = true);
+    bool AutoHighlightName = true,
+    bool IsPersistentSlot = false,
+    int MinScaledAmount = 1,
+    int MaxScaledAmount = 4,
+    string? CoherenceProvideTag = null,
+    string? CoherenceRequireTag = null);
 
 public sealed record CounterDescriptor(
     string Id,
@@ -185,7 +190,8 @@ public sealed record CustomIntArgSpec(
     Func<CustomOp, bool>? AppliesTo = null,
     IReadOnlyList<(int Value, double Weight)>? PreferredValues = null,
     double InterpolationRate = 0.35,
-    IReadOnlyList<int>? UpgradeDeltas = null)
+    IReadOnlyList<int>? UpgradeDeltas = null,
+    bool Mutable = true)
 {
     internal static CustomOp ConstrainRewrite(CustomOp original, CustomOp rewritten, ICustomOpHandler handler)
     {
@@ -248,6 +254,7 @@ public interface ICustomOpHandler
     bool TargetsSingleEnemy(CustomOp op) => false;
     IReadOnlyList<CustomIntArgSpec> IntArgSpecs => [];
     IReadOnlyList<CustomIntArgSpec>? GetIntArgSpecs(CustomOp op) => IntArgSpecs;
+    void CollectCoherenceTags(CustomOp op, ISet<string> provides, ISet<string> requires) { }
     double EvaluateCost(CustomOp op, Func<SsaRegion, double> evalRegion, Func<IntExpr, double> evalInt);
     string RenderChinese(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion);
     string RenderEnglish(CustomOp op, Func<IntExpr, string> fmtInt, Func<SsaRegion, string> renderRegion);
@@ -267,6 +274,7 @@ public sealed class ShootArrowCustomOpHandler : ICustomOpHandler
     public static readonly IReadOnlyList<string> FoolOnly = ["fool"];
     public IReadOnlyList<string>? AllowedCharacters => FoolOnly;
     public bool ProducesImmediateDamage => true;
+    public void CollectCoherenceTags(CustomOp op, ISet<string> provides, ISet<string> requires) => requires.Add("mechanic:arrow");
     public bool TargetsSingleEnemy(CustomOp op) =>
         op.TargetArgs is null
         || !op.TargetArgs.TryGetValue("target", out var tgt)
@@ -526,15 +534,15 @@ public sealed class SsaExtensionRegistry
 
         // Resources
         reg.RegisterResource(new("energy", "能量", "Energy", ValuePerPoint: 650, ExpectedPoolAmount: 3.0, IsSpendableCost: true));
-        reg.RegisterResource(new("star", "蓝星", "Star", ValuePerPoint: 420, ExpectedPoolAmount: 3.0, IsSpendableCost: true, AllowedCharacters: ["regent"],
+        reg.RegisterResource(new("star", "蓝星", "Star", ValuePerPoint: 420, ExpectedPoolAmount: 3.0, IsSpendableCost: true, AllowedCharacters: ["regent"], MaxScaledAmount: 6, CoherenceProvideTag: "resource:star",
             MinRandomGain: 1, MaxRandomGain: 2));
-        reg.RegisterResource(new("forge", "锻造", "Forge", ValuePerPoint: 165, ExpectedPoolAmount: 10.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["regent"],
+        reg.RegisterResource(new("forge", "锻造", "Forge", ValuePerPoint: 165, ExpectedPoolAmount: 10.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["regent"], MaxScaledAmount: 16, CoherenceProvideTag: "resource:forge",
             GainChineseTemplate: "铸造{0}。", GainEnglishTemplate: "Forge {0}.", MinRandomGain: 4, MaxRandomGain: 8));
-        reg.RegisterResource(new("arrow_slot", "箭矢槽位", "Arrow Slot", ValuePerPoint: 1200, ExpectedPoolAmount: 1.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["fool"]));
+        reg.RegisterResource(new("arrow_slot", "箭矢槽位", "Arrow Slot", ValuePerPoint: 1200, ExpectedPoolAmount: 1.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["fool"], IsPersistentSlot: true, MaxScaledAmount: 2, CoherenceProvideTag: "mechanic:arrow"));
         reg.RegisterResource(new("arrow", "箭矢", "Arrow", ValuePerPoint: 450, ExpectedPoolAmount: 1.5, AllowRandomGain: false, AllowRandomThreshold: false, AllowedCharacters: ["fool"]));
-        reg.RegisterResource(new("orb_slot", "充能球栏位", "Orb Slot", ValuePerPoint: 580, ExpectedPoolAmount: 3.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["defect"],
+        reg.RegisterResource(new("orb_slot", "充能球栏位", "Orb Slot", ValuePerPoint: 580, ExpectedPoolAmount: 3.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["defect"], IsPersistentSlot: true, MaxScaledAmount: 4, CoherenceRequireTag: "orb:any",
             GainChineseTemplate: "获得{0}个充能球栏位。", GainEnglishTemplate: "Gain {0} Orb {slot}.", MinRandomGain: 1, MaxRandomGain: 2));
-        reg.RegisterResource(new("osty_summon", "奥斯提", "Osty", ValuePerPoint: 150, ExpectedPoolAmount: 5.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["necrobinder"],
+        reg.RegisterResource(new("osty_summon", "奥斯提", "Osty", ValuePerPoint: 150, ExpectedPoolAmount: 5.0, AllowRandomGain: true, AllowRandomThreshold: false, AllowedCharacters: ["necrobinder"], MaxScaledAmount: 20, CoherenceProvideTag: "mechanic:osty",
             GainChineseTemplate: "召唤{0}点奥斯提。", GainEnglishTemplate: "Summon {0} Osty.", MinRandomGain: 4, MaxRandomGain: 7, AutoHighlightName: false));
         reg.RegisterResource(new("gold", "金币", "Gold", ValuePerPoint: 50, ExpectedPoolAmount: 150.0, AllowRandomGain: false, AllowRandomThreshold: false, AllowedCharacters: ["colorless"]));
         reg.RegisterResource(new("hp", "生命", "HP", ValuePerPoint: 220, ExpectedPoolAmount: 65.0, AllowRandomGain: false, AllowRandomThreshold: false));

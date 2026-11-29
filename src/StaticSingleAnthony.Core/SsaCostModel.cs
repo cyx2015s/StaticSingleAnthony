@@ -568,8 +568,8 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     return 2;
                 return 1;
 
-            case GainResourceOp gr when gr.ResourceId is "orb_slot" or "arrow_slot":
-            case SpendResourceOp sr when sr.ResourceId is "orb_slot" or "arrow_slot":
+            case GainResourceOp gr when IsPersistentResource(gr.ResourceId):
+            case SpendResourceOp sr when IsPersistentResource(sr.ResourceId):
             case ApplyRuleOp { RuleId: not "keep_block_next_turn" }:
             case ModifyCardCostRuleOp { Lifetime: EventLifetime.Combat }:
             case DamageMultiplierRuleOp { Lifetime: EventLifetime.Combat }:
@@ -595,8 +595,11 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
     private bool HasOrder2NegativeOps(SsaRegion region) =>
         region.Operations.Any(op =>
             (op is ModifyPowerOp mp && registry.Powers.TryGetValue(mp.PowerId, out var pd) && !pd.DiminishingDuration && pd.IsDebuff)
-            || (op is SpendResourceOp sr && sr.ResourceId is "orb_slot" or "arrow_slot")
+            || (op is SpendResourceOp sr && IsPersistentResource(sr.ResourceId))
             || op.ChildRegions().Any(c => HasOrder2NegativeOps(c.Region)));
+
+    private bool IsPersistentResource(string resourceId) =>
+        registry.Resources.TryGetValue(resourceId, out var rd) && rd.IsPersistentSlot;
 
     public bool IsPersistentCombatOp(SsaOp op) => op switch
     {
@@ -604,7 +607,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             && registry.Powers.TryGetValue(mp.PowerId, out var pd)
             && !pd.DiminishingDuration
             && VanillaExtensionDefinitions.IsOngoingPowerBuff(pd),
-        GainResourceOp gr => gr.ResourceId is "orb_slot" or "arrow_slot",
+        GainResourceOp gr => IsPersistentResource(gr.ResourceId),
         ApplyRuleOp ar => ar.RuleId != "keep_block_next_turn",
         OnEventOp ev => ev.Lifetime == EventLifetime.Combat,
         ModifyCardCostRuleOp mr => mr.Lifetime == EventLifetime.Combat,

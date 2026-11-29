@@ -234,8 +234,8 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
                     Amount = r with
                     {
                         Value = ScaleConst(r.Value,
-                            gr.ResourceId is "gold" ? 5 : 1,
-                            gr.ResourceId is "gold" ? 40 : gr.ResourceId == "osty_summon" ? 20 : gr.ResourceId == "forge" ? 16 : gr.ResourceId == "star" ? 6 : 4)
+                            costModel.Registry.Resources.GetValueOrDefault(gr.ResourceId)?.MinScaledAmount ?? 1,
+                            costModel.Registry.Resources.GetValueOrDefault(gr.ResourceId)?.MaxScaledAmount ?? 4)
                     }
                 },
             AddIntOp { Left: IntExpr.Const { Upgradable: true, Value: > 0 } lc } ai =>

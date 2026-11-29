@@ -116,12 +116,17 @@ public static class SsaCoherenceAnalyzer
                     break;
 
                 case GainResourceOp gr:
-                    if (gr.ResourceId == "star") provides.Add("resource:star");
-                    else if (gr.ResourceId == "osty_summon") provides.Add("mechanic:osty");
-                    else if (gr.ResourceId == "arrow_slot") provides.Add("mechanic:arrow");
-                    else if (gr.ResourceId == "orb_slot") requires.Add("orb:any");
+                    if (registry.Resources.TryGetValue(gr.ResourceId, out var grd))
+                    {
+                        if (grd.CoherenceProvideTag is not null) provides.Add(grd.CoherenceProvideTag);
+                        else if (grd.CoherenceRequireTag is null && gr.ResourceId is not ("energy" or "hp" or "max_hp" or "gold"))
+                            provides.Add($"resource:{gr.ResourceId}");
+                        if (grd.CoherenceRequireTag is not null) requires.Add(grd.CoherenceRequireTag);
+                    }
                     else if (gr.ResourceId is not ("energy" or "hp" or "max_hp" or "gold"))
+                    {
                         provides.Add($"resource:{gr.ResourceId}");
+                    }
                     break;
 
                 case SpendResourceOp sr:
@@ -207,13 +212,14 @@ public static class SsaCoherenceAnalyzer
                         requires.Add("mechanic:melody");
                     break;
 
-                case CustomOp cu when cu.Opcode == "shoot_arrow":
-                    requires.Add("mechanic:arrow");
+                case CustomOp cu:
+                    if (registry.CustomOps.TryGetValue($"{cu.Namespace}:{cu.Opcode}", out var cuHandler))
+                        cuHandler.CollectCoherenceTags(cu, provides, requires);
+                    if (cu.SymbolArgs.GetValueOrDefault("id") is "osty_damage" or "osty_damage_bonus_hp" or "osty_damage_bonus_max_hp" or "osty_all_damage" or "heal_osty")
+                        requires.Add("mechanic:osty");
                     break;
 
-                case CustomOp cu when cu.SymbolArgs.GetValueOrDefault("id") is "osty_damage" or "osty_damage_bonus_hp" or "osty_damage_bonus_max_hp" or "osty_all_damage" or "heal_osty":
-                    requires.Add("mechanic:osty");
-                    break;
+
             }
 
             foreach (var extractor in registry.CoherenceExtractors)
