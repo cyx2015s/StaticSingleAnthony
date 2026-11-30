@@ -33,8 +33,11 @@ if (!(Test-Path -LiteralPath $uploader -PathType Leaf)) {
 }
 
 $worker = Join-Path $root 'publish_workshop.ps1'
+$launcher = Join-Path $root 'launch_workshop_publisher.js'
+$wscript = (Resolve-Path -LiteralPath (Join-Path $env:WINDIR 'System32/wscript.exe')).Path
 $config = Join-Path $root 'config.json'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'publish_workshop.ps1') -Destination $worker -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'launch_workshop_publisher.js') -Destination $launcher -Force
 @{ gameDirectory = $game; uploader = $uploader; firstVisibility = $FirstVisibility; directGitHub = [bool]$DirectGitHub } |
     ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8
 
@@ -42,8 +45,8 @@ $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $taskName = 'StaticSingleAnthony Workshop Publisher'
 $task = @{
     TaskName = $taskName
-    Action = New-ScheduledTaskAction -Execute $pwsh -WorkingDirectory $root -Argument (
-        '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -File "{0}" -ConfigPath "{1}"' -f $worker, $config)
+    Action = New-ScheduledTaskAction -Execute $wscript -WorkingDirectory $root -Argument (
+        '//B //Nologo "{0}" "{1}" "{2}" "{3}"' -f $launcher, $pwsh, $worker, $config)
     Trigger = @(
         New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 10)
         New-ScheduledTaskTrigger -AtLogOn -User $user
