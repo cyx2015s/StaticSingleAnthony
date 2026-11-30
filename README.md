@@ -23,3 +23,5 @@ dotnet run --project .\tests\StaticSingleAnthony.Tests\StaticSingleAnthony.Tests
 # 部署 Mod 至游戏目录
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\deploy_mod.ps1
 ```
+
+Steam 创意工坊更新由 GitHub Release 触发。发布和初始化方式见 [工坊发布流程](docs/workshop-release.md)。
