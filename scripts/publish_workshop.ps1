@@ -87,6 +87,19 @@ try {
         throw 'The workspace Workshop item ID differs from the saved publication state.'
     }
 
+    $publishLog = Join-Path $root 'last-publish.log'
+    $progressViewer = Join-Path $PSScriptRoot 'show_workshop_progress.ps1'
+    Write-Host "Publishing $tag. See $publishLog for progress."
+    Stop-Transcript | Out-Null
+    Start-Transcript -LiteralPath $publishLog -UseMinimalHeader | Out-Null
+    try {
+        $arguments = '-NoLogo -NoProfile -File "{0}" -LogPath "{1}" -PublisherId {2} -Tag "{3}"' -f $progressViewer, $publishLog, $PID, $tag
+        Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -ArgumentList $arguments -WindowStyle Normal
+    } catch {
+        Write-Warning "Could not open the progress window. $($_.Exception.Message)"
+    }
+
+    Write-Host "Fetching verified release $tag ($commit)..."
     $source = Join-Path $root 'source'
     if (!(Test-Path -LiteralPath (Join-Path $source '.git'))) {
         Invoke-Checked git @('init', $source)
@@ -107,6 +120,7 @@ try {
     if ($preview.PSIsContainer -or $preview.Length -ge 1MB) { throw 'workshop/image.png must be smaller than 1 MB.' }
     $project = Join-Path $source 'src/StaticSingleAnthony.Mod/StaticSingleAnthony.Mod.csproj'
     $build = Join-Path $root 'build'
+    Write-Host 'Building the Release package...'
     Invoke-Checked dotnet @('build', $project, '-c', 'Release', '--output', $build,
         "-p:Version=$($manifest.version)", "-p:Sts2GameDir=$($config.gameDirectory)")
 
@@ -137,6 +151,7 @@ try {
     if ($creating) {
         "First creation attempt for $tag ($commit)" | Set-Content -LiteralPath $pendingPath -Encoding utf8
     }
+    Write-Host 'Uploading to Steam Workshop...'
     Push-Location -LiteralPath $workspace
     try {
         Invoke-Checked $config.uploader @('upload', '-w', $workspace)
@@ -151,8 +166,10 @@ try {
         ConvertTo-Json | Set-Content -LiteralPath "$statePath.tmp" -Encoding utf8
     Move-Item -LiteralPath "$statePath.tmp" -Destination $statePath -Force
     if (Test-Path -LiteralPath $pendingPath) { Remove-Item -LiteralPath $pendingPath }
-    Write-Output "Published $tag ($sha) to Steam Workshop item $uploadedId."
+    Write-Host "Published $tag ($sha) to Steam Workshop item $uploadedId."
+} catch {
+    Write-Host "Publication check failed. $($_.Exception.Message)"
+    throw
 } finally {
-    Stop-Transcript | Out-Null
-    $lock.Dispose()
+    try { Stop-Transcript | Out-Null } finally { $lock.Dispose() }
 }

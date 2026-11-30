@@ -12,7 +12,7 @@ GitHub Actions 会校验标签、提交和清单版本，并运行无头测试�
 
 在 PowerShell 7 中从仓库根目录运行一次 `./scripts/install_workshop_publisher.ps1`。游戏路径不同的时候用 `-GameDirectory` 指定。安装器下载固定版本的官方上传器、校验 SHA-256，并注册当前用户的 Windows 计划任务。默认每 10 分钟检查一次，用户登录时也会检查。公开仓库的 GitHub Actions 始终运行在 GitHub 托管机器，Steam 登录保留在 Windows 客户端。
 
-计划任务使用 Windows Script Host 后台启动发布脚本，轮询结果写入日志。已有安装可重新运行安装器来更新任务的启动方式。
+轮询在后台运行。正式版通过 CI 且 Steam 客户端就绪后，才打开控制台显示拉取、构建和上传进度。发布结束后窗口保留 10 秒，完整输出可随时在发布目录的 last-publish.log 中查看。已有安装可重新运行安装器来更新任务的启动方式。
 
 ## 状态与重试
 

@@ -37,6 +37,7 @@ $launcher = Join-Path $root 'launch_workshop_publisher.js'
 $wscript = (Resolve-Path -LiteralPath (Join-Path $env:WINDIR 'System32/wscript.exe')).Path
 $config = Join-Path $root 'config.json'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'publish_workshop.ps1') -Destination $worker -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'show_workshop_progress.ps1') -Destination $root -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'launch_workshop_publisher.js') -Destination $launcher -Force
 @{ gameDirectory = $game; uploader = $uploader; firstVisibility = $FirstVisibility; directGitHub = [bool]$DirectGitHub } |
     ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8
