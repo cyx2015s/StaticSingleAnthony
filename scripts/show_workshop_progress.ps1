@@ -15,7 +15,7 @@ try {
     while ($true) {
         $finished = !$publisher -or $publisher.HasExited
         while (($line = $reader.ReadLine()) -ne $null) {
-            Write-Host $line
+            Write-Host ($line.Replace([string][char]0, ''))
         }
         if ($finished) {
             break
