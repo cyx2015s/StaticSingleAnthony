@@ -86,6 +86,7 @@ try {
     if ($published -and ($creating -or $itemId -cne $published.itemId)) {
         throw 'The workspace Workshop item ID differs from the saved publication state.'
     }
+    $initializing = $creating -or (!$published -and (Test-Path -LiteralPath $pendingPath))
 
     $publishLog = Join-Path $root 'last-publish.log'
     $progressViewer = Join-Path $PSScriptRoot 'show_workshop_progress.ps1'
@@ -149,7 +150,7 @@ try {
         dependencies = @([long]3747602295)
         changeNote = "$tag ($sha) — https://github.com/$repo/releases/tag/$tag"
     }
-    if ($creating) {
+    if ($initializing) {
         $metadata.title = 'StaticSingleAnthony · 静态单东尼'
         $metadata.description = [string]$manifest.description
         $metadata.visibility = $config.firstVisibility
