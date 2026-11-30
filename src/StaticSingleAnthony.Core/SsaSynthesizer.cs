@@ -318,7 +318,7 @@ public sealed class SsaSynthesizer(
                 var swapIdx = FindCoherenceSwapSlot(entries, coherence);
                 if (swapIdx < 0) break;
                 var slot = entries[swapIdx];
-                if (TryBuildCoherenceEnablerEntry(orphanTag, slot, balanced, out var enablerEntry))
+                if (TryBuildCoherenceEnablerEntry(orphanTag, slot, balanced, tracker.FreedomMode, out var enablerEntry))
                 {
                     entries[swapIdx] = enablerEntry;
                     repairedOrphans++;
@@ -440,8 +440,8 @@ public sealed class SsaSynthesizer(
                 if (!SsaValidator.Validate(reconciled).IsValid) continue;
             }
 
-            var upgrades = _upgrader.GenerateCandidates(reconciled, _activeUpgradeDiff);
-            if (upgrades.Count == 0) continue;
+            if (SelectAdmittedUpgrade(reconciled, tracker.FreedomMode) is not { } upgrade)
+                continue;
 
             var sig = SsaCanonicalizer.StructuralSignature(reconciled);
             if (_seenSignatures.Add(sig))
@@ -455,7 +455,7 @@ public sealed class SsaSynthesizer(
                     bp.TraceSteps ?? [],
                     rawVal,
                     eval.NormalizedValue);
-                return new SynthesizedPoolEntry(reconciled, upgrades[0].UpgradedCard, pattern, eval, range, trace);
+                return new SynthesizedPoolEntry(reconciled, upgrade.UpgradedCard, pattern, eval, range, trace);
             }
         }
         throw new InvalidOperationException($"Failed to synthesize a unique valid SSA card for {rarity}/{requestedType}.");
@@ -663,10 +663,20 @@ public sealed class SsaSynthesizer(
         return -1;
     }
 
+    private UpgradeCandidate? SelectAdmittedUpgrade(SsaCard card, SynthesisFreedomMode mode)
+    {
+        var characterId = EffectiveCharacterId;
+        if (!registry.AcceptsSynthesisCandidate(characterId, mode, card))
+            return null;
+        return _upgrader.GenerateCandidates(card, _activeUpgradeDiff).FirstOrDefault(upgrade =>
+            registry.AcceptsSynthesisCandidate(characterId, mode, upgrade.UpgradedCard, card));
+    }
+
     private bool TryBuildCoherenceEnablerEntry(
         string orphanTag,
         SynthesizedPoolEntry templateSlot,
         bool balanced,
+        SynthesisFreedomMode mode,
         out SynthesizedPoolEntry enablerEntry)
     {
         enablerEntry = templateSlot;
@@ -776,11 +786,11 @@ public sealed class SsaSynthesizer(
         if (!SsaValidator.Validate(raw).IsValid) return false;
         if (!_budget.TryReconcile(raw, balanced, out var reconciled))
             reconciled = raw;
-        var upgs = _upgrader.GenerateCandidates(reconciled, _activeUpgradeDiff);
-        if (upgs.Count == 0) return false;
+        if (SelectAdmittedUpgrade(reconciled, mode) is not { } upgrade)
+            return false;
         var eval = costModel.Evaluate(reconciled);
         var range = SsaBudgetEnvelope.RangeFor(rarity, SsaBudgetEnvelope.EffectiveBudgetCost(reconciled, costModel), balanced);
-        enablerEntry = new SynthesizedPoolEntry(reconciled, upgs[0].UpgradedCard, SsaPatternKind.Direct, eval, range);
+        enablerEntry = new SynthesizedPoolEntry(reconciled, upgrade.UpgradedCard, SsaPatternKind.Direct, eval, range);
         return true;
     }
 

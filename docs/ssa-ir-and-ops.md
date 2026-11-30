@@ -45,3 +45,19 @@
   - 按 ID 细粒度倍率/禁用表：`TokenWeights`、`PowerWeights`、`ResourceWeights`、`OrbWeights`、`EventWeights`、`PredicateWeights`、`KeywordWeights`（任一项设为 `0.0` 即从随机候选中彻底抑制）。
 - **第三方角色接管**（[SsaCharacterModApi.cs](file:///F:/AnthonyLexNinja/StaticSingleAnthony/src/StaticSingleAnthony.Mod/SsaCharacterModApi.cs)）：
   - 第三方角色 Mod 仅需在初始化阶段向 `SsaCharacterModApi.ExtensionRegistry` 注册专属词条，并调用 `SsaCharacterModApi.RegisterCharacter(...)`，即可由主体 Mod 全权接管卡池生成、初始卡组、选牌池与图鉴筛选，无需自行编写槽位或 Harmony 补丁。
+
+
+### 扩展组卡准入与数值搜索
+
+适配器可在初始化阶段通过 `SsaCharacterModApi.RegisterSynthesisCandidateFilter(id, filter)` 注册准入条件。建议使用带 Mod 命名空间的 ID。回调会收到目标角色、生成模式、候选牌和可选的升级前卡牌。返回 `false` 会跳过候选，生成器会继续尝试其他升级或重新组卡。回调应保持只读且确定，对作用域以外的卡牌返回 `true`。
+
+```csharp
+SsaCharacterModApi.RegisterSynthesisCandidateFilter("my_mod:no_ancient_power",
+    candidate => candidate.CharacterId != "my_character"
+        || candidate.Candidate.Shell.Rarity != CardRarity.Ancient
+        || candidate.Candidate.Shell.Type != CardType.Power);
+```
+
+准入条件在宿主完成候选检查后执行，协同补位卡牌也会经过同一条件。它只作用于生成流程，参考卡和已保存的卡牌仍由各自流程处理。请确保规则给每种卡位和对应升级留下可用候选。
+
+`CustomIntArgSpec` 可通过初始化属性单独关闭宿主自动预算缩放（`AllowBudgetScaling`）或自动数值升级（`AllowAutomaticUpgrade`）。`AllowMultiStepUpgrade` 控制估价图是否沿同一参数重复前进，单步与组合升级仍可参与筛选。显式实现的 `TryScaleForBudget` 和 `GenerateUpgrades` 仍由操作处理器管理。

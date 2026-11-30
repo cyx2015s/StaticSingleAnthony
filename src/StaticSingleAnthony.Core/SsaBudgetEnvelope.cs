@@ -359,7 +359,7 @@ public sealed class SsaBudgetEnvelope(SsaCostModel costModel)
         Dictionary<string, IntExpr>? nextArgs = null;
         foreach (var spec in specs)
         {
-            if (spec.AppliesTo is not null && !spec.AppliesTo(scaled))
+            if (!spec.AllowBudgetScaling || (spec.AppliesTo is not null && !spec.AppliesTo(scaled)))
                 continue;
             if (!scaled.IntArgs.TryGetValue(spec.ArgName, out var sExpr)
                 || sExpr is not IntExpr.Const { Upgradable: true } sc)

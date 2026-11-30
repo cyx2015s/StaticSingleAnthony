@@ -101,6 +101,9 @@ public sealed record SsaParameterHandle(
     Func<SsaCard, int, SsaCard> WithValue,
     bool AllowBudgetScaling = true)
 {
+    public bool AllowUpgrade { get; init; } = true;
+    public bool AllowMultiStepUpgrade { get; init; } = true;
+
     public int Snap(int raw)
     {
         if (AllowedValues is { Length: > 0 })
@@ -355,7 +358,7 @@ public sealed class SsaValuationGraph(SsaExtensionRegistry registry, SsaCostMode
         var positiveAxes = new List<(SsaParameterSensitivity Sens, int Dir, double UnitGain)>();
         foreach (var s in sensitivities)
         {
-            if (s.BestUpgradeDirection == 0 || s.BestUpgradeGain <= 15.0)
+            if (!s.Param.AllowUpgrade || s.BestUpgradeDirection == 0 || s.BestUpgradeGain <= 15.0)
                 continue;
             var dir = s.BestUpgradeDirection;
             var unitGain = s.BestUpgradeGain;
@@ -366,7 +369,7 @@ public sealed class SsaValuationGraph(SsaExtensionRegistry registry, SsaCostMode
                 s.Param.WithValue(baseCard, singleVal));
 
             // Walk further along the same gradient direction if a single lattice step under-shoots targetEfficiencyGain
-            if (unitGain < targetEfficiencyGain * 0.85 && s.Param.RewriteKind is not ("BoostHits" or "BoostDraw" or "TightenRatioDivisor"))
+            if (s.Param.AllowMultiStepUpgrade && unitGain < targetEfficiencyGain * 0.85)
             {
                 var curVal = singleVal;
                 var curCard = s.Param.WithValue(baseCard, curVal);
@@ -463,7 +466,7 @@ public sealed class SsaValuationGraph(SsaExtensionRegistry registry, SsaCostMode
                             $"{opPrefix}.DealDamage.Hits", "BoostHits", "Hits",
                             h.Value, 1, 6, 1, null, IsCostLike: false, order,
                             MakeOpLens(v => d with { Hits = h with { Value = v } }),
-                            AllowBudgetScaling: false));
+                            AllowBudgetScaling: false) { AllowMultiStepUpgrade = false });
                     }
                     break;
 
@@ -491,7 +494,7 @@ public sealed class SsaValuationGraph(SsaExtensionRegistry registry, SsaCostMode
                     output.Add(new SsaParameterHandle(
                         $"{opPrefix}.DrawCards.Count", "BoostDraw", "Draw",
                         c.Value, 1, 5, 1, null, IsCostLike: false, order,
-                        MakeOpLens(v => dr with { Count = c with { Value = v } })));
+                        MakeOpLens(v => dr with { Count = c with { Value = v } })) { AllowMultiStepUpgrade = false });
                     break;
 
                 case GainResourceOp { Amount: IntExpr.Const { Upgradable: true } r } gr:
@@ -520,7 +523,7 @@ public sealed class SsaValuationGraph(SsaExtensionRegistry registry, SsaCostMode
                             $"{opPrefix}.RatioScale.Divisor", "TightenRatioDivisor", "ScaleDiv",
                             rs.Divisor, 1, 8, 1, null, IsCostLike: true, order,
                             MakeOpLens(v => rs with { Divisor = v } ),
-                            AllowBudgetScaling: false));
+                            AllowBudgetScaling: false) { AllowMultiStepUpgrade = false });
                     }
                     break;
 
@@ -560,7 +563,7 @@ public sealed class SsaValuationGraph(SsaExtensionRegistry registry, SsaCostMode
                             var spec = specs?.FirstOrDefault(sp =>
                                 string.Equals(sp.ArgName, argName, StringComparison.Ordinal)
                                 && (sp.AppliesTo is null || sp.AppliesTo(cu)));
-                            if (spec is { Mutable: false }) continue;
+                            if (spec is { Mutable: false } or { AllowBudgetScaling: false, AllowAutomaticUpgrade: false }) continue;
                             var minV = spec?.Min ?? 1;
                             var maxV = spec?.Max ?? 12;
                             var stepV = spec?.Step ?? 1;
@@ -580,7 +583,12 @@ public sealed class SsaValuationGraph(SsaExtensionRegistry registry, SsaCostMode
                                         [capturedArg] = capturedConst with { Value = v }
                                     };
                                     return cu with { IntArgs = nextArgs };
-                                })));
+                                }),
+                                AllowBudgetScaling: spec?.AllowBudgetScaling ?? true)
+                            {
+                                AllowUpgrade = spec?.AllowAutomaticUpgrade ?? true,
+                                AllowMultiStepUpgrade = spec?.AllowMultiStepUpgrade ?? true
+                            });
                         }
                     }
                     break;

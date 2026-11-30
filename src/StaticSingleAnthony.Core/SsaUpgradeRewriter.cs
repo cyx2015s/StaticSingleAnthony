@@ -79,6 +79,7 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     var spec = specs?.FirstOrDefault(sp =>
                         string.Equals(sp.ArgName, argName, StringComparison.Ordinal)
                         && (sp.AppliesTo is null || sp.AppliesTo(cu)));
+                    if (spec is { AllowAutomaticUpgrade: false }) continue;
                     var minVal = spec?.Min ?? 0;
                     var maxVal = spec?.Max ?? int.MaxValue;
                     var triedVals = new HashSet<int>();
@@ -650,7 +651,7 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                     }
                     foreach (var spec in specs)
                     {
-                        if (spec.AppliesTo is not null && !spec.AppliesTo(cu))
+                        if (!spec.AllowAutomaticUpgrade || (spec.AppliesTo is not null && !spec.AppliesTo(cu)))
                             continue;
                         if (!cu.IntArgs.TryGetValue(spec.ArgName, out var aExpr)
                             || aExpr is not IntExpr.Const { Upgradable: true } ac)

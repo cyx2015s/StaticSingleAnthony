@@ -373,6 +373,10 @@ public static class SsaCharacterModApi
     }
 
 
+    /// <summary>Registers a final admission filter for generated base cards and upgrades.</summary>
+    public static void RegisterSynthesisCandidateFilter(string id, Func<SsaSynthesisCandidateContext, bool> filter) =>
+        SsaRunManager.Registry.RegisterSynthesisCandidateFilter(id, filter);
+
     /// <summary>
     /// Registers a custom M1 pool-coherence tag extractor so the WFC-like synthesizer understands
     /// which semantic tags third-party CustomOps or mechanics provide or require.

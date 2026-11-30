@@ -5933,6 +5933,41 @@ Console.WriteLine("\n=== 30. Unified Differentiable Valuation Graph (RandomVar +
     Assert(gradUpgs.Any(u => u.RewriteKind == "PairedGradientUpgrade"),
         "SsaValuationGraph must automatically synthesize paired 2-parameter gradient upgrades (Damage & Block).");
 
+    // Changing the search traits must affect both the lattice and the legacy numeric rewrites.
+    s30Reg.RegisterCustomOp("watcher", "scry", new WatcherScryMockHandler
+    {
+        Spec = new("amount", Min: 1, Max: 8) { AllowBudgetScaling = false, AllowMultiStepUpgrade = false }
+    });
+    Assert(!s30Graph.TrySolveBudget(underScryKela, targetRange, balanced: true, out _)
+        && !new SsaBudgetEnvelope(s30Cost).TryReconcile(underScryKela, balanced: true, out _),
+        "A budget-locked argument must stay locked in both reconciliation paths.");
+    Assert(s30Graph.GenerateGradientUpgradeCandidates(soloScry).Select(u => u.UpgradedCard.Body.Operations[0])
+        .OfType<CustomOp>().Select(op => ((IntExpr.Const)op.IntArgs["amount"]).Value).SequenceEqual([4]),
+        "A parameter can allow one upgrade step while preventing multi-step gradient upgrades.");
+
+    s30Reg.RegisterCustomOp("watcher", "scry", new WatcherScryMockHandler
+    {
+        Spec = new("amount", Min: 1, Max: 8) { AllowAutomaticUpgrade = false }
+    });
+    Assert(s30Graph.GenerateGradientUpgradeCandidates(chainedScryKela).Count == 0
+        && s30Upg.GenerateCandidates(chainedScryKela).All(u =>
+            ((IntExpr.Const)((CustomOp)u.UpgradedCard.Body.Operations[0]).IntArgs["amount"]).Value == 3)
+        && s30Graph.TrySolveBudget(underScryKela, targetRange, balanced: true, out _),
+        "An upgrade-locked argument must still be usable by the budget solver.");
+
+    var scopedSynth = new SsaSynthesizer(s30Reg, s30Cost, seed: 231, characterId: "ironclad");
+    var plan = new[] { (CardRarity.Common, CardType.Attack, 1) };
+    var references = IroncladCatalog.BuildAll();
+    var initialUpgrade = scopedSynth.GeneratePoolFromCards(plan, references).Entries.Single().UpgradedCard;
+    var rejectedUpgrade = SsaCanonicalizer.StructuralSignature(initialUpgrade);
+    s30Reg.RegisterSynthesisCandidateFilter("test:reject_initial_upgrade", context =>
+        context.CharacterId != "ironclad" || context.FreedomMode != SynthesisFreedomMode.VanillaCurated
+        || !context.IsUpgrade || SsaCanonicalizer.StructuralSignature(context.Candidate) != rejectedUpgrade);
+    var filtered = new SsaSynthesizer(s30Reg, s30Cost, seed: 231, characterId: "ironclad")
+        .GeneratePoolFromCards(plan, references).Entries.Single();
+    Assert(SsaCanonicalizer.StructuralSignature(filtered.UpgradedCard) != rejectedUpgrade,
+        "The synthesis filter must reject the first-ranked upgrade in its registered scope.");
+
     Console.WriteLine($"[Section 30] Unified Valuation Graph OK: P(energy>4)={pGt4:F2}->P(>3)={pGt3:F2} (dV=+{threshSens!.BestUpgradeGain:F0}), Scry->Kela dV={chainSens.MarginalUp:F0} vs solo={soloSens.MarginalUp:F0}, LatticeSolve 1->{solvedAmt}.");
 }
 
@@ -6146,8 +6181,8 @@ file sealed class NonReplaceableRegionMockHandler : ICustomOpHandler
 
 file sealed class WatcherScryMockHandler : ICustomOpHandler
 {
-    private static readonly IReadOnlyList<CustomIntArgSpec> Specs = [new("amount", Min: 1, Max: 8, ExpectedTypical: 3.0)];
-    public IReadOnlyList<CustomIntArgSpec>? GetIntArgSpecs(CustomOp op) => Specs;
+    public CustomIntArgSpec Spec { get; init; } = new("amount", Min: 1, Max: 8, ExpectedTypical: 3.0);
+    public IReadOnlyList<CustomIntArgSpec>? GetIntArgSpecs(CustomOp op) => [Spec];
     public (string Zh, string En)? DescribeResult(CustomOp op) => ("被丢弃的牌", "discarded cards");
     public double? EstimateResultExpectation(CustomOp op, Func<IntExpr, double> evalInt) =>
         (op.IntArgs.TryGetValue("amount", out var a) ? evalInt(a) : 2.0) * 0.45;

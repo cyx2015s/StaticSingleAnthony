@@ -202,6 +202,15 @@ public sealed record CustomIntArgSpec(
     /// <summary>When false, temperature-driven slot mutation will not randomize this integer argument.</summary>
     public bool Mutable { get; init; } = true;
 
+    /// <summary>Allows the host to change this argument while fitting a generated card to its budget.</summary>
+    public bool AllowBudgetScaling { get; init; } = true;
+
+    /// <summary>Allows automatic numeric upgrades, including those learned from the corpus.</summary>
+    public bool AllowAutomaticUpgrade { get; init; } = true;
+
+    /// <summary>Allows the valuation graph to explore repeated steps along this parameter in one upgrade.</summary>
+    public bool AllowMultiStepUpgrade { get; init; } = true;
+
     internal static CustomOp ConstrainRewrite(CustomOp original, CustomOp rewritten, ICustomOpHandler handler)
     {
         Dictionary<string, IntExpr>? args = null;
@@ -542,6 +551,16 @@ public delegate void CoherenceTagExtractor(SsaOp op, ISet<string> provides, ISet
 /// </summary>
 public delegate IReadOnlyList<SsaOp>? CoherenceEnablerBuilder(string orphanTag, int cost, TargetExpr player, Func<string, string> fresh);
 
+/// <summary>A proposed base card or upgrade after the host's normal synthesis checks.</summary>
+public sealed record SsaSynthesisCandidateContext(
+    string? CharacterId,
+    SynthesisFreedomMode FreedomMode,
+    SsaCard Candidate,
+    SsaCard? BaseCard)
+{
+    public bool IsUpgrade => BaseCard is not null;
+}
+
 public sealed class SsaExtensionRegistry
 {
     public Dictionary<string, ResourceDescriptor> Resources { get; } = new(StringComparer.Ordinal);
@@ -820,6 +839,27 @@ public sealed class SsaExtensionRegistry
 
     public IEnumerable<KeyValuePair<string, ICustomOpHandler>> GetAllowedCustomOps(string? characterId) =>
         CustomOps.Where(kv => IsAllowedForCharacter(kv.Value.AllowedCharacters, characterId));
+
+    private readonly Dictionary<string, Func<SsaSynthesisCandidateContext, bool>> _synthesisCandidateFilters =
+        new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Registers a deterministic, read-only admission rule. All rules must accept the candidate.
+    /// Use a namespaced ID and return true for candidates outside the rule's scope.
+    /// </summary>
+    public void RegisterSynthesisCandidateFilter(string id, Func<SsaSynthesisCandidateContext, bool> filter)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentNullException.ThrowIfNull(filter);
+        _synthesisCandidateFilters[id] = filter;
+    }
+
+    internal bool AcceptsSynthesisCandidate(string? characterId, SynthesisFreedomMode mode, SsaCard candidate, SsaCard? baseCard = null)
+    {
+        if (_synthesisCandidateFilters.Count == 0) return true;
+        var context = new SsaSynthesisCandidateContext(characterId, mode, candidate, baseCard);
+        return _synthesisCandidateFilters.Values.All(filter => filter(context));
+    }
 
     public void RegisterResource(ResourceDescriptor d) => Resources[d.Id] = d;
     public void RegisterToken(TokenDescriptor d) => Tokens[d.Id] = d;
