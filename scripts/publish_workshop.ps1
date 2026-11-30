@@ -120,9 +120,16 @@ try {
     if ($preview.PSIsContainer -or $preview.Length -ge 1MB) { throw 'workshop/image.png must be smaller than 1 MB.' }
     $project = Join-Path $source 'src/StaticSingleAnthony.Mod/StaticSingleAnthony.Mod.csproj'
     $build = Join-Path $root 'build'
-    Write-Host 'Building the Release package...'
-    Invoke-Checked dotnet @('build', $project, '-c', 'Release', '--output', $build,
-        "-p:Version=$($manifest.version)", "-p:Sts2GameDir=$($config.gameDirectory)")
+    $gameRelease = Get-Content -LiteralPath (Join-Path $config.gameDirectory 'release_info.json') -Raw | ConvertFrom-Json
+    if ([string]$gameRelease.version -cnotmatch '^v?([0-9]+\.[0-9]+\.[0-9]+)$') {
+        throw "Cannot select the RitsuLib references for installed game version '$($gameRelease.version)'."
+    }
+    $gameVersion = $Matches[1]
+    Write-Host "Building the Release package against game API $gameVersion..."
+    $env:DOTNET_CLI_FORCE_UTF8_ENCODING = '1'
+    Invoke-Checked dotnet @('build', $project, '-c', 'Release', '--output', $build, '--tl:off',
+        "-p:Version=$($manifest.version)", "-p:Sts2GameDir=$($config.gameDirectory)",
+        "-p:RitsuLibReferenceTarget=$gameVersion")
 
     $content = Join-Path $workspace 'content'
     New-Item -ItemType Directory -Force -Path $content | Out-Null
