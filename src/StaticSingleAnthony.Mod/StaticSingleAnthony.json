@@ -2,7 +2,7 @@
   "id": "StaticSingleAnthony",
   "name": "StaticSingleAnthony (SSA 卡牌合成原型)",
   "author": "AnthonyLexNinja",
-  "description": "面向《杀戮尖塔2》的可组合 Region-SSA 卡牌合成原型：用正交 SSA IR 替换原版铁甲战士卡池，在实机战斗中验证可组合性、Prelude 费用门控与 Passives 被动触发。",
+  "description": "本模组使用创造性AI制作。\n\n第三方 Mod 接入指南：https://github.com/cyx2015s/StaticSingleAnthony/blob/master/docs/ssa-ir-and-ops.md#mod-integration-api\n\nStaticSingleAnthony 为《杀戮尖塔 2》每局合成全新的随机卡池，并通过 Region-SSA API 支持第三方角色接入。需要 STS2-RitsuLib。",
   "version": "0.1.0",
   "min_game_version": "0.113.0",
   "has_pck": false,

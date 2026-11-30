@@ -4,7 +4,7 @@
 
 GitHub Actions 会校验标签、提交和清单版本，并运行无头测试。通过后，Windows 发布端会在下次轮询时拉取同一个提交，使用机器上安装的游戏引用构建 Release，再调用 Mega Crit 的 ModUploader。工坊内容包含宿主 DLL 和 Mod 清单。Steam 更新说明附带版本、提交和 GitHub Release 链接。常规更新只需操作 GitHub Release 页面。
 
-首次发布会创建一个**私有**工坊条目，使用仓库的 `workshop/image.png` 作为封面。可在 Steam 中预览并调整可见性。之后发布会读取同一个 `mod_id.txt`，继续更新该条目，并沿用 Steam 中设定的可见性。替换仓库中的封面即可在下一次发布时更新封面。
+首次发布会创建一个**私有**工坊条目，使用 Mod 清单中的说明和仓库的 `workshop/image.png` 封面。可在 Steam 中预览并调整可见性。之后发布会读取同一个 `mod_id.txt`，继续更新该条目，并沿用 Steam 中设定的可见性和说明。替换仓库中的封面即可在下一次发布时更新封面。
 
 ## 一次性设置 Windows 发布端
 

@@ -17,12 +17,16 @@ function Invoke-Checked {
 
 function Get-PublicGitHubJson {
     param([string]$Uri, [switch]$AllowNotFound)
-    try {
-        Invoke-RestMethod -Uri $Uri -Headers @{ Accept = 'application/vnd.github+json' } -TimeoutSec 30
-    } catch {
-        if ($AllowNotFound -and $_.Exception.Response.StatusCode -eq 404) { return $null }
-        throw
+    $request = @{
+        Uri = $Uri
+        Headers = @{ Accept = 'application/vnd.github+json' }
+        TimeoutSec = 30
+        NoProxy = [bool]$config.directGitHub
     }
+    $json = Invoke-RestMethod @request -SkipHttpErrorCheck -StatusCodeVariable status
+    if ($AllowNotFound -and $status -eq 404) { return $null }
+    if ($status -ne 200) { throw "GitHub API returned HTTP $status. $($json.message)" }
+    return $json
 }
 
 $root = Split-Path -Parent (Resolve-Path -LiteralPath $ConfigPath).Path
@@ -126,7 +130,7 @@ try {
     }
     if ($creating) {
         $metadata.title = 'StaticSingleAnthony · 静态单东尼'
-        $metadata.description = '为《杀戮尖塔 2》每局合成全新的随机卡池，并为第三方角色提供 Region-SSA 扩展接口。需要 STS2-RitsuLib。'
+        $metadata.description = [string]$manifest.description
         $metadata.visibility = $config.firstVisibility
     }
     $metadata | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $workspace 'workshop.json') -Encoding utf8

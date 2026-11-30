@@ -43,9 +43,9 @@
   - `AttackPatternWeights` / `SkillPatternWeights` / `PowerPatternWeights`：按卡牌类型分别控制 `Direct`、`RepeatOrRatio`、`ResourceIfElse`、`EventTrigger`、`ExhaustForEach` 出现比例（未来混沌模式本质即替换此权重配置）。
   - `ActionFamilyWeights`：`damage`、`block`、`token`、`power_buff`、`power_debuff`、`resource`、`orb`、`status_draw`、`draw`、`discard`、`sample_pool`、`clone`。
   - 按 ID 细粒度倍率/禁用表：`TokenWeights`、`PowerWeights`、`ResourceWeights`、`OrbWeights`、`EventWeights`、`PredicateWeights`、`KeywordWeights`（任一项设为 `0.0` 即从随机候选中彻底抑制）。
-- **第三方角色接管**（[SsaCharacterModApi.cs](file:///F:/AnthonyLexNinja/StaticSingleAnthony/src/StaticSingleAnthony.Mod/SsaCharacterModApi.cs)）：
-  - 第三方角色 Mod 仅需在初始化阶段向 `SsaCharacterModApi.ExtensionRegistry` 注册专属词条，并调用 `SsaCharacterModApi.RegisterCharacter(...)`，即可由主体 Mod 全权接管卡池生成、初始卡组、选牌池与图鉴筛选，无需自行编写槽位或 Harmony 补丁。
+### Mod Integration API
 
+第三方角色 Mod 在初始化阶段向 `SsaCharacterModApi.ExtensionRegistry` 注册专属词条和运行时绑定，再调用 `SsaCharacterModApi.RegisterCharacter(...)` 提交角色及参考卡。宿主负责生成和接管卡池，并提供选牌池、图鉴和初始卡组的接入点。 [查看 SsaCharacterModApi 接口](../src/StaticSingleAnthony.Mod/SsaCharacterModApi.cs)
 
 ### 扩展组卡准入与数值搜索
 

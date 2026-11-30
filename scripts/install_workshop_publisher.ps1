@@ -4,6 +4,7 @@ param(
     [string]$GameDirectory = 'D:\Steam\steamapps\common\Slay the Spire 2',
     [string]$PublisherDirectory = (Join-Path $env:LOCALAPPDATA 'StaticSingleAnthonyWorkshop'),
     [ValidateSet('private', 'public', 'unlisted', 'friends_only')][string]$FirstVisibility = 'private',
+    [switch]$DirectGitHub,
     [string]$PowerShellPath = (Join-Path $PSHOME 'pwsh.exe')
 )
 
@@ -34,7 +35,7 @@ if (!(Test-Path -LiteralPath $uploader -PathType Leaf)) {
 $worker = Join-Path $root 'publish_workshop.ps1'
 $config = Join-Path $root 'config.json'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'publish_workshop.ps1') -Destination $worker -Force
-@{ gameDirectory = $game; uploader = $uploader; firstVisibility = $FirstVisibility } |
+@{ gameDirectory = $game; uploader = $uploader; firstVisibility = $FirstVisibility; directGitHub = [bool]$DirectGitHub } |
     ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8
 
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
