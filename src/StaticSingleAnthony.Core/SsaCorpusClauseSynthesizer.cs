@@ -336,7 +336,7 @@ public sealed partial class SsaCorpusClauseBank
             && !hasEnergyX && !hasStarX && registry is not null
             && (first.TailOutput is { Type: SsaType.CardBag or SsaType.Int } || ops[^1] is DiscardCardsOp or ExhaustCardsOp))
         {
-            var chainRng = new Random(HashCode.Combine(first.Signature, ops.Count, baseCost, (int)rarity, coherence?.Supply.Count ?? 0));
+            var chainRng = new Random(rng.Next());
             string consumerTag = "";
             var chainConsumer = chainRng.NextDouble() < 0.55
                 ? TryBuildDataflowConsumer(ops, requestedType, chainRng, registry, scopeCharacterId, fresh, out consumerTag)

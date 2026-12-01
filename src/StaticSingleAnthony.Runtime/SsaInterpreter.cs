@@ -1658,7 +1658,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             {
                 if (eventId.StartsWith("self_", StringComparison.Ordinal) && listener.SourceCard != eventCard)
                     continue;
-                if (listener.ExcludeArmingPlay && ((sourcePlayId > 0 && listener.ArmedByPlayId == sourcePlayId) || (listener.ArmedByPlayId < 0 && eventId == "card_played" && eventCard == listener.SourceCard)))
+                if (listener.ExcludeArmingPlay && ((sourcePlayId >= 0 && listener.ArmedByPlayId == sourcePlayId) || (listener.ArmedByPlayId < 0 && eventId == "card_played" && eventCard == listener.SourceCard)))
                     continue;
                 if (listener.RequiredSelfZone is { } reqZone && listener.SourceCard.CurrentZone != reqZone)
                     continue;
@@ -1709,12 +1709,11 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             }
         }
 
-        if (ev.Algebra == PowerAlgebraKind.AdditiveGroup)
+        if (ev.Algebra == PowerAlgebraKind.AdditiveGroup && initState.Count > 0)
         {
             var existing = state.Listeners.FirstOrDefault(l =>
-                l.Algebra == PowerAlgebraKind.AdditiveGroup
-                && string.Equals(l.GroupKey, groupKey, StringComparison.Ordinal)
-                && l.Lifetime == ev.Lifetime);
+                string.Equals(l.GroupKey, groupKey, StringComparison.Ordinal)
+                && SsaOpInspector.CanMergeEventState(l.Definition, l.CapturedValues, ev, captured, armedByPlayId >= 0));
             if (existing is not null)
             {
                 foreach (var kv in initState)
@@ -1735,6 +1734,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             ev.Algebra,
             groupKey)
         {
+            Definition = ev,
             ExcludedSelfZone = ev.ExcludedSelfZone,
             TurnEndResetSlots = ev.StateSlots?.Where(slot => slot.ResetAtTurnEnd).Select(slot => slot.Name).ToArray() ?? []
         };

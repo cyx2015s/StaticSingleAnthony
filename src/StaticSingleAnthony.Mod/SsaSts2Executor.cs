@@ -2019,12 +2019,11 @@ internal static class SsaSts2Executor
 
                 case OnEventOp ev:
                 {
-                    if (ev.Algebra == PowerAlgebraKind.AdditiveGroup)
+                    if (ev.Algebra == PowerAlgebraKind.AdditiveGroup && ev.StateSlots is { Count: > 0 })
                     {
                         var existing = owner.Creature.Powers.OfType<SsaEventPower>().FirstOrDefault(p =>
                             p.SourceCard?.Shell.Id == sourceSsaCard.Shell.Id
-                            && p.ListenerOp?.EventId == ev.EventId
-                            && p.RemoveAtTurnEnd == (ev.Lifetime == EventLifetime.ThisTurn));
+                            && SsaOpInspector.CanMergeEventState(p.ListenerOp, p.CapturedValues, ev, values, cardPlay is not null));
                         if (existing is not null)
                         {
                             existing.MergeAdditiveState(ev, values);
@@ -2033,8 +2032,7 @@ internal static class SsaSts2Executor
                     }
 
                     var evPower = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
-                    var playHash = cardPlay is null ? -1 : sourceCard.GetHashCode();
-                    var initialAmount = evPower.ConfigureEvent(sourceCard, sourceSsaCard, ev, values, playHash);
+                    var initialAmount = evPower.ConfigureEvent(sourceCard, sourceSsaCard, ev, values, cardPlay);
                     await PowerCmd.Apply(choiceContext, evPower, owner.Creature, initialAmount, owner.Creature, sourceCard);
                     break;
                 }

@@ -30,7 +30,7 @@ public sealed class SsaEventPower : PowerModel
     public int RuleAmount { get; private set; }
     public EventLifetime RuleLifetime { get; private set; } = EventLifetime.Combat;
     public bool RemoveAtTurnEnd { get; private set; }
-    public int ArmingPlayId { get; private set; } = -1;
+    private CardPlay? _armingPlay;
     public int TriggerCount { get; private set; }
     public int TurnTriggerCount { get; private set; }
     public Dictionary<string, object?> CapturedValues { get; private set; } = new(StringComparer.Ordinal);
@@ -162,14 +162,14 @@ public sealed class SsaEventPower : PowerModel
         SsaCard sourceCard,
         OnEventOp listenerOp,
         Dictionary<string, object?> capturedValues,
-        int armingPlayId)
+        CardPlay? armingPlay)
     {
         SourceCardModel = cardModel;
         SourceCard = sourceCard;
         ListenerOp = listenerOp;
         CapturedValues = new Dictionary<string, object?>(capturedValues, StringComparer.Ordinal);
         InstanceState = new Dictionary<string, int>(StringComparer.Ordinal);
-        ArmingPlayId = armingPlayId;
+        _armingPlay = armingPlay;
         RemoveAtTurnEnd = listenerOp.Lifetime == EventLifetime.ThisTurn;
 
         var initialAmount = 1;
@@ -407,6 +407,7 @@ public sealed class SsaEventPower : PowerModel
         CapturedValues = new Dictionary<string, object?>(StringComparer.Ordinal);
         InstanceState = new Dictionary<string, int>(StringComparer.Ordinal);
         ExtraData = new Dictionary<string, object?>(StringComparer.Ordinal);
+        _armingPlay = null;
         _costRulePredicateId = null;
         _dmgRuleSide = null;
         _actionLimitKind = null;
@@ -693,28 +694,27 @@ public sealed class SsaEventPower : PowerModel
             SetAmount(Math.Max(0, RuleAmount), silent: true);
             InvokeDisplayAmountChanged();
         }
-        await TryFireAsync("card_played", choiceContext, eventCard: cardPlay.Card, playId: cardPlay.Card.GetHashCode());
+        await TryFireAsync("card_played", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
         if (cardPlay.Card is Soul)
-            await TryFireAsync("soul_played", choiceContext, eventCard: cardPlay.Card, playId: cardPlay.Card.GetHashCode());
+            await TryFireAsync("soul_played", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
         if (cardPlay.Card.Keywords.Contains(StsCardKeyword.Ethereal))
-            await TryFireAsync("ethereal_played", choiceContext, eventCard: cardPlay.Card, playId: cardPlay.Card.GetHashCode());
-        var playHash = cardPlay.Card.GetHashCode();
+            await TryFireAsync("ethereal_played", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
         var playedWah = SsaSts2Executor.MatchesPredicate(cardPlay.Card, "wah");
         var playedCho = SsaSts2Executor.MatchesPredicate(cardPlay.Card, "cho");
         var playedKi = SsaSts2Executor.MatchesPredicate(cardPlay.Card, "ki");
         if (playedWah)
-            await TryFireAsync("melody_wah_gained", choiceContext, eventCard: cardPlay.Card, playId: playHash);
+            await TryFireAsync("melody_wah_gained", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
         if (playedCho)
-            await TryFireAsync("melody_cho_gained", choiceContext, eventCard: cardPlay.Card, playId: playHash);
+            await TryFireAsync("melody_cho_gained", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
         if (playedKi)
-            await TryFireAsync("melody_ki_gained", choiceContext, eventCard: cardPlay.Card, playId: playHash);
+            await TryFireAsync("melody_ki_gained", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
         if (playedWah || playedCho || playedKi)
         {
-            await TryFireAsync("melody_gained", choiceContext, eventCard: cardPlay.Card, playId: playHash);
+            await TryFireAsync("melody_gained", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
             if (!_allMelodiesCollectedThisTurn && MelodyCmd.MelodiesThisTurn(Owner.Player) >= 3)
             {
                 _allMelodiesCollectedThisTurn = true;
-                await TryFireAsync("all_melodies_collected", choiceContext, eventCard: cardPlay.Card, playId: playHash);
+                await TryFireAsync("all_melodies_collected", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
             }
         }
     }
@@ -872,13 +872,13 @@ public sealed class SsaEventPower : PowerModel
         PlayerChoiceContext choiceContext,
         CardModel? eventCard = null,
         Creature? eventActor = null,
-        int playId = -1,
+        CardPlay? cardPlay = null,
         int eventAmount = 0)
     {
         if (ListenerOp is not { } ev || SourceCard is null || SourceCardModel is null) return;
         if (!string.Equals(ev.EventId, eventId, StringComparison.Ordinal)) return;
         if (!SsaSts2Executor.MatchesEventSourceZone(ev, SourceCardModel)) return;
-        if (ev.ExcludeArmingPlay && playId != -1 && playId == ArmingPlayId) return;
+        if (ev.ExcludeArmingPlay && cardPlay is not null && ReferenceEquals(cardPlay, _armingPlay)) return;
 
         TriggerCount++;
         TurnTriggerCount++;

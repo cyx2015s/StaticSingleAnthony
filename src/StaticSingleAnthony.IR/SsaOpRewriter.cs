@@ -202,6 +202,28 @@ public static class SsaOpInspector
         return list;
     }
 
+    public static bool CanMergeEventState(
+        OnEventOp? existing, IReadOnlyDictionary<string, object?> existingCaptures,
+        OnEventOp incoming, IReadOnlyDictionary<string, object?> incomingCaptures, bool armedByPlay)
+    {
+        if (!ReferenceEquals(existing, incoming) || incoming.Algebra != PowerAlgebraKind.AdditiveGroup
+            || incoming.RequiredSelfZone is not null || incoming.ExcludedSelfZone is not null
+            || incoming.StateSlots is not { Count: > 0 } slots
+            || slots.Any(slot => slot.ResetAtTurnEnd || slot.Name == "uses_left"))
+            return false;
+        if (armedByPlay && incoming.ExcludeArmingPlay && incoming.EventId is
+            "card_played" or "attack_played" or "skill_played" or "power_played" or "soul_played" or "ethereal_played"
+            or "melody_wah_gained" or "melody_cho_gained" or "melody_ki_gained" or "melody_gained" or "all_melodies_collected")
+            return false;
+
+        return ReadsState(incoming.Body) && CollectFreeVarRefs(incoming)
+            .Where(name => name is not ("%player" or "%all_enemies"))
+            .All(name => Equals(existingCaptures.GetValueOrDefault(name), incomingCaptures.GetValueOrDefault(name)));
+
+        static bool ReadsState(SsaRegion region) => region.Operations.Any(op =>
+            op is ReadStateOp || op.ChildRegions().Any(child => ReadsState(child.Region)));
+    }
+
     public static bool ReferencesValue(SsaRegion region, string valueName) =>
         region.Operations.Any(op =>
             op.ReferencedValues().Any(v => v.Name == valueName)

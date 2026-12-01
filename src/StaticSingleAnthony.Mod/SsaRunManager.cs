@@ -59,6 +59,7 @@ public static class SsaRunManager
     private static readonly Dictionary<ModelId, (string CharacterId, int Slot)> GeneratedModelIdLookup = new();
     private static string? _cachedSnapshotKey;
     private static string? _cachedSnapshotPayload;
+    private static string? _restoredSnapshotPayload;
     private static bool _builtInsRegistered;
     private static bool _defaultsInitialized;
 
@@ -228,6 +229,7 @@ public static class SsaRunManager
     {
         _cachedSnapshotKey = null;
         _cachedSnapshotPayload = null;
+        _restoredSnapshotPayload = null;
     }
 
     public static void InitializeDefaults()
@@ -251,29 +253,33 @@ public static class SsaRunManager
     {
         EnsureBuiltInsRegistered();
         var activeSet = activeCharacterIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        ActiveSeed = seed;
-        IsHistoryViewActive = isHistoryView;
-
         var totalGenerated = 0;
-        foreach (var (_, host) in Hosts)
+        lock (Sync)
         {
-            host.IsActiveInRun = true;
-            GeneratePoolForHost(host, seed, activateRun: true);
-            totalGenerated += host.SlotCards.Length;
+            ActiveSeed = seed;
+            IsHistoryViewActive = isHistoryView;
+            foreach (var host in Hosts.Values)
+            {
+                GeneratePoolForHost(host, seed, activateRun: true);
+                totalGenerated += host.SlotCards.Length;
+            }
+            InvalidateSnapshotCache();
         }
 
         InstallAllDescriptions();
-        InvalidateSnapshotCache();
         Log.Info($"[StaticSingleAnthony] Activated all {Hosts.Count} registered pools (primary: [{string.Join(", ", activeSet)}]) with {totalGenerated} generated SSA cards for seed {seed}.");
         SsaVanillaAuditExporter.DumpGeneratedPoolsIfRequested();
     }
 
     public static void DeactivateAll()
     {
-        IsHistoryViewActive = false;
-        foreach (var host in Hosts.Values)
-            host.IsActiveInRun = false;
-        InvalidateSnapshotCache();
+        lock (Sync)
+        {
+            IsHistoryViewActive = false;
+            foreach (var host in Hosts.Values)
+                host.IsActiveInRun = false;
+            InvalidateSnapshotCache();
+        }
     }
 
     public static bool TryGetSavedUpgrade(string characterId, int slot, out SsaCard? upgraded)
@@ -288,13 +294,18 @@ public static class SsaRunManager
     public static bool IsGeneratedCardModelId(ModelId? id) =>
         id is not null && GeneratedModelIdLookup.ContainsKey(id);
 
-    internal static bool IsSnapshotCacheCurrent(string payload) =>
-        IsAnyRunActive && string.Equals(_cachedSnapshotPayload, payload, StringComparison.Ordinal);
+    private static string SnapshotCacheKey() =>
+        $"{ActiveSeed}|{FreedomMode}|{string.Join(',', Hosts.Values.Where(h => h.IsActiveInRun).Select(h => h.Registration.Profile.CharacterId))}";
 
-    internal static void PrimeSnapshotCache(string payload)
+    internal static bool IsSnapshotCacheCurrent(string payload)
     {
-        _cachedSnapshotKey = $"{ActiveSeed}|{FreedomMode}|{string.Join(',', Hosts.Values.Where(h => h.IsActiveInRun).Select(h => h.Registration.Profile.CharacterId))}";
-        _cachedSnapshotPayload = payload;
+        lock (Sync)
+        {
+            return !IsHistoryViewActive && IsAnyRunActive
+                && string.Equals(_cachedSnapshotKey, SnapshotCacheKey(), StringComparison.Ordinal)
+                && (string.Equals(_cachedSnapshotPayload, payload, StringComparison.Ordinal)
+                    || string.Equals(_restoredSnapshotPayload, payload, StringComparison.Ordinal));
+        }
     }
 
     public static SsaPoolSnapshotEnvelope BuildSnapshotEnvelope()
@@ -328,16 +339,19 @@ public static class SsaRunManager
 
     public static string? ExportSnapshotPayload()
     {
-        if (!IsAnyRunActive) return null;
-        var activeIds = string.Join(',', Hosts.Values.Where(h => h.IsActiveInRun).Select(h => h.Registration.Profile.CharacterId));
-        var cacheKey = $"{ActiveSeed}|{FreedomMode}|{activeIds}";
-        if (string.Equals(_cachedSnapshotKey, cacheKey, StringComparison.Ordinal) && _cachedSnapshotPayload is not null)
-            return _cachedSnapshotPayload;
+        lock (Sync)
+        {
+            if (!IsAnyRunActive) return null;
+            var cacheKey = SnapshotCacheKey();
+            if (string.Equals(_cachedSnapshotKey, cacheKey, StringComparison.Ordinal) && _cachedSnapshotPayload is not null)
+                return _cachedSnapshotPayload;
 
-        var encoded = SsaPoolSnapshotCodec.Encode(BuildSnapshotEnvelope());
-        _cachedSnapshotKey = cacheKey;
-        _cachedSnapshotPayload = encoded;
-        return encoded;
+            if (!string.Equals(_cachedSnapshotKey, cacheKey, StringComparison.Ordinal))
+                _restoredSnapshotPayload = null;
+            _cachedSnapshotPayload = SsaPoolSnapshotCodec.Encode(BuildSnapshotEnvelope());
+            _cachedSnapshotKey = cacheKey;
+            return _cachedSnapshotPayload;
+        }
     }
 
     public static string? ExportCompactHistoryPayload(IEnumerable<ModelId> deckModelIds)
@@ -369,7 +383,7 @@ public static class SsaRunManager
 
         var restored = 0;
         var rejected = 0;
-        var restoredSlotKeys = new List<(string CharacterId, int Slot)>();
+
 
         lock (Sync)
         {
@@ -391,6 +405,16 @@ public static class SsaRunManager
                 host.IsActiveInRun = shouldActivate;
             }
 
+            var restoredHosts = new HashSet<RegisteredCharacterHost>();
+            if (!isHistoryView)
+            {
+                foreach (var host in Hosts.Values.Where(h => h.IsActiveInRun))
+                {
+                    host.SlotCards = new SsaCard[host.SlotTypes.Count];
+                    host.SavedUpgradedSlotCards = new SsaCard?[host.SlotTypes.Count];
+                }
+            }
+
             foreach (var savedPool in envelope.Pools)
             {
                 if (!Hosts.TryGetValue(savedPool.CharacterId, out var host))
@@ -401,17 +425,10 @@ public static class SsaRunManager
 
                 host.IsActiveInRun = true;
                 var targetLen = host.SlotTypes.Count;
-                if (isHistoryView || host.SlotCards.Length != targetLen)
+                if (isHistoryView && restoredHosts.Add(host))
                 {
-                    var nextBase = new SsaCard[targetLen];
-                    var nextUpg = new SsaCard?[targetLen];
-                    if (!isHistoryView)
-                    {
-                        Array.Copy(host.SlotCards, nextBase, Math.Min(host.SlotCards.Length, targetLen));
-                        Array.Copy(host.SavedUpgradedSlotCards, nextUpg, Math.Min(host.SavedUpgradedSlotCards.Length, targetLen));
-                    }
-                    host.SlotCards = nextBase;
-                    host.SavedUpgradedSlotCards = nextUpg;
+                    host.SlotCards = new SsaCard[targetLen];
+                    host.SavedUpgradedSlotCards = new SsaCard?[targetLen];
                 }
 
                 foreach (var entry in savedPool.Cards)
@@ -435,36 +452,50 @@ public static class SsaRunManager
 
                     host.SlotCards[entry.Slot] = entry.BaseCard;
                     host.SavedUpgradedSlotCards[entry.Slot] = validUpg;
-                    restoredSlotKeys.Add((savedPool.CharacterId, entry.Slot));
                     restored++;
                 }
             }
 
-            // Fill any missing slots defensively so non-history pools remain complete across all registered characters
             if (!isHistoryView)
             {
-                foreach (var host in Hosts.Values.Where(h => h.IsActiveInRun
-                    && (h.SlotCards.Length < h.Registration.Profile.TotalCards || h.SlotCards.Any(c => c is null))))
+                foreach (var host in Hosts.Values.Where(h => h.IsActiveInRun))
                 {
-                    var orig = host.SlotCards.ToArray();
+                    var expectedCount = Math.Min(host.SlotTypes.Count, host.Registration.Profile.TotalCards);
+                    if (host.SlotCards.Take(expectedCount).All(card => card is not null))
+                        continue;
+
+                    var restoredBase = host.SlotCards;
+                    var restoredUpgraded = host.SavedUpgradedSlotCards;
                     GeneratePoolForHost(host, ActiveSeed, activateRun: true);
-                    for (var i = 0; i < Math.Min(orig.Length, host.SlotCards.Length); i++)
+                    var generatedBase = host.SlotCards;
+                    var generatedUpgraded = host.SavedUpgradedSlotCards;
+                    var length = Math.Max(generatedBase.Length, Array.FindLastIndex(restoredBase, card => card is not null) + 1);
+                    Array.Resize(ref generatedBase, length);
+                    Array.Resize(ref generatedUpgraded, length);
+                    for (var i = 0; i < Math.Min(restoredBase.Length, length); i++)
                     {
-                        if (orig[i] is not null)
-                            host.SlotCards[i] = orig[i];
+                        if (restoredBase[i] is not { } card)
+                            continue;
+                        generatedBase[i] = card;
+                        generatedUpgraded[i] = restoredUpgraded[i];
                     }
+                    host.SlotCards = generatedBase;
+                    host.SavedUpgradedSlotCards = generatedUpgraded;
                 }
+            }
+
+            InvalidateSnapshotCache();
+            if (!isHistoryView && (restored > 0 || envelope.Pools.Count == 0))
+            {
+                // Deduplicate repeated loads of this input, but serialize repaired cards on the next save.
+                _cachedSnapshotKey = SnapshotCacheKey();
+                _restoredSnapshotPayload = payload;
             }
         }
 
         InstallAllDescriptions();
-        if (!isHistoryView && payload is not null)
-        {
-            PrimeSnapshotCache(payload);
+        if (!isHistoryView)
             SsaVanillaAuditExporter.DumpGeneratedPoolsIfRequested();
-        }
-        else
-            InvalidateSnapshotCache();
 
         return new SsaSnapshotRestoreResult(
             Success: restored > 0 || envelope.Pools.Count == 0,

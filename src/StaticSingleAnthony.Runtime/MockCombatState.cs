@@ -188,6 +188,7 @@ public sealed class ArmedEventListener(
     public ZoneId? ExcludedSelfZone { get; init; }
     public PowerAlgebraKind Algebra { get; } = algebra;
     public string GroupKey { get; } = groupKey;
+    public OnEventOp? Definition { get; init; }
     public Dictionary<string, int> InstanceState { get; } = new(StringComparer.Ordinal);
     public IReadOnlyList<string> TurnEndResetSlots { get; init; } = [];
     public Dictionary<string, int> InitialState { get; } = new(StringComparer.Ordinal);

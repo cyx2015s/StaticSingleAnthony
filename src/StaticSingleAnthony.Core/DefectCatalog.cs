@@ -227,7 +227,11 @@ public static class DefectCatalog
             Pwr("Hailstorm", "冰雹风暴", "Hailstorm", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(
                 new OnEventOp("turn_end", EventLifetime.Combat, SsaRegion.FromOps(
                     new HasOrbOp(Player, "frost", cond),
-                    new IfOp(cond, SsaRegion.FromOps(new DealDamageOp(AllEnemies, C(6), C(1, false), DamageProps.Unpowered)))), Algebra: PowerAlgebraKind.AdditiveGroup))),
+                    new IfOp(cond, SsaRegion.FromOps(
+                        new ReadStateOp("damage", st),
+                        new DealDamageOp(AllEnemies, V(st), C(1, false), DamageProps.Unpowered)))),
+                    Algebra: PowerAlgebraKind.AdditiveGroup,
+                    StateSlots: [new("damage", SsaType.Int, C(6), ExposedAsAmount: true)]))),
 
             Atk("HelixDrill", "螺旋钻击", "Helix Drill", 0, CardRarity.Rare, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new QueryCounterOp("energy_spent_this_turn", cnt),

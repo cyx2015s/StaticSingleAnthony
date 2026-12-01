@@ -14,6 +14,9 @@
     <Sts2GameDir Condition="'$(Sts2GameDir)' == '' and '$(STS2_GAME_DIR)' != ''">$(STS2_GAME_DIR)</Sts2GameDir>
     <Sts2GameDir Condition="'$(Sts2GameDir)' == ''">D:\Steam\steamapps\common\Slay the Spire 2</Sts2GameDir>
     <Sts2LibDir Condition="'$(Sts2LibDir)' == ''">$(Sts2GameDir)\data_sts2_windows_x86_64</Sts2LibDir>
+    <_Sts2ReleaseInfo>$(Sts2GameDir)\release_info.json</_Sts2ReleaseInfo>
+    <_Sts2VersionEntry Condition="'$(RitsuLibReferenceTarget)' == '' and Exists('$(_Sts2ReleaseInfo)')">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(_Sts2ReleaseInfo)')), '\x22version\x22\s*:\s*\x22v?\d+\.\d+\.\d+\x22').Value)</_Sts2VersionEntry>
+    <RitsuLibReferenceTarget Condition="'$(RitsuLibReferenceTarget)' == '' and '$(_Sts2VersionEntry)' != ''">$([System.Text.RegularExpressions.Regex]::Match('$(_Sts2VersionEntry)', '\d+\.\d+\.\d+').Value)</RitsuLibReferenceTarget>
   </PropertyGroup>
 
   <Target Name="VerifySts2Runtime" BeforeTargets="ResolveAssemblyReferences">

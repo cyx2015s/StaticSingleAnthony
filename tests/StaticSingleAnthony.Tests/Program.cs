@@ -4,6 +4,18 @@ using StaticSingleAnthony.Runtime;
 
 var registry = SsaExtensionRegistry.CreateWithBuiltIns();
 var costModel = new SsaCostModel(registry);
+if (args is ["--free-chaos-fingerprint", var seedText])
+{
+    var seed = int.Parse(seedText, System.Globalization.CultureInfo.InvariantCulture);
+    var frequency = CharacterFrequencyConfig.Default with { FreedomMode = SynthesisFreedomMode.FreeChaos, StrictAllowlists = false };
+    var profile = CharacterPoolProfile.Ironclad with { Frequency = frequency };
+    var pool = new SsaSynthesizer(registry, costModel, seed, profile.CharacterId, frequency).GenerateCharacterPool(profile);
+    var cards = pool.Entries.SelectMany(entry => new[] { entry.BaseCard, entry.UpgradedCard });
+    var json = string.Join('\n', cards.Select(SsaIrSerializer.SerializeCard));
+    Console.WriteLine(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json))));
+    return;
+}
+
 var printer = new SsaPrettyPrinter(registry);
 var upgrader = new SsaUpgradeRewriter(registry, costModel);
 
@@ -6209,6 +6221,67 @@ Console.WriteLine("\n=== 32. Native Zero-Energy and Free-Play Rules ===");
     runtime.FireTurnEnd(copyState);
     Assert(runtime.GetDynamicEnergyCost(copyState, copy) == 0 && runtime.GetDynamicEnergyCost(copyState, adaptive) == 2,
         "Adaptive Strike should set only the copy to 0 Energy for the entire combat.");
+}
+
+Console.WriteLine("\n=== 33. Event Stacking and Per-Play Identity ===");
+{
+    var runtime = new SsaInterpreter(registry);
+    var target = new MockActor("Target", 100, 100);
+    var hailState = new MockCombatState { Enemies = { target } };
+    hailState.Player.Orbs.Add("frost");
+    var hail = VanillaCatalogRegistry.Defect.Single(card => card.Shell.Id == "Defect/Hailstorm");
+    runtime.PlayCard(hailState, new MockCardInstance(hail));
+    runtime.PlayCard(hailState, new MockCardInstance(hail));
+    target.Block = 5;
+    runtime.FireTurnEnd(hailState);
+    Assert(hailState.Listeners.Count == 1 && target.Hp == 93,
+        $"Two copies of Hailstorm should deal one 12-damage hit, HP={target.Hp}.");
+
+    var repeat = new OnEventOp("turn_end", EventLifetime.Combat,
+        SsaRegion.FromOps(new GainBlockOp(envPlayer, new IntExpr.Const(3), DamageProps.Unpowered)), Algebra: PowerAlgebraKind.AdditiveGroup);
+    var shell = new CardShell("test_event_stacking", "叠加测试", "Stacking test", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []);
+    var stateless = new SsaCard(shell, SsaCard.DefaultEnvironment(TargetMode.Other), SsaRegion.FromOps(repeat));
+    var statelessState = new MockCombatState();
+    runtime.PlayCard(statelessState, new MockCardInstance(stateless));
+    runtime.PlayCard(statelessState, new MockCardInstance(stateless));
+    runtime.FireTurnEnd(statelessState);
+    Assert(statelessState.Listeners.Count == 2 && statelessState.Player.Actor.Block == 6,
+        "A stateless additive listener must execute once for each application.");
+
+    var watchPlay = stateless with { Body = SsaRegion.FromOps(repeat with { EventId = "card_played" }) };
+    var playedAgain = new MockCardInstance(watchPlay);
+    var playState = new MockCombatState();
+    runtime.PlayCard(playState, playedAgain);
+    Assert(playState.Player.Actor.Block == 0, "The first play must not trigger the listener it just armed.");
+    playState.MoveCard(playedAgain, ZoneId.Hand);
+    runtime.PlayCard(playState, playedAgain);
+    Assert(playState.Player.Actor.Block == 3, "Playing the same card again must trigger the earlier listener only.");
+}
+
+Console.WriteLine("\n=== 34. FreeChaos Cross-Process Determinism ===");
+{
+    string GenerateFingerprint(int seed)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true
+        };
+        start.ArgumentList.Add(System.Reflection.Assembly.GetExecutingAssembly().Location);
+        start.ArgumentList.Add("--free-chaos-fingerprint");
+        start.ArgumentList.Add(seed.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        using var process = System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException("Unable to start fingerprint subprocess.");
+        var fingerprint = process.StandardOutput.ReadToEnd().Trim();
+        process.WaitForExit();
+        if (process.ExitCode != 0 || fingerprint.Length != 64)
+            throw new InvalidOperationException($"Fingerprint subprocess failed: {process.ExitCode}, {fingerprint}");
+        return fingerprint;
+    }
+
+    var first = GenerateFingerprint(20261127);
+    var second = GenerateFingerprint(20261127);
+    Assert(first == second, $"FreeChaos must generate identical ordered base and upgraded pools across processes: {first} vs {second}.");
+    Console.WriteLine($"FreeChaos Ironclad seed 20261127 SHA-256 = {first}");
 }
 
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");

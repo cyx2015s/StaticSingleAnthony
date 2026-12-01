@@ -278,8 +278,7 @@ internal static class SsaPoolPatches
 
         if (activeIds.Length > 0)
         {
-            var seed = unchecked((int)(state.Rng.Seed ^ (state.Rng.Seed >> 32)));
-            if (seed == 0) seed = 20261124;
+            var seed = SsaSnapshotPersistence.FoldRunSeed(state.Rng.Seed);
             SsaRunManager.ActivateForRun(seed, activeIds);
         }
         else
@@ -342,22 +341,14 @@ internal static class SsaPoolPatches
             return list.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         }
 
-        internal static int DeterministicSeedFromString(string? seedText)
+        internal static int FoldRunSeed(ulong seed)
         {
-            if (int.TryParse(seedText, out var parsed) && parsed != 0)
-                return parsed;
-            unchecked
-            {
-                uint hash = 2166136261u;
-                foreach (var ch in seedText ?? string.Empty)
-                {
-                    hash ^= ch;
-                    hash *= 16777619u;
-                }
-                var val = (int)hash;
-                return val == 0 ? 20261124 : val;
-            }
+            var folded = unchecked((int)(seed ^ (seed >> 32)));
+            return folded == 0 ? 20261124 : folded;
         }
+
+        internal static int DeterministicSeedFromString(string? seedText) =>
+            FoldRunSeed(new RunRngSet(seedText ?? string.Empty).Seed);
 
         internal static void PrepareSavedRun(SerializableRun save, string source)
         {
