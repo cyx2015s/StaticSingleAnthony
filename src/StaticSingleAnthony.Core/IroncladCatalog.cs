@@ -126,9 +126,6 @@ public static class IroncladCatalog
         SsaValue baseDmg = Val("%base_dmg", SsaType.Int);
         SsaValue slotAmt = Val("%slot_amt", SsaType.Int);
         SsaValue chkPred = Val("%chk_pred", SsaType.Bool);
-        SsaValue rem = Val("%rem", SsaType.Int);
-        SsaValue nextRem = Val("%next_rem", SsaType.Int);
-        SsaValue doneCond = Val("%done", SsaType.Bool);
 
         OnEventOp GuardCardEvent(
             string eventId,
@@ -268,8 +265,7 @@ public static class IroncladCatalog
 
             // 21. Corruption
             MakePower("Corruption", "腐化", "Corruption", 3, CardRarity.Ancient, () => SsaRegion.FromOps(
-                new ModifyCardCostRuleOp("skill", C(0, false), EventLifetime.Combat),
-                GuardCardEvent("card_played", EventLifetime.Combat, "skill", [new ExhaustCardsOp(evCard)]))),
+                new ApplyRuleOp("ironclad_corruption"))),
 
             // 22. CrimsonMantle
             MakePower("CrimsonMantle", "绯红披风", "Crimson Mantle", 1, CardRarity.Rare, () => SsaRegion.FromOps(
@@ -432,7 +428,7 @@ public static class IroncladCatalog
             // 44. InfernalBlade
             MakeSkill("InfernalBlade", "地狱之刃", "Infernal Blade", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new SamplePoolOp("current_character_pool", C(1, false), "attack", gen),
-                new ModifyCardOp(gen, CardModKind.SetCost, C(0, false), CardModLifetime.ThisTurn),
+                new ModifyCardOp(gen, CardModKind.MakeFree, C(0, false), CardModLifetime.ThisTurn),
                 new MoveCardsOp(gen, ZoneId.Hand)), [CardKeyword.Exhaust]),
 
             // 45. Inferno
@@ -497,16 +493,7 @@ public static class IroncladCatalog
 
             // 54. OneTwoPunch
             MakeSkill("OneTwoPunch", "连环拳", "One-Two Punch", 1, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
-                GuardCardEvent("card_played", EventLifetime.ThisTurn, "attack", [
-                    new ReadStateOp("rem", rem),
-                    new AddIntOp(V(rem), C(-1, false), nextRem),
-                    new CompareIntOp(V(nextRem), CompareOp.LessOrEqual, C(0, false), doneCond),
-                    new IfOp(doneCond,
-                        Then: SsaRegion.FromOps(new RemoveSelfPowerOp()),
-                        Else: SsaRegion.FromOps(new WriteStateOp("rem", V(nextRem)))),
-                    new ReplayCardOp(evCard, C(1, false))
-                ], algebra: PowerAlgebraKind.AdditiveGroup,
-                   stateSlots: [new PowerStateSlot("rem", SsaType.Int, C(1), ExposedAsAmount: true)]))),
+                new ApplyRuleOp("ironclad_replay_next_attacks", C(1)))),
 
             // 55. PactsEnd
             MakeStrike("PactsEnd", "契约终结", "Pact's End", 0, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
@@ -525,7 +512,7 @@ public static class IroncladCatalog
             // 57. Pillage
             MakeStrike("Pillage", "劫掠", "Pillage", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(6), C(1), DamageProps.Powered),
-                new DrawUntilOp("non_attack"))),
+                new DrawUntilOp("non_attack", MaxSafetyLimit: null))),
 
             // 58. PommelStrike
             MakeStrike("PommelStrike", "剑柄打击", "Pommel Strike", 1, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
@@ -680,7 +667,7 @@ public static class IroncladCatalog
             // 82. Unrelenting
             MakeStrike("Unrelenting", "无情猛攻", "Unrelenting", 2, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(14), C(1), DamageProps.Powered),
-                new ModifyCardCostRuleOp("attack", C(0, false), EventLifetime.Combat, MaxCount: C(1)))),
+                new ModifyCardCostRuleOp("attack", C(0, false), EventLifetime.Combat, MaxCount: C(1), HandOrPlayOnly: true))),
 
             // 83. Uppercut
             MakeStrike("Uppercut", "上勾拳", "Uppercut", 2, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(

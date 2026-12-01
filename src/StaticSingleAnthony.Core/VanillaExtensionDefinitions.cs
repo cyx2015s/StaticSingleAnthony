@@ -246,6 +246,7 @@ internal static class VanillaExtensionDefinitions
         reg.RegisterCounter(new("plasma_channeled_combat", "本场战斗生成的等离子充能球数", "Plasma Channeled this combat", 1.8, ["defect"]));
         reg.RegisterCounter(new("glass_channeled_combat", "本场战斗生成的玻璃充能球数", "Glass Channeled this combat", 2.5, ["defect"]));
         reg.RegisterCounter(new("prior_attack_hits_target", "本回合此前对该目标造成攻击伤害次数", "prior Attack hits on enemy this turn", 1.5, ["regent"], AllowInSynthesis: false));
+        reg.RegisterCounter(new("osty_creature_attacks_this_turn", "本回合奥斯提的攻击次数", "Osty's attacks this turn", 1.5, ["necrobinder"], AllowInSynthesis: false));
         reg.RegisterCounter(new("osty_attacks_this_turn", "本回合打出的奥斯提攻击牌数", "Osty Attacks played this turn", 1.5, ["necrobinder"], AllowInSynthesis: false));
         reg.RegisterCounter(new("osty_attack_cards_owned", "牌组中奥斯提攻击牌数", "Osty Attack cards you have", 4.0, ["necrobinder"], AllowInSynthesis: false));
         reg.RegisterCounter(new("other_osty_attack_cards_owned", "别的奥斯提攻击牌数", "other Osty Attack cards you have", 3.0, ["necrobinder"], AllowInSynthesis: false));
@@ -272,6 +273,8 @@ internal static class VanillaExtensionDefinitions
         reg.RegisterPredicate(new("cho_or_ki", "“啾”或“叽”", "Cho or Ki", 0.35, ["fool"], CardMatcher: c => c.Shell.CustomKeywords.Contains("cho") || c.Shell.CustomKeywords.Contains("ki"), AllowInSynthesis: false));
         reg.RegisterPredicate(new("melody", "旋律", "Melody", 0.45, ["fool"], CardMatcher: c => c.Shell.CustomKeywords.Contains("wah") || c.Shell.CustomKeywords.Contains("cho") || c.Shell.CustomKeywords.Contains("ki")));
         reg.RegisterPredicate(new("no_replay", "没有重放的", "without Replay", 0.85, AllowInSynthesis: false));
+        reg.RegisterPredicate(new("fixed_energy_cost", "非能量X费", "non-Energy-X", 0.95,
+            CardMatcher: card => !SsaPrelude.HasEnergyCostX(card.Prelude), AllowInSynthesis: false));
         reg.RegisterPredicate(new("zero_cost", "0费", "0-cost", 0.30, CardMatcher: c => c.Shell.Cost == 0 && !c.Shell.HasEnergyCostX));
         reg.RegisterPredicate(new("zero_cost_attack", "0费攻击", "0-cost Attack", 0.18, ["defect"], CardMatcher: c => c.Shell.Type == CardType.Attack && c.Shell.Cost == 0 && !c.Shell.HasEnergyCostX));
         reg.RegisterPredicate(new("non_zero_cost", "耗能不为0的", "non-0-cost", 0.70, ["defect"], CardMatcher: c => c.Shell.Cost != 0 || c.Shell.HasEnergyCostX, AllowInSynthesis: false));
@@ -309,6 +312,10 @@ internal static class VanillaExtensionDefinitions
             [], ExpectedTriggersPerCombat: 1.5, ExpectedTriggersThisTurn: 0.5, AllowInRandomEventSlot: true, AllowedCharacters: ["necrobinder"]));
         reg.RegisterEvent(new("energy_spent", "你每花费能量时", "Whenever you spend Energy",
             [], ExpectedTriggersPerCombat: 6.0, ExpectedTriggersThisTurn: 2.0, AllowInRandomEventSlot: true, AllowedCharacters: ["regent"]));
+        reg.RegisterEvent(new("osty_attacked", "奥斯提攻击后", "After Osty attacks",
+            [], 4, 1, AllowInRandomEventSlot: false, AllowedCharacters: ["necrobinder"]));
+        reg.RegisterEvent(new("self_entered_combat", "此牌进入战斗时", "When this card enters combat",
+            [], 1, 0.25, SupportsPlayerChoice: false, AllowInRandomEventSlot: false));
         reg.RegisterEvent(new("star_gained_or_spent", "每当你花费或获得蓝星时", "Whenever you spend or gain Stars",
             [], ExpectedTriggersPerCombat: 5.0, ExpectedTriggersThisTurn: 1.7, AllowInRandomEventSlot: false, AllowedCharacters: ["regent"]));
         reg.RegisterEvent(new("draw_pile_shuffled", "每当你的抽牌堆洗牌时", "Whenever you shuffle your Draw Pile",
@@ -343,6 +350,7 @@ internal static class VanillaExtensionDefinitions
         reg.RegisterRule(new("silent_first_shiv_bonus", "每回合打出的第一张小刀额外造成{0}点伤害。", "The first Shiv played each turn deals {0} additional damage.", BaseValue: 750, AllowedCharacters: ["silent"], AllowInSynthesis: false));
         reg.RegisterRule(new("silent_played_skills_gain_sly", "当你打出技能牌时，该牌获得奇巧。", "Whenever you play a Skill, it gains Sly.", BaseValue: 1850, AllowedCharacters: ["silent"]));
         reg.RegisterRule(new("silent_well_laid_plans", "在你的回合结束时，不再丢弃你的手牌。", "At the end of your turn, do not discard your hand.", BaseValue: 1950, AllowedCharacters: ["silent"]));
+        reg.RegisterRule(new("ironclad_replay_next_attacks", "本回合接下来打出的{0}张攻击牌各额外打出一次。", "This turn, your next {0} Attack card plays each trigger one additional play.", BaseValue: 1350, ValuePerStack: 400, AllowedCharacters: ["ironclad"], MinRandomAmount: 1, MaxRandomAmount: 1));
         reg.RegisterRule(new("silent_replay_next_skills", "在本回合，你打出的下{0}张技能牌会被额外打出一次。", "The next {0} Skill(s) you play this turn are played twice.", BaseValue: 1350, AllowedCharacters: ["silent"], MinRandomAmount: 1, MaxRandomAmount: 1));
         reg.RegisterRule(new("silent_double_block_this_turn", "本回合你获得的格挡值翻倍。", "Double the Block you gain this turn.", BaseValue: 1450, AllowedCharacters: ["silent"]));
         reg.RegisterRule(new("silent_double_attack_next_turn", "在下个回合，你所有的攻击伤害翻倍。", "Next turn, your Attacks deal double damage.", BaseValue: 1650, AllowedCharacters: ["silent"]));
@@ -359,7 +367,8 @@ internal static class VanillaExtensionDefinitions
         reg.RegisterRule(new("regent_sovereign_blade_block", "君王之剑现在能让你获得{0}点格挡。", "Sovereign Blade now gains {0} Block.", BaseValue: 1150, AllowedCharacters: ["regent"], MinRandomAmount: 4, MaxRandomAmount: 7));
         reg.RegisterRule(new("regent_sovereign_blade_replay", "君王之剑获得重放{0}。", "Sovereign Blade gains Replay {0}.", BaseValue: 1750, AllowedCharacters: ["regent"], MinRandomAmount: 1, MaxRandomAmount: 1));
         reg.RegisterRule(new("regent_royalties_gold", "在战斗结束时，获得{0}金币。", "At the end of combat, gain {0} Gold.", BaseValue: 1200, AllowedCharacters: ["regent"], AllowInSynthesis: false));
-        reg.RegisterRule(new("regent_void_form", "你可以免费打出每回合的前{0}张牌。", "The first {0} cards you play each turn are free to play.", BaseValue: 2600, AllowedCharacters: ["regent"], AllowInSynthesis: false));
+        reg.RegisterRule(new("ironclad_corruption", "本场战斗中，技能牌的耗能变为0。打出技能牌后将其消耗。", "Skills cost 0 Energy this combat. Exhaust each Skill when it finishes playing.", BaseValue: 2600, AllowedCharacters: ["ironclad"], AllowInSynthesis: false));
+        reg.RegisterRule(new("regent_void_form", "你每回合主动打出的前{0}张牌免费，免除固定耗能与固定蓝星费用。", "The first {0} cards you manually play each turn are free, waiving fixed Energy and Star costs.", BaseValue: 2600, AllowedCharacters: ["regent"], AllowInSynthesis: false));
 
         reg.RegisterRule(new("colorless_die_on_unblocked_attack", "如果你在本场战斗中受到未被格挡的攻击伤害，则立刻死亡。", "If you take unblocked attack damage this combat, die.", BaseValue: -1800, AllowInSynthesis: false));
     }

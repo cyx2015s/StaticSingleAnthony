@@ -931,6 +931,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 {
                     CardModKind.DamageDelta or CardModKind.BlockDelta => cnt * amt * 110.0 * lifetimeMult,
                     CardModKind.CostDelta => cnt * (-amt) * 520.0 * lifetimeMult,
+                    CardModKind.MakeFree => cnt * 1050.0 * lifetimeMult,
                     CardModKind.SetCost => cnt * Math.Max(0.0, 2.0 - amt) * 450.0 * lifetimeMult,
                     CardModKind.AddEthereal => -cnt * 120.0,
                     CardModKind.AddRetain => cnt * 240.0 * (mc.Lifetime == CardModLifetime.Combat ? 1.25 : 0.9),

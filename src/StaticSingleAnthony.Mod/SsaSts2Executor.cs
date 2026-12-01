@@ -417,7 +417,7 @@ internal static class SsaSts2Executor
         card.Tags.Contains(tag)
         || (card is SsaCardModel sc && sc.CurrentSsaCard.Shell.CustomKeywords.Any(k => string.Equals(k, keyword, StringComparison.OrdinalIgnoreCase)));
 
-    public static bool MatchesPredicate(CardModel card, string predicateId)
+    public static bool MatchesPredicate(CardModel card, string predicateId, bool useLocalCost = false)
     {
         if (PredicateMatchers.TryGetValue(predicateId, out var matcher))
             return matcher(card);
@@ -458,6 +458,7 @@ internal static class SsaSts2Executor
             "wah_or_cho" => HasCustomTag(card, CardTag.Wah, "wah") || HasCustomTag(card, CardTag.Cho, "cho"),
             "cho_or_ki" => HasCustomTag(card, CardTag.Cho, "cho") || HasCustomTag(card, CardTag.Ki, "ki"),
             "melody" => HasCustomTag(card, CardTag.Wah, "wah") || HasCustomTag(card, CardTag.Cho, "cho") || HasCustomTag(card, CardTag.Ki, "ki"),
+            "fixed_energy_cost" => !card.EnergyCost.CostsX,
             "no_replay" => card.BaseReplayCount == 0,
             "sadness" => card is Sadness,
             "shoot" => HasCustomTag(card, CardTag.Shoot, "shoot") || card is TheShot,
@@ -465,13 +466,13 @@ internal static class SsaSts2Executor
             "curse" => card.Type == StsCardType.Curse,
             "ethereal" => card.Keywords.Contains(StsCardKeyword.Ethereal),
             "soul" => card is Soul,
-            "zero_cost" => card.EnergyCost.GetResolved() == 0 && !card.EnergyCost.CostsX,
-            "zero_cost_attack" => card.Type == StsCardType.Attack && card.EnergyCost.GetResolved() == 0 && !card.EnergyCost.CostsX,
-            "non_zero_cost" => card.EnergyCost.GetResolved() != 0 || card.EnergyCost.CostsX,
+            "zero_cost" => card.EnergyCost.GetWithModifiers(useLocalCost ? CostModifiers.Local : CostModifiers.All) == 0 && !card.EnergyCost.CostsX,
+            "zero_cost_attack" => card.Type == StsCardType.Attack && card.EnergyCost.GetWithModifiers(useLocalCost ? CostModifiers.Local : CostModifiers.All) == 0 && !card.EnergyCost.CostsX,
+            "non_zero_cost" => card.EnergyCost.GetWithModifiers(useLocalCost ? CostModifiers.Local : CostModifiers.All) != 0 || card.EnergyCost.CostsX,
             "rare" => card.Rarity == StsCardRarity.Rare,
             "colorless" => card.Pool is ColorlessCardPool or SsaColorlessCardPool,
             "attack_or_skill" => card.Type is StsCardType.Attack or StsCardType.Skill,
-            "cost_at_least_2" => card.EnergyCost.GetResolved() >= 2,
+            "cost_at_least_2" => card.EnergyCost.GetWithModifiers(useLocalCost ? CostModifiers.Local : CostModifiers.All) >= 2,
             _ => true
         };
     }
@@ -900,7 +901,7 @@ internal static class SsaSts2Executor
         }
         public bool HasOrb(string orbId) => SsaSts2Executor.HasOrb(owner, orbId);
         public IReadOnlyList<CardModel> GetZoneCards(ZoneId zone) => GetPileCards(owner, zone);
-        public bool MatchesPredicate(CardModel card, string predicateId) => SsaSts2Executor.MatchesPredicate(card, predicateId);
+        public bool MatchesPredicate(CardModel card, string predicateId) => SsaSts2Executor.MatchesPredicate(card, predicateId, useLocalCost: true);
         public IReadOnlyList<CardModel> AsCardList(object? val) => SsaSts2Executor.AsCardList(val);
     }
 
@@ -936,12 +937,19 @@ internal static class SsaSts2Executor
         {
             if (!string.Equals(op.EventId, eventId, StringComparison.Ordinal)) continue;
             if (op.ExcludeArmingPlay && eventId == "card_played" && eventCard == cardModel) continue;
-            if (op.RequiredSelfZone is { } reqZone && cardModel.Pile?.Type != ToStsPileType(reqZone))
+            if (!MatchesEventSourceZone(op, cardModel))
                 continue;
 
             var captured = CreateBaseFrameValues(owner, cardModel, eventActor);
             await ExecuteTriggeredBodyAsync(cardModel, ssaCard, op.Body, captured, choiceContext, eventCard, eventActor);
         }
+    }
+
+    internal static bool MatchesEventSourceZone(OnEventOp op, CardModel source)
+    {
+        var pile = source.Pile?.Type;
+        return (op.RequiredSelfZone is not { } required || pile == ToStsPileType(required))
+            && (op.ExcludedSelfZone is not { } excluded || (pile.HasValue && pile != ToStsPileType(excluded)));
     }
 
     public static async Task ExecuteTriggeredBodyAsync(
@@ -1410,6 +1418,9 @@ internal static class SsaSts2Executor
                         : (cnt > 1
                             ? CardFactory.GetDistinctForCombat(owner, poolCards, cnt, owner.RunState.Rng.CombatCardGeneration)
                             : CardFactory.GetForCombat(owner, poolCards, cnt, owner.RunState.Rng.CombatCardGeneration)).ToList();
+                    if (sp.Upgraded)
+                        foreach (var card in generated.Where(card => card.IsUpgradable))
+                            CardCmd.Upgrade(card);
                     values[sp.Result.Name] = generated;
                     break;
                 }
@@ -1422,19 +1433,20 @@ internal static class SsaSts2Executor
                     {
                         values[sfb.Result.Name] = new List<CardModel>();
                     }
-                    else if (cnt >= pool.Count)
+                    else if (cnt >= pool.Count && !sfb.CanSkip)
                     {
                         values[sfb.Result.Name] = pool;
                     }
                     else if (cnt == 1 && pool.Count <= 3)
                     {
-                        var chosen = await CardSelectCmd.FromChooseACardScreen(choiceContext, pool, owner, canSkip: false);
+                        var chosen = await CardSelectCmd.FromChooseACardScreen(choiceContext, pool, owner, canSkip: sfb.CanSkip);
                         values[sfb.Result.Name] = chosen is not null ? [chosen] : new List<CardModel>();
                     }
                     else
                     {
                         var prompt = InferSelectionPrompt(sfb.Result.Name, region.Operations, opIndex + 1, isUpTo: false);
-                        var prefs = new CardSelectorPrefs(prompt, cnt, cnt);
+                        var maximum = Math.Min(cnt, pool.Count);
+                        var prefs = new CardSelectorPrefs(prompt, sfb.CanSkip ? 0 : maximum, maximum);
                         values[sfb.Result.Name] = (await CardSelectCmd.FromSimpleGrid(choiceContext, pool, owner, prefs)).ToList();
                     }
                     break;
@@ -1484,12 +1496,14 @@ internal static class SsaSts2Executor
                 case DrawUntilOp du:
                 {
                     var drawn = new List<CardModel>();
-                    for (var k = 0; k < du.MaxSafetyLimit; k++)
+                    while (du.MaxSafetyLimit is not { } limit || drawn.Count < limit)
                     {
                         var next = await CardPileCmd.Draw(choiceContext, owner);
                         if (next is null) break;
                         drawn.Add(next);
-                        if (MatchesPredicate(next, du.PredicateId)) break;
+                        if (MatchesPredicate(next, du.PredicateId)
+                            || (du.MaxSafetyLimit is null && owner.PlayerCombatState?.Hand.Cards.Count >= CardPile.MaxCardsInHand))
+                            break;
                     }
                     if (du.DrawnResult is not null)
                         values[du.DrawnResult.Name] = drawn;
@@ -1638,6 +1652,17 @@ internal static class SsaSts2Executor
                     }
                     switch (ar.RuleId)
                     {
+                        case "ironclad_corruption":
+                            await PowerCmd.Apply<CorruptionPower>(choiceContext, owner.Creature, 1m, owner.Creature, sourceCard);
+                            break;
+                        case "regent_void_form":
+                            if (amt > 0)
+                                await PowerCmd.Apply<VoidFormPower>(choiceContext, owner.Creature, amt, owner.Creature, sourceCard);
+                            break;
+                        case "ironclad_replay_next_attacks":
+                            if (amt > 0)
+                                await PowerCmd.Apply<OneTwoPunchPower>(choiceContext, owner.Creature, amt, owner.Creature, sourceCard);
+                            break;
                         case "silent_poison_extra_triggers":
                             await PowerCmd.Apply<AccelerantPower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
                             break;
@@ -1691,10 +1716,30 @@ internal static class SsaSts2Executor
 
                 case ModifyCardCostRuleOp mcRule:
                 {
-                    var pwr = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
                     var newCost = EvalStaticInt(mcRule.NewCost, values);
                     int? maxCnt = mcRule.MaxCount is null ? null : Math.Max(0, EvalStaticInt(mcRule.MaxCount, values));
-                    var displayAmt = pwr.ConfigureCostRule(sourceCard, sourceSsaCard, mcRule.PredicateId, newCost, mcRule.Lifetime, maxCnt);
+                    if (maxCnt is <= 0)
+                        break;
+                    if (mcRule.HandOrPlayOnly && mcRule.Lifetime == EventLifetime.Combat && newCost == 0 && maxCnt is { } charges)
+                    {
+                        switch (mcRule.PredicateId)
+                        {
+                            case "attack":
+                                await PowerCmd.Apply<FreeAttackPower>(choiceContext, owner.Creature, charges, owner.Creature, sourceCard);
+                                continue;
+                            case "skill":
+                                await PowerCmd.Apply<FreeSkillPower>(choiceContext, owner.Creature, charges, owner.Creature, sourceCard);
+                                continue;
+                            case "power":
+                                await PowerCmd.Apply<FreePowerPower>(choiceContext, owner.Creature, charges, owner.Creature, sourceCard);
+                                continue;
+                            case "ethereal":
+                                await PowerCmd.Apply<VeilpiercerPower>(choiceContext, owner.Creature, charges, owner.Creature, sourceCard);
+                                continue;
+                        }
+                    }
+                    var pwr = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
+                    var displayAmt = pwr.ConfigureCostRule(sourceCard, sourceSsaCard, mcRule.PredicateId, newCost, mcRule.Lifetime, maxCnt, mcRule.HandOrPlayOnly);
                     await PowerCmd.Apply(choiceContext, pwr, owner.Creature, displayAmt, owner.Creature, sourceCard);
                     break;
                 }
@@ -2364,6 +2409,9 @@ internal static class SsaSts2Executor
 
         switch (id)
         {
+            case "end_turn":
+                PlayerCmd.EndTurn(owner, canBackOut: false);
+                break;
             case "remove_block_and_artifact":
                 if (tgt is not null)
                 {
@@ -2704,18 +2752,28 @@ internal static class SsaSts2Executor
             card.BaseReplayCount += amount;
             return;
         }
+        switch (kind)
+        {
+            case CardModKind.MakeFree:
+                if (lifetime == CardModLifetime.ThisTurn) card.SetToFreeThisTurn();
+                else card.SetToFreeThisCombat();
+                return;
+            case CardModKind.SetCost:
+                if (lifetime == CardModLifetime.ThisTurn) card.EnergyCost.SetThisTurn(Math.Max(0, amount));
+                else card.EnergyCost.SetThisCombat(Math.Max(0, amount));
+                return;
+            case CardModKind.CostDelta:
+                if (lifetime == CardModLifetime.ThisTurn) card.EnergyCost.AddThisTurn(amount);
+                else card.EnergyCost.AddThisCombat(amount);
+                return;
+        }
+
         if (card is SsaCardModel sc)
         {
             var cur = sc.CurrentSsaCard;
             var updated = cur;
             switch (kind)
             {
-                case CardModKind.CostDelta:
-                    _ = SsaPrelude.TryRewriteFixedEnergyCost(cur, c => c + amount, out updated);
-                    break;
-                case CardModKind.SetCost:
-                    _ = SsaPrelude.TryRewriteFixedEnergyCost(cur, _ => amount, out updated);
-                    break;
                 case CardModKind.DamageDelta:
                     updated = cur with { Body = RewriteDamageDelta(cur.Body, amount) };
                     break;
@@ -2768,17 +2826,7 @@ internal static class SsaSts2Executor
             return;
         }
 
-        if (kind == CardModKind.SetCost)
-        {
-            if (lifetime == CardModLifetime.ThisTurn) card.EnergyCost.SetThisTurn(Math.Max(0, amount));
-            else card.EnergyCost.SetThisCombat(Math.Max(0, amount));
-        }
-        else if (kind == CardModKind.CostDelta)
-        {
-            if (lifetime == CardModLifetime.ThisTurn) card.EnergyCost.AddThisTurn(amount);
-            else card.EnergyCost.AddThisCombat(amount);
-        }
-        else if (kind == CardModKind.AddEthereal && !card.Keywords.Contains(StsCardKeyword.Retain))
+        if (kind == CardModKind.AddEthereal && !card.Keywords.Contains(StsCardKeyword.Retain))
         {
             CardCmd.ApplyKeyword(card, StsCardKeyword.Ethereal);
         }
@@ -2976,8 +3024,8 @@ internal static class SsaSts2Executor
                 .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner && e.CardPlay.Card.Tags.Contains(CardTag.Cho)),
             "melody_ki_played_this_turn" => history.CardPlaysFinished
                 .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner && e.CardPlay.Card.Tags.Contains(CardTag.Ki)),
-            "cards_with_strike_tag_or_name" => CardPile.GetCards(owner, PileType.Hand, PileType.Draw, PileType.Discard, PileType.Play)
-                .Count(c => MatchesPredicate(c, "strike")),
+            "cards_with_strike_tag_or_name" => owner.PlayerCombatState?.AllCards
+                .Count(c => c.Tags.Contains(CardTag.Strike)) ?? 0,
             "cards_drawn_this_combat" => history.Entries.OfType<CardDrawnEntry>()
                 .Count(e => e.Card.Owner == owner),
             "cards_drawn_this_turn" => history.Entries.OfType<CardDrawnEntry>()
@@ -3003,6 +3051,9 @@ internal static class SsaSts2Executor
                 .Count(e => (e.Creator ?? e.Card.Owner) == owner && e.Card is Sadness),
             "deck_cho_or_ki_count" => owner.PlayerCombatState?.AllCards
                 .Count(c => c.Tags.Contains(CardTag.Cho) || c.Tags.Contains(CardTag.Ki)) ?? 0,
+            "osty_creature_attacks_this_turn" => owner.Osty is { } osty
+                ? history.Entries.OfType<CreatureAttackedEntry>().Count(e => e.Actor == osty && e.HappenedThisTurn(combatState))
+                : 0,
             "osty_attacks_this_turn" => history.CardPlaysFinished
                 .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner && IsOstyAttackModel(e.CardPlay.Card)),
             "osty_attack_cards_owned" => owner.PlayerCombatState?.AllCards

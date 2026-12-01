@@ -1,6 +1,7 @@
 using System.Reflection;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Commands.Builders;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
@@ -56,19 +57,7 @@ public abstract class SsaCardModel : CardModel
         if (lifetime == CardModLifetime.ThisTurn)
             _turnModifiedCard = modified;
         else
-        {
             _combatModifiedCard = modified;
-            if (_turnModifiedCard is not null && SsaPrelude.TryMatchFixedEnergyCost(modified.Prelude, out var combatCost))
-                _ = SsaPrelude.TryRewriteFixedEnergyCost(_turnModifiedCard, _ => combatCost, out _turnModifiedCard);
-        }
-        var nextCost = SsaPrelude.GetDisplayEnergyCost(modified);
-        if (!HasEnergyCostX && nextCost >= 0 && nextCost != EnergyCost.GetWithModifiers(CostModifiers.All))
-        {
-            if (lifetime == CardModLifetime.ThisTurn)
-                EnergyCost.SetThisTurn(nextCost);
-            else
-                EnergyCost.SetThisCombat(nextCost);
-        }
     }
 
     internal void ResetCachedShellProperties()
@@ -741,6 +730,16 @@ public abstract class SsaCardModel : CardModel
             _turnModifiedCard = null;
         return Task.CompletedTask;
     }
+
+    public override Task AfterCardEnteredCombat(CardModel card) =>
+        card == this
+            ? SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "self_entered_combat", new ThrowingPlayerChoiceContext(), eventCard: card)
+            : Task.CompletedTask;
+
+    public override Task AfterAttack(PlayerChoiceContext choiceContext, AttackCommand command) =>
+        Owner?.Osty is { } osty && command.Attacker == osty
+            ? SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "osty_attacked", choiceContext)
+            : Task.CompletedTask;
 
     public override async Task AfterCardPlayed(PlayerChoiceContext choiceContext, CardPlay cardPlay)
     {

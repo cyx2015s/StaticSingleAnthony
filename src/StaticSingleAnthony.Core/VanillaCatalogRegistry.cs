@@ -33,6 +33,11 @@ public static class VanillaCatalogRegistry
 
     private static readonly Dictionary<string, VanillaCardEntry> ByCardId = BuildByCardId();
 
+    private static readonly IReadOnlyDictionary<string, SsaCard> ReviewedUpgrades = BuildReviewedUpgrades();
+
+    public static bool TryGetReviewedUpgrade(SsaCard baseCard, out SsaCard upgraded) =>
+        ReviewedUpgrades.TryGetValue(baseCard.Shell.Id, out upgraded!);
+
     public static IReadOnlyList<VanillaCardEntry> AllEntries => AllEntriesValue;
 
     public static IReadOnlyList<SsaCard> GetByCharacter(string characterId) =>
@@ -44,7 +49,7 @@ public static class VanillaCatalogRegistry
     public static bool TryGetByModelEntry(string modelEntry, out VanillaCardEntry entry)
     {
         var pascal = ToPascalCase(modelEntry);
-        if (ByCardId.TryGetValue(pascal, out entry!)) return true;
+        if (ByCardId.TryGetValue(pascal, out entry!) || ByCardId.TryGetValue(pascal + "Card", out entry!)) return true;
         entry = null!;
         return false;
     }
@@ -76,6 +81,109 @@ public static class VanillaCatalogRegistry
         var parts = modelEntry.Split('_', StringSplitOptions.RemoveEmptyEntries);
         return string.Concat(parts.Select(p =>
             char.ToUpperInvariant(p[0]) + (p.Length > 1 ? p[1..].ToLowerInvariant() : "")));
+    }
+
+    private static IReadOnlyDictionary<string, SsaCard> BuildReviewedUpgrades()
+    {
+        var reviewed = IroncladCatalog.BuildReviewedUpgradePairs(Ironclad)
+            .ToDictionary(pair => pair.Base.Shell.Id, pair => pair.Upgraded, StringComparer.Ordinal);
+        foreach (var entry in AllEntriesValue)
+        {
+            var card = entry.Card;
+            var id = card.Shell.Id;
+            if (reviewed.ContainsKey(id))
+                continue;
+
+            if (card.Shell.Rarity == CardRarity.Basic
+                && card.Body.Operations is [DealDamageOp { Amount: IntExpr.Const { Value: 6 } } strike]
+                && entry.CardId.StartsWith("Strike", StringComparison.Ordinal))
+            {
+                reviewed.Add(id, RewriteBody(card, _ => strike with { Amount = new IntExpr.Const(9) }));
+                continue;
+            }
+            if (card.Shell.Rarity == CardRarity.Basic
+                && card.Body.Operations is [GainBlockOp { Amount: IntExpr.Const { Value: 5 } } defend]
+                && entry.CardId.StartsWith("Defend", StringComparison.Ordinal))
+            {
+                reviewed.Add(id, RewriteBody(card, _ => defend with { Amount = new IntExpr.Const(8) }));
+                continue;
+            }
+
+            var upgraded = id switch
+            {
+                "Ironclad/Havoc" or "Defect/Zap" or "Defect/Dualcast" or "Colorless/Automation"
+                    or "Ironclad/InfernalBlade" or "Defect/WhiteNoise" or "Fool/BlotOutTheSky"
+                    when SsaPrelude.TryRewriteFixedEnergyCost(card, _ => 0, out var free) => free,
+                "Silent/BulletTime" when SsaPrelude.TryRewriteFixedEnergyCost(card, _ => 2, out var cheaper) => cheaper,
+                "Ironclad/Unrelenting" or "Silent/Pounce" or "Defect/Synthesis" => WithDamage(card, 20),
+                "Defect/AdaptiveStrike" => WithDamage(card, 23),
+                "Defect/MomentumStrike" => WithDamage(card, 15),
+                "Necrobinder/Veilpiercer" => WithDamage(card, 13),
+                "Necrobinder/Flatten" => RewriteBody(card, op => op is CustomOp damage
+                    ? damage with { IntArgs = new Dictionary<string, IntExpr>(damage.IntArgs) { ["amount"] = new IntExpr.Const(16) } }
+                    : op),
+                "Regent/VoidForm" => card with
+                {
+                    Shell = card.Shell with { Keywords = card.Shell.Keywords.Where(k => k != CardKeyword.Ethereal).ToArray() }
+                },
+                "Colorless/Splash" => RewriteBody(card, op => op is SamplePoolOp sample ? sample with { Upgraded = true } : op),
+                "Ironclad/BloodWall" => RewriteBody(card, op =>
+                    op is GainBlockOp block ? block with { Amount = new IntExpr.Const(20) } : op),
+                "Ironclad/OneTwoPunch" => RewriteBody(card, op =>
+                    op is ApplyRuleOp rule ? rule with { Amount = new IntExpr.Const(2) } : op),
+                "Ironclad/Pillage" or "Regent/MakeItSo" => RewriteBody(card, op =>
+                    op is DealDamageOp damage ? damage with { Amount = new IntExpr.Const(9) } : op),
+                "Ironclad/PerfectedStrike" or "Fool/WahSymphony" => RewriteBody(card, op =>
+                    op is RatioScaleOp scale ? scale with { Multiplier = id == "Ironclad/PerfectedStrike" ? 3 : 6 } : op),
+                "Ironclad/Cinder" => RewriteBody(card, op =>
+                    op is DealDamageOp damage ? damage with { Amount = new IntExpr.Const(24) } : op),
+                "Silent/Neutralize" => RewriteBody(card, op => op switch
+                {
+                    DealDamageOp damage => damage with { Amount = new IntExpr.Const(4) },
+                    ModifyPowerOp weak => weak with { Amount = new IntExpr.Const(2) },
+                    _ => op
+                }),
+                "Silent/Survivor" => RewriteBody(card, op =>
+                    op is GainBlockOp block ? block with { Amount = new IntExpr.Const(11) } : op),
+                "Fool/WahChoKi" => RewriteBody(card, op => op switch
+                {
+                    DealDamageOp damage => damage with { Amount = new IntExpr.Const(10) },
+                    GainBlockOp block => block with { Amount = new IntExpr.Const(10) },
+                    DrawCardsOp draw => draw with { Count = new IntExpr.Const(2) },
+                    _ => op
+                }),
+                "Colorless/DarkShackles" => RewriteBody(card, op =>
+                    op is ModifyPowerOp power ? power with { Amount = new IntExpr.Const(15) } : op),
+                "Colorless/DramaticEntrance" => RewriteBody(card, op =>
+                    op is DealDamageOp damage ? damage with { Amount = new IntExpr.Const(15) } : op),
+                "Colorless/Panache" => RewriteBody(card, op => op is OnEventOp ev
+                    ? ev with
+                    {
+                        Body = RewriteRegion(ev.Body, child => child is IfOp trigger
+                            ? trigger with { Then = RewriteRegion(trigger.Then, payoff =>
+                                payoff is DealDamageOp damage ? damage with { Amount = new IntExpr.Const(14) } : payoff) }
+                            : child)
+                    }
+                    : op),
+                "Colorless/Discovery" => card with
+                {
+                    Shell = card.Shell with { Keywords = card.Shell.Keywords.Where(k => k != CardKeyword.Exhaust).ToArray() }
+                },
+                _ => null
+            };
+            if (upgraded is not null)
+                reviewed.Add(id, upgraded);
+        }
+        return reviewed;
+
+        static SsaCard WithDamage(SsaCard card, int amount) =>
+            RewriteBody(card, op => op is DealDamageOp damage ? damage with { Amount = new IntExpr.Const(amount) } : op);
+
+        static SsaCard RewriteBody(SsaCard card, Func<SsaOp, SsaOp> rewrite) =>
+            card with { Body = RewriteRegion(card.Body, rewrite) };
+
+        static SsaRegion RewriteRegion(SsaRegion region, Func<SsaOp, SsaOp> rewrite) =>
+            region with { Operations = region.Operations.Select(rewrite).ToArray() };
     }
 
     private static IReadOnlyList<VanillaCardEntry> BuildAllEntries()

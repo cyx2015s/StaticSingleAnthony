@@ -194,9 +194,13 @@ public static class NecrobinderCatalog
             Atk("Flatten", "重压", "Flatten", 2, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 VanillaOp("osty_damage", 12, target: tgt, isDamage: true)),
                 passives: SsaRegion.FromOps(
-                    new QueryCounterOp("osty_attacks_this_turn", st),
-                    new CompareIntOp(V(st), CompareOp.GreaterThan, C(0, false), cond),
-                    new ConditionalCostModOp(cond, C(0, false), SetAbsolute: true))),
+                    new OnEventOp("osty_attacked", EventLifetime.WhileInZone, SsaRegion.FromOps(
+                        new ModifyCardOp(SelfCard, CardModKind.SetCost, C(0, false), CardModLifetime.ThisTurn))),
+                    new OnEventOp("self_entered_combat", EventLifetime.WhileInZone, SsaRegion.FromOps(
+                        new QueryCounterOp("osty_creature_attacks_this_turn", st),
+                        new CompareIntOp(V(st), CompareOp.GreaterThan, C(0, false), cond),
+                        new IfOp(cond, SsaRegion.FromOps(
+                            new ModifyCardOp(SelfCard, CardModKind.SetCost, C(0, false), CardModLifetime.ThisTurn))))))),
 
             Pwr("ForbiddenGrimoire", "禁忌魔典", "Forbidden Grimoire", 2, CardRarity.Ancient, () => SsaRegion.FromOps(
                 new ApplyRuleOp("necro_forbidden_grimoire")), [CardKeyword.Eternal]),
@@ -444,7 +448,7 @@ public static class NecrobinderCatalog
 
             Atk("Veilpiercer", "刺破帷幕", "Veilpiercer", 1, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(10), C(1, false), DamageProps.Powered),
-                new ModifyCardCostRuleOp("ethereal", C(0, false), EventLifetime.Combat, C(1, false)))),
+                new ModifyCardCostRuleOp("ethereal", C(0, false), EventLifetime.Combat, C(1, false), HandOrPlayOnly: true))),
 
             Skl("Wisp", "鬼火", "Wisp", 0, CardRarity.Common, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainResourceOp("energy", C(1))), [CardKeyword.Exhaust])

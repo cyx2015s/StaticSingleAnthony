@@ -74,7 +74,7 @@ public static class FoolCatalog
 
             Skl("BlotOutTheSky", "遮天蔽日", "Blot out the Sky", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new SamplePoolOp("current_character_pool", C(1, false), "shoot", bag),
-                new ModifyCardOp(bag, CardModKind.SetCost, C(0, false), CardModLifetime.ThisTurn),
+                new ModifyCardOp(bag, CardModKind.MakeFree, C(0, false), CardModLifetime.ThisTurn),
                 new MoveCardsOp(bag, ZoneId.Hand)), [CardKeyword.Exhaust]),
 
             Skl("Bounce", "弹跳", "Bounce", 1, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(

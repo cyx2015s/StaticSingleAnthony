@@ -100,8 +100,9 @@ public static class SilentCatalog
                 new IfOp(cond, SsaRegion.FromOps(new ModifyPowerOp(tgt, "poison", C(9)))))),
 
             Skl("BulletTime", "子弹时间", "Bullet Time", 3, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
-                new TurnActionLimitOp(TurnActionKind.CardDraw, C(0, false), EventLifetime.ThisTurn),
-                new ModifyCardCostRuleOp("any", C(0, false), EventLifetime.ThisTurn))),
+                new FilterZoneOp(ZoneId.Hand, "fixed_energy_cost", bag),
+                new ModifyCardOp(bag, CardModKind.MakeFree, C(0, false), CardModLifetime.ThisTurn),
+                new TurnActionLimitOp(TurnActionKind.CardDraw, C(0, false), EventLifetime.ThisTurn))),
 
             Skl("Burst", "爆发", "Burst", 1, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
                 new ApplyRuleOp("silent_replay_next_skills", C(1)))),
@@ -290,7 +291,7 @@ public static class SilentCatalog
 
             Atk("Pounce", "猛扑", "Pounce", 2, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(14), C(1, false), DamageProps.Powered),
-                new ModifyCardCostRuleOp("skill", C(0, false), EventLifetime.Combat, C(1, false)))),
+                new ModifyCardCostRuleOp("skill", C(0, false), EventLifetime.Combat, C(1, false), HandOrPlayOnly: true))),
 
             Atk("PreciseCut", "精确切击", "Precise Cut", 0, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new QueryStatOp(Player, "other_cards_in_hand", cnt),

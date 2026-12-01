@@ -19,6 +19,9 @@ public sealed class MockCardInstance
     public ZoneId CurrentZone { get; set; }
     public bool Upgraded { get; set; }
     public int BaseReplayCount { get; set; }
+    internal List<MockEnergyCostModifier> EnergyCostModifiers { get; } = [];
+    internal bool FreeStarsThisTurn { get; set; }
+    internal bool FreeStarsThisCombat { get; set; }
 
     public MockCardInstance(SsaCard definition, ZoneId zone = ZoneId.Hand)
     {
@@ -28,6 +31,8 @@ public sealed class MockCardInstance
 
     public override string ToString() => $"{CurrentCardDefinition.Shell.ChineseTitle}#{InstanceId}({CurrentZone})";
 }
+
+internal sealed record MockEnergyCostModifier(int Amount, bool Absolute, CardModLifetime Lifetime, bool ExpiresOnPlay = false);
 
 public sealed class MockActor(string name, int hp, int maxHp)
 {
@@ -180,9 +185,11 @@ public sealed class ArmedEventListener(
     public int ArmedByPlayId { get; } = armedByPlayId;
     public bool ExcludeArmingPlay { get; } = excludeArmingPlay;
     public ZoneId? RequiredSelfZone { get; } = requiredSelfZone;
+    public ZoneId? ExcludedSelfZone { get; init; }
     public PowerAlgebraKind Algebra { get; } = algebra;
     public string GroupKey { get; } = groupKey;
     public Dictionary<string, int> InstanceState { get; } = new(StringComparer.Ordinal);
+    public IReadOnlyList<string> TurnEndResetSlots { get; init; } = [];
     public Dictionary<string, int> InitialState { get; } = new(StringComparer.Ordinal);
 }
 
@@ -190,8 +197,10 @@ public sealed class ActiveCardCostRule(
     string predicateId,
     int newCost,
     EventLifetime lifetime,
-    int? remainingCount)
+    int? remainingCount,
+    bool handOrPlayOnly = false)
 {
+    public bool HandOrPlayOnly { get; } = handOrPlayOnly;
     public string PredicateId { get; } = predicateId;
     public int NewCost { get; } = newCost;
     public EventLifetime Lifetime { get; } = lifetime;
@@ -220,9 +229,13 @@ public sealed class MockCombatState
     public MockPlayer Player { get; } = new();
     public List<MockActor> Enemies { get; } = [];
     public List<ArmedEventListener> Listeners { get; } = [];
+    internal List<MockCardInstance> PlayingCards { get; } = [];
     public HashSet<int> ArmedPassiveInstanceIds { get; } = [];
     public HashSet<string> ActiveRules { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, int> RuleAmounts { get; } = new(StringComparer.Ordinal);
+    internal int VoidFormPlaysRemaining { get; set; }
+    internal bool EndTurnRequested { get; set; }
+    public bool PlayerTurnEnded { get; internal set; }
     public List<ActiveCardCostRule> CardCostRules { get; } = [];
     public List<ActiveDamageMultiplierRule> DamageMultiplierRules { get; } = [];
     public List<ActiveTurnCardMultiplierRule> TurnCardMultiplierRules { get; } = [];
@@ -293,7 +306,7 @@ public sealed class MockCombatState
             (MelodyWahPlayedThisTurn > 0 ? 1 : 0)
             + (MelodyChoPlayedThisTurn > 0 ? 1 : 0)
             + (MelodyKiPlayedThisTurn > 0 ? 1 : 0),
-        "cards_with_strike_tag_or_name" => AllDeckZones().Count(IsStrikeCard),
+        "cards_with_strike_tag_or_name" => AllDeckZones().Concat(Player.Exhaust).Concat(PlayingCards).Distinct().Count(IsStrikeCard),
         "cards_drawn_this_combat" => CardsDrawnThisCombat,
         "cards_drawn_this_turn" => CardsDrawnThisTurn,
         "cards_played_combat" => CardsPlayedCombat,
@@ -305,8 +318,9 @@ public sealed class MockCombatState
             OrbsChanneledCombat.GetValueOrDefault(cid[..^"_channeled_combat".Length]),
         "enemies_count" => Enemies.Count(e => e.IsAlive),
         "sadness_generated_combat" => CardsGeneratedCombat,
-        "deck_cho_or_ki_count" => AllDeckZones().Count(c => HasKeywordTag(c, "cho") || HasKeywordTag(c, "ki")),
-        "osty_attacks_this_turn" => OstyAttacksThisTurn,
+        "deck_cho_or_ki_count" => AllDeckZones().Concat(Player.Exhaust).Concat(PlayingCards).Distinct()
+            .Count(c => c.CurrentCardDefinition.Shell.CustomKeywords.Any(keyword => keyword is "cho" or "ki")),
+        "osty_attacks_this_turn" or "osty_creature_attacks_this_turn" => OstyAttacksThisTurn,
         "osty_attack_cards_owned" => AllDeckZones().Count(c => IsOstyAttackCard(c.CurrentCardDefinition)),
         "other_osty_attack_cards_owned" => Math.Max(0, AllDeckZones().Count(c => IsOstyAttackCard(c.CurrentCardDefinition)) - 1),
         _ => 0

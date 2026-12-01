@@ -82,8 +82,8 @@ public static class ColorlessCatalog
 
             Skl("Discovery", "发现", "Discovery", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new SamplePoolOp("current_character_pool", C(3, false), "any", toks),
-                new SelectFromBagOp(toks, C(1, false), sel),
-                new ModifyCardOp(sel, CardModKind.SetCost, C(0, false), CardModLifetime.ThisTurn),
+                new SelectFromBagOp(toks, C(1, false), sel, CanSkip: true),
+                new ModifyCardOp(sel, CardModKind.MakeFree, C(0, false), CardModLifetime.ThisTurn),
                 new MoveCardsOp(sel, ZoneId.Hand)), [CardKeyword.Exhaust]),
 
             Atk("DramaticEntrance", "闪亮登场", "Dramatic Entrance", 0, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
@@ -183,7 +183,7 @@ public static class ColorlessCatalog
                     new IfOp(cond,
                         SsaRegion.FromOps(new WriteStateOp("countdown", C(5, false)), new DealDamageOp(AllEnemies, C(10), C(1, false), DamageProps.Unpowered)),
                         SsaRegion.FromOps(new WriteStateOp("countdown", V(next))))),
-                    StateSlots: [new("countdown", SsaType.Int, C(5, false), ExposedAsAmount: true)]))),
+                    StateSlots: [new("countdown", SsaType.Int, C(5, false), ExposedAsAmount: true, ResetAtTurnEnd: true)]))),
 
             Skl("PanicButton", "应急按钮", "Panic Button", 0, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(30), DamageProps.Powered),
@@ -258,8 +258,8 @@ public static class ColorlessCatalog
 
             Skl("Splash", "飞溅", "Splash", 1, CardRarity.Rare, TargetMode.Other, _ => SsaRegion.FromOps(
                 new SamplePoolOp("other_character_pool", C(3, false), "attack", toks),
-                new SelectFromBagOp(toks, C(1, false), sel),
-                new ModifyCardOp(sel, CardModKind.SetCost, C(0, false), CardModLifetime.ThisTurn),
+                new SelectFromBagOp(toks, C(1, false), sel, CanSkip: true),
+                new ModifyCardOp(sel, CardModKind.MakeFree, C(0, false), CardModLifetime.ThisTurn),
                 new MoveCardsOp(sel, ZoneId.Hand))),
 
             Pwr("Stratagem", "计策", "Stratagem", 1, CardRarity.Uncommon, () => SsaRegion.FromOps(

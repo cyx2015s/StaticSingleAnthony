@@ -124,7 +124,8 @@ public enum CardModKind
     AddEthereal,
     AddRetain,
     AddSly,
-    AddReplay
+    AddReplay,
+    MakeFree
 }
 
 public enum CardModLifetime
@@ -171,7 +172,8 @@ public sealed record PowerStateSlot(
     string Name,
     SsaType Type,
     IntExpr? InitialInt = null,
-    bool ExposedAsAmount = false);
+    bool ExposedAsAmount = false,
+    bool ResetAtTurnEnd = false);
 
 /// <summary>
 /// General-purpose, mod-extensible pre-play secondary cost commitment (e.g. optional Kicker, Ninjutsu N, Ninjutsu X).

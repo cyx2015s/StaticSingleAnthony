@@ -96,6 +96,7 @@ public static class SsaIrFormatter
                 {
                     var extras = new List<string> { ev.Lifetime.ToString() };
                     if (ev.RequiredSelfZone is { } rz) extras.Add($"zone={rz}");
+                    if (ev.ExcludedSelfZone is { } ez) extras.Add($"excluded_zone={ez}");
                     if (ev.StateSlots is { Count: > 0 } slots)
                     {
                         var slotStr = string.Join(",", slots.Select(s => $"{s.Name}={FmtInt(s.InitialInt)}"));

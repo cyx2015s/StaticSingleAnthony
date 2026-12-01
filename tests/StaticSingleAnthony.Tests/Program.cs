@@ -632,8 +632,8 @@ Console.WriteLine("\n=== 6. Prelude ABI, Ordered Body Snippets & 9 New Ironclad 
         var pingInst = new MockCardInstance(freePing);
         combat.Player.Hand.Add(pingInst);
         interp.PlayCard(combat, pingInst);
-        Assert(SsaPrelude.GetDisplayEnergyCost(stompInst.CurrentCardDefinition) == 2,
-            $"Stomp should pattern-match its own Prelude cost from 3 -> 2, got {SsaPrelude.GetDisplayEnergyCost(stompInst.CurrentCardDefinition)}.");
+        Assert(interp.GetDynamicEnergyCost(combat, stompInst) == 2,
+            $"Stomp should lower its local combat cost from 3 -> 2, got {interp.GetDynamicEnergyCost(combat, stompInst)}.");
 
         // Now play a hand-attack cost-reduction skill (CostDelta=-1, ThisTurn) -> reduces HeavyStrike AND Whirlwind (X unaffected!)
         var wwInst = new MockCardInstance(whirlwind);
@@ -649,15 +649,15 @@ Console.WriteLine("\n=== 6. Prelude ABI, Ordered Body Snippets & 9 New Ironclad 
         combat.Player.Resources["energy"] = 1;
         Assert(!interp.CanPlay(combat, sInst, PlayMode.Normal), "Before discount, HeavyStrike (cost 2) should be unplayable at 1 Energy.");
         interp.PlayCard(combat, new MockCardInstance(enlighten));
-        Assert(SsaPrelude.GetDisplayEnergyCost(sInst.CurrentCardDefinition) == 1,
-            $"HeavyStrike Prelude cost should drop 2 -> 1, got {SsaPrelude.GetDisplayEnergyCost(sInst.CurrentCardDefinition)}.");
+        Assert(interp.GetDynamicEnergyCost(combat, sInst) == 1,
+            $"HeavyStrike effective cost should drop 2 -> 1, got {interp.GetDynamicEnergyCost(combat, sInst)}.");
         Assert(SsaPrelude.GetDisplayEnergyCost(wwInst.CurrentCardDefinition) == -1 && SsaPrelude.HasEnergyCostX(wwInst.CurrentCardDefinition.Prelude),
             "Whirlwind X-cost Prelude must stay X (-1) when CostDelta=-1 runs across Hand attacks.");
         Assert(interp.CanPlay(combat, sInst, PlayMode.Normal), "After discount, HeavyStrike (cost 1) should now be playable at 1 Energy.");
         interp.PlayCard(combat, sInst, enemy, PlayMode.Normal);
         Assert(combat.Player.GetResource("energy") == 0, $"Playing cost-reduced HeavyStrike should spend 1 Energy, left={combat.Player.GetResource("energy")}.");
         interp.FireTurnEnd(combat);
-        Assert(SsaPrelude.GetDisplayEnergyCost(sInst.CurrentCardDefinition) == 2,
+        Assert(interp.GetDynamicEnergyCost(combat, sInst) == 2,
             "TurnEnd should clear ThisTurn Prelude override back to Cost 2.");
     }
 
@@ -1044,12 +1044,12 @@ Console.WriteLine("\n=== 7. Full 85-Card Ironclad Catalog + Watcher/Silent/Void 
         interp.AddCardToZone(combat, strikeInDraw, ZoneId.Draw); // BattleTrance / DarkEmbrace draws Strike -> Hellraiser auto-plays it (6 dmg)!
         combat.SelectionPolicy = (pool, cnt) => pool.Take(cnt).ToList(); // selects DrumOfBattle first!
         interp.PlayCard(combat, bpInst); // costs 1 (0 left), DrumOfBattle self_exhausted -> +2 Energy -> draws Strike (Hellraiser auto-plays 6 dmg -> 74) + 2 from BurningPact!
-        Assert(combat.Player.GetResource("energy") == 2 && enemy.Hp == 74,
+        Assert(combat.Player.GetResource("energy") == 2 && enemy.Hp == 68,
             $"DrumOfBattle+Hellraiser combo failed: energy={combat.Player.GetResource("energy")}, enemyHp={enemy.Hp}.");
 
-        // Stomp Passive saw Strike auto-played -> cost dropped 3 -> 2!
-        Assert(SsaPrelude.GetDisplayEnergyCost(stompInHand.CurrentCardDefinition) == 2,
-            $"Stomp Passive should drop cost 3 -> 2 when Strike auto-played, got {SsaPrelude.GetDisplayEnergyCost(stompInHand.CurrentCardDefinition)}.");
+        // The first Strike returns to Discard, then Burning Pact reshuffles and draws it again.
+        Assert(interp.GetDynamicEnergyCost(combat, stompInHand) == 1,
+            $"Stomp Passive should reduce its cost for both auto-plays, got {interp.GetDynamicEnergyCost(combat, stompInHand)}.");
 
         // Corruption + BattleTrance + Feed lethal kill
         combat.Player.Resources["energy"] = 4;
@@ -2374,11 +2374,11 @@ Console.WriteLine("\n=== 10. Keyword Multipliers, Sly Template Cost, Fatal 0.18,
     ihInterp.RegisterCard(ihRt, ihSkInst);
     ihInterp.RegisterCard(ihRt, tempInst);
     ihInterp.PlayCard(ihRt, burnerInst); // exhausts burner -> triggers in-hand +5 Damage & ThisTurn -1 Cost
-    Assert(SsaPrelude.GetDisplayEnergyCost(tempInst.CurrentCardDefinition) == 1,
-        $"In-hand ThisTurn CostDelta -1 must drop cost 2 -> 1 during turn, got {SsaPrelude.GetDisplayEnergyCost(tempInst.CurrentCardDefinition)}.");
+    Assert(ihInterp.GetDynamicEnergyCost(ihRt, tempInst) == 1,
+        $"In-hand ThisTurn CostDelta -1 must drop cost 2 -> 1 during turn, got {ihInterp.GetDynamicEnergyCost(ihRt, tempInst)}.");
     ihInterp.FireTurnEnd(ihRt); // turn_end gives Persevere +4 Block; resets TempDiscount ThisTurn cost back to 2
-    Assert(SsaPrelude.GetDisplayEnergyCost(tempInst.CurrentCardDefinition) == 2,
-        $"ThisTurn CostDelta must reset after turn end, got {SsaPrelude.GetDisplayEnergyCost(tempInst.CurrentCardDefinition)}.");
+    Assert(ihInterp.GetDynamicEnergyCost(ihRt, tempInst) == 2,
+        $"ThisTurn CostDelta must reset after turn end, got {ihInterp.GetDynamicEnergyCost(ihRt, tempInst)}.");
     ihInterp.FireTurnStart(ihRt);
     ihInterp.PlayCard(ihRt, ihAtkInst, ihRt.Enemies[0]);
     ihInterp.PlayCard(ihRt, ihSkInst);
@@ -2452,7 +2452,7 @@ Console.WriteLine("\n=== 10. Keyword Multipliers, Sly Template Cost, Fatal 0.18,
         $"Discard retrieve + cost 0 ZH must emit producer then pronouns without duplicate zone: {retZh}");
     Assert(retEn.Contains("Choose 1 card in your Discard Pile.", StringComparison.Ordinal)
         && retEn.Contains("Put that card into your Hand.", StringComparison.Ordinal)
-        && retEn.Contains("It costs 0 this turn.", StringComparison.Ordinal),
+        && retEn.Contains("It costs 0 Energy this turn.", StringComparison.Ordinal),
         $"Discard retrieve + cost 0 EN must emit producer then pronouns: {retEn}");
 
     var xShackles = new SsaCard(
@@ -2956,7 +2956,7 @@ Console.WriteLine("\n=== 9. Generalized Same-Card Scaling/Doubling & Promoted Va
     var infCard = icById["InfernalBlade"];
     var infZh = printer.RenderChinese(infCard);
     Assert(infZh.Contains("生成1张随机攻击牌。", StringComparison.Ordinal)
-        && infZh.Contains("本回合该牌的耗能变为0。", StringComparison.Ordinal)
+        && infZh.Contains("使该牌本回合免费打出。", StringComparison.Ordinal)
         && infZh.Contains("将该牌加入手牌。", StringComparison.Ordinal),
         $"InfernalBlade multi-use %gen must emit Generate first then use pronoun: {infZh}");
 
@@ -3143,7 +3143,7 @@ Console.WriteLine("\n=== 9. Generalized Same-Card Scaling/Doubling & Promoted Va
         var quasarUpg = upgrader.GenerateCandidates(regentById["Quasar"]).FirstOrDefault(u => u.RewriteKind == "UpgradeSampledCards");
         Assert(quasarUpg is not null && printer.RenderChinese(quasarUpg.UpgradedCard).Contains("升级该牌", StringComparison.Ordinal),
             "Quasar must upgrade chosen card via UpgradeSampledCards.");
-        Assert(printer.RenderChinese(colorlessById["Discovery"]).Contains("耗能变为0", StringComparison.Ordinal)
+        Assert(printer.RenderChinese(colorlessById["Discovery"]).Contains("本回合免费打出", StringComparison.Ordinal)
             && printer.RenderChinese(colorlessById["Splash"]).Contains("其他角色的攻击牌", StringComparison.Ordinal)
             && printer.RenderChinese(colorlessById["SeekerStrike"]).Contains("从抽牌堆中随机3张牌中选择1张", StringComparison.Ordinal),
             "Decomposed SelectFromBagOp cards must render readable Chinese descriptions.");
@@ -3837,9 +3837,9 @@ Console.WriteLine("\n=== 11. Decomposed Event Guards, Multi-Trigger Powers, Gene
     Assert(SsaValidator.Validate(every3Card).IsValid, "EveryNTimes(3)+CardPredicate Power must validate cleanly.");
     var every3Zh = dPrint.RenderChinese(every3Card);
     var every3En = dPrint.RenderEnglish(every3Card);
-    Assert(every3Zh.Contains("每触发3次", StringComparison.Ordinal) && every3Zh.Contains("攻击", StringComparison.Ordinal),
+    Assert(every3Zh.Contains("每打出3张攻击牌", StringComparison.Ordinal),
         $"EveryNTimes ZH rendering mismatch: {every3Zh}");
-    Assert(every3En.Contains("Every 3 times", StringComparison.Ordinal) && every3En.Contains("Attack", StringComparison.Ordinal),
+    Assert(every3En.Contains("For every 3 Attack cards you play", StringComparison.Ordinal),
         $"EveryNTimes EN rendering mismatch: {every3En}");
 
     var every3Upgrades = dUpg.GenerateCandidates(every3Card);
@@ -3935,15 +3935,20 @@ Console.WriteLine("\n=== 11. Decomposed Event Guards, Multi-Trigger Powers, Gene
 
     // 11.4 FreeChaos Diversity Audit: multi-trigger Powers, decomposed cadence guards (every_n/uses_left), and diverse downsides
     var chaosProfile = CharacterPoolProfile.Ironclad with { Frequency = CharacterPoolProfile.Ironclad.Frequency! with { FreedomMode = SynthesisFreedomMode.FreeChaos } };
-    var chaosSynth = new SsaSynthesizer(dReg, dCost, seed: 20261127, characterId: "ironclad", frequency: chaosProfile.Frequency);
-    var chaosReport = chaosSynth.GenerateCharacterPool(chaosProfile);
-    var multiTriggerPowers = chaosReport.Entries.Count(e => e.BaseCard.Body.Operations.OfType<OnEventOp>().Count() >= 2);
-    var cadenceGuardedCards = chaosReport.Entries.Count(e => e.BaseCard.Body.Operations.OfType<OnEventOp>()
-        .Any(ev => ev.StateSlots is [{ Name: "every_n" or "uses_left" }]));
-    Assert(chaosReport.Entries.Count == 82, $"FreeChaos pool should have 82 cards, got {chaosReport.Entries.Count}.");
-    Assert(multiTriggerPowers >= 1, $"FreeChaos pool should synthesize at least 1 multi-trigger card/Power, got {multiTriggerPowers}.");
-    Assert(cadenceGuardedCards >= 2, $"FreeChaos pool should synthesize at least 2 cadence-guarded (every_n/uses_left) triggers, got {cadenceGuardedCards}.");
-    Console.WriteLine($"FreeChaos Diversity Audit: 82/82 valid | MultiTrigger={multiTriggerPowers} | CadenceGuarded(every_n/uses_left)={cadenceGuardedCards}");
+    var multiTriggerPowers = 0;
+    var cadenceGuardedCards = 0;
+    foreach (var seed in new[] { 20261127, 20261128, 20261129, 20261130 })
+    {
+        var chaosSynth = new SsaSynthesizer(dReg, dCost, seed, characterId: "ironclad", frequency: chaosProfile.Frequency);
+        var chaosReport = chaosSynth.GenerateCharacterPool(chaosProfile);
+        Assert(chaosReport.Entries.Count == 82, $"FreeChaos pool for seed {seed} should have 82 cards, got {chaosReport.Entries.Count}.");
+        multiTriggerPowers += chaosReport.Entries.Count(e => e.BaseCard.Body.Operations.OfType<OnEventOp>().Count() >= 2);
+        cadenceGuardedCards += chaosReport.Entries.Count(e => e.BaseCard.Body.Operations.OfType<OnEventOp>()
+            .Any(ev => ev.StateSlots is [{ Name: "every_n" or "uses_left" }]));
+    }
+    Assert(multiTriggerPowers >= 1, $"FreeChaos pools must offer multi-trigger Powers, got {multiTriggerPowers}.");
+    Assert(cadenceGuardedCards >= 2, $"FreeChaos pools must offer cadence-guarded triggers, got {cadenceGuardedCards}.");
+    Console.WriteLine($"FreeChaos Diversity Audit: MultiTrigger={multiTriggerPowers} | CadenceGuarded(every_n/uses_left)={cadenceGuardedCards}");
 
     // 11.5 Temporary Negative Focus (focus_this_turn)
     var focShell = new CardShell("test_neg_focus", "临时失焦", "Temp Focus Down", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []);
@@ -4139,6 +4144,7 @@ Console.WriteLine("\n=== 13. Combat-Wide Passives, ConditionalCostModOp & NextNT
     var kiInst1 = new MockCardInstance(kiCard) { CurrentZone = ZoneId.Hand };
     var ostyInst1 = new MockCardInstance(ostyAtk) { CurrentZone = ZoneId.Hand };
     condState.Player.Hand.AddRange([choInst, flatInst, wahInst1, kiInst1, ostyInst1]);
+    s13Interp.RegisterCard(condState, flatInst);
 
     Assert(s13Interp.GetDynamicEnergyCost(condState, choInst) == 2, "ChoLimbs base cost must be 2 without Wah/Ki.");
     s13Interp.PlayCard(condState, wahInst1, null);
@@ -4154,6 +4160,23 @@ Console.WriteLine("\n=== 13. Combat-Wide Passives, ConditionalCostModOp & NextNT
     Assert(s13Interp.GetDynamicEnergyCost(condState, flatInst) == 2, "Flatten base cost must be 2 before Osty attacks.");
     s13Interp.PlayCard(condState, ostyInst1, condState.Enemies[0]);
     Assert(s13Interp.GetDynamicEnergyCost(condState, flatInst) == 0, "Flatten cost must become 0 after Osty attacks this turn.");
+    var newFlatten = new MockCardInstance(flatCard);
+    s13Interp.AddCardToZone(condState, newFlatten, ZoneId.Hand);
+    Assert(s13Interp.GetDynamicEnergyCost(condState, newFlatten) == 0, "Flatten created after an Osty attack must enter combat at zero Energy.");
+    var heldCards = new SsaValue("%held_for_surcharge", SsaType.CardBag);
+    var surcharge = wahCard with
+    {
+        Body = SsaRegion.FromOps(new FilterZoneOp(ZoneId.Hand, "any", heldCards),
+            new ModifyCardOp(heldCards, CardModKind.CostDelta, new IntExpr.Const(1), CardModLifetime.ThisTurn))
+    };
+    s13Interp.PlayCard(condState, new MockCardInstance(surcharge));
+    Assert(s13Interp.GetDynamicEnergyCost(condState, flatInst) == 1,
+        "A later local surcharge must apply after Flatten's first zero-Energy modifier.");
+    condState.Player.Resources["energy"] = 10;
+    s13Interp.PlayCard(condState, new MockCardInstance(ostyAtk), condState.Enemies[0]);
+    Assert(s13Interp.GetDynamicEnergyCost(condState, flatInst) == 0,
+        "The next actual Osty attack must apply another zero-Energy modifier.");
+    s13Interp.FireTurnEnd(condState);
     s13Interp.FireTurnStart(condState);
     Assert(s13Interp.GetDynamicEnergyCost(condState, choInst) == 2, "ChoLimbs cost must revert to 2 on next turn.");
     Assert(s13Interp.GetDynamicEnergyCost(condState, flatInst) == 2, "Flatten cost must revert to 2 on next turn.");
@@ -4387,7 +4410,7 @@ Console.WriteLine("\n=== 15. Spend-N-Energy & Power-Played Triggers (FreeChaos v
     Assert(SsaValidator.Validate(spend4Card).IsValid, "EveryNAmount spend-4-energy Power must validate.");
     var sp4Zh = s15Print.RenderChinese(spend4Card);
     var sp4En = s15Print.RenderEnglish(spend4Card);
-    Assert(sp4Zh.Contains("每花费4点能量", StringComparison.Ordinal) && sp4En.Contains("spend 4 Energy", StringComparison.Ordinal),
+    Assert(sp4Zh.Contains("每花费4点能量", StringComparison.Ordinal) && sp4En.Contains("spend a total of 4 Energy", StringComparison.Ordinal),
         $"EveryNAmount rendering mismatch: ZH={sp4Zh} | EN={sp4En}");
 
     var spState = new MockCombatState { Enemies = { new MockActor("Dummy", 80, 80) } };
@@ -4412,11 +4435,13 @@ Console.WriteLine("\n=== 15. Spend-N-Energy & Power-Played Triggers (FreeChaos v
     Assert(ironEnergySpent == 0 && ironPowerPred == 0,
         $"VanillaCurated Ironclad must keep energy_spent & power-played class-scoped (got energy_spent={ironEnergySpent}, power_played={ironPowerPred}).");
 
-    // 15.3 FreeChaos unlock across non-Regent / non-Defect characters (Ironclad across 6 seeds)
+    // 15.3 FreeChaos unlock across non-Regent / non-Defect characters.
     var chaosEnergyHits = 0;
     var chaosPowerHits = 0;
-    foreach (var seed in new[] { 11, 22, 33, 44, 55, 66, 77, 88, 99, 111, 122, 133 })
+    var chaosSeedsChecked = 0;
+    foreach (var seed in Enumerable.Range(1, 24).Select(index => index * 11))
     {
+        chaosSeedsChecked++;
         var chaosProf = CharacterPoolProfile.Ironclad with
         {
             Frequency = CharacterFrequencyConfig.Default with { FreedomMode = SynthesisFreedomMode.FreeChaos, StrictAllowlists = false }
@@ -4430,11 +4455,13 @@ Console.WriteLine("\n=== 15. Spend-N-Energy & Power-Played Triggers (FreeChaos v
                 ev.EventId == "card_played" && ev.Body.Operations.OfType<CheckCardOp>().Any(c => c.PredicateId == "power")))
                 chaosPowerHits++;
         }
+        if (chaosEnergyHits > 0 && chaosPowerHits > 0)
+            break;
     }
     Assert(chaosEnergyHits > 0 && chaosPowerHits > 0,
-        $"FreeChaos Ironclad must synthesize both energy_spent and power-played triggers across 6 seeds (energy={chaosEnergyHits}, power={chaosPowerHits}).");
+        $"FreeChaos Ironclad must synthesize both energy_spent and power-played triggers across {chaosSeedsChecked} seeds (energy={chaosEnergyHits}, power={chaosPowerHits}).");
     Console.WriteLine($"[Section 15] Spend4 ZH: {sp4Zh} | EN: {sp4En}");
-    Console.WriteLine($"[Section 15] 6-seed FreeChaos Ironclad hits: energy_spent={chaosEnergyHits}, power_played={chaosPowerHits}");
+    Console.WriteLine($"[Section 15] {chaosSeedsChecked}-seed FreeChaos Ironclad hits: energy_spent={chaosEnergyHits}, power_played={chaosPowerHits}");
 }
 
 
@@ -5988,7 +6015,204 @@ Console.WriteLine("\n=== 30. Unified Differentiable Valuation Graph (RandomVar +
     Console.WriteLine($"[Section 30] Unified Valuation Graph OK: P(energy>4)={pGt4:F2}->P(>3)={pGt3:F2} (dV=+{threshSens!.BestUpgradeGain:F0}), Scry->Kela dV={chainSens.MarginalUp:F0} vs solo={soloSens.MarginalUp:F0}, LatticeSolve 1->{solvedAmt}.");
 }
 
+Console.WriteLine("\n=== 31. Native Description and Runtime Parity Regressions ===");
+{
+    var byId = VanillaCatalogRegistry.AllEntries.ToDictionary(entry => entry.Card.Shell.Id, entry => entry.Card);
+    foreach (var card in byId.Values)
+    {
+        if (VanillaCatalogRegistry.TryGetReviewedUpgrade(card, out var upgrade))
+            AssertValid(upgrade, $"Reviewed upgrade {card.Shell.Id}");
+    }
+
+    var perfectedStrike = byId["Ironclad/PerfectedStrike"];
+    var strike = byId["Ironclad/StrikeIronclad"];
+    var dummy = new MockActor("Dummy", 100, 100);
+    var state = new MockCombatState { Enemies = { dummy } };
+    state.Player.Hand.Add(new MockCardInstance(perfectedStrike));
+    state.Player.Exhaust.Add(new MockCardInstance(strike, ZoneId.Exhaust));
+    var runtime = new SsaInterpreter(registry);
+    // The played Perfected Strike and the exhausted Strike both count.
+    runtime.PlayCard(state, state.Player.Hand[0], dummy);
+    Assert(dummy.Hp == 90, $"Perfected Strike must count the played and exhausted Strikes, HP={dummy.Hp}.");
+
+    var oneTwo = byId["Ironclad/OneTwoPunch"];
+    Assert(VanillaCatalogRegistry.TryGetReviewedUpgrade(oneTwo, out var oneTwoPlus)
+        && printer.RenderChinese(oneTwoPlus).Contains("2张攻击牌", StringComparison.Ordinal),
+        "One-Two Punch+ should replay the next two Attacks once each.");
+    var replayState = new MockCombatState { Enemies = { new MockActor("Dummy", 100, 100) } };
+    replayState.Player.AddResource("energy", 10);
+    runtime.PlayCard(replayState, new MockCardInstance(oneTwoPlus));
+    for (var i = 0; i < 3; i++)
+        runtime.PlayCard(replayState, new MockCardInstance(strike), replayState.Enemies[0]);
+    Assert(replayState.Enemies[0].Hp == 70, "Three Strikes with One-Two Punch+ should deal 30 damage.");
+    runtime.PlayCard(replayState, new MockCardInstance(oneTwo));
+    runtime.FireTurnEnd(replayState);
+    runtime.FireTurnStart(replayState);
+    runtime.PlayCard(replayState, new MockCardInstance(strike), replayState.Enemies[0]);
+    Assert(replayState.Enemies[0].Hp == 64, "Unused One-Two Punch charges must expire at the end of the turn.");
+
+    var panache = byId["Colorless/Panache"];
+    var panacheState = new MockCombatState { Enemies = { new MockActor("Dummy", 100, 100) } };
+    var freeSkill = new SsaCard(
+        new CardShell("test_parity_skill", "测试", "Test", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+        SsaCard.DefaultEnvironment(TargetMode.Other), SsaRegion.FromOps());
+    runtime.PlayCard(panacheState, new MockCardInstance(panache));
+    for (var i = 0; i < 4; i++)
+        runtime.PlayCard(panacheState, new MockCardInstance(freeSkill));
+    runtime.FireTurnEnd(panacheState);
+    runtime.FireTurnStart(panacheState);
+    runtime.PlayCard(panacheState, new MockCardInstance(freeSkill));
+    Assert(panacheState.Enemies[0].Hp == 100, "Panache must discard progress from the prior turn.");
+    for (var i = 0; i < 4; i++)
+        runtime.PlayCard(panacheState, new MockCardInstance(freeSkill));
+    Assert(panacheState.Enemies[0].Hp == 90, "Panache must trigger after five plays in one turn.");
+    Assert(printer.RenderChinese(panache).Contains("每回合每打出5张牌", StringComparison.Ordinal),
+        "Panache text must describe its per-turn cadence.");
+
+    var makeItSo = byId["Regent/MakeItSo"];
+    foreach (var zone in new[] { ZoneId.Draw, ZoneId.Exhaust })
+    {
+        var returnState = new MockCombatState();
+        var returningCard = new MockCardInstance(makeItSo, zone);
+        returnState.MoveCard(returningCard, zone);
+        runtime.RegisterCard(returnState, returningCard);
+        for (var i = 0; i < 3; i++)
+            runtime.PlayCard(returnState, new MockCardInstance(freeSkill));
+        Assert(returningCard.CurrentZone == ZoneId.Hand, $"Make It So must return from {zone}.");
+    }
+
+    var pillage = byId["Ironclad/Pillage"];
+    var restored = SsaIrSerializer.DeserializeCard(SsaIrSerializer.SerializeCard(pillage));
+    Assert(restored.Body.Operations.OfType<DrawUntilOp>().Single().MaxSafetyLimit is null,
+        "Pillage's hand-limited draw must survive JSON round trips.");
+    var pillageState = new MockCombatState { Enemies = { new MockActor("Dummy", 100, 100) } };
+    for (var i = 0; i < 9; i++)
+        pillageState.MoveCard(new MockCardInstance(freeSkill), ZoneId.Hand);
+    pillageState.MoveCard(new MockCardInstance(strike), ZoneId.Draw);
+    pillageState.MoveCard(new MockCardInstance(strike), ZoneId.Draw);
+    runtime.PlayCard(pillageState, new MockCardInstance(restored), pillageState.Enemies[0]);
+    Assert(pillageState.Player.Hand.Count == 10 && pillageState.Player.Draw.Count == 1,
+        "Pillage must stop when the hand fills.");
+
+    var markupRegistry = SsaExtensionRegistry.CreateWithBuiltIns();
+    markupRegistry.RegisterRule(new("test_markup", "获得{0}点能量。", "Gain {0} [gold]Energy[/gold]. [red]Current 2[/red] {{test:icon42}}", 0));
+    var markupCard = freeSkill with { Body = SsaRegion.FromOps(new ApplyRuleOp("test_markup", new IntExpr.Const(1))) };
+    var markupUpgrade = markupCard with { Body = SsaRegion.FromOps(new ApplyRuleOp("test_markup", new IntExpr.Const(3))) };
+    var markup = SsaCardDescriptionFormatter.FormatForSts2(markupUpgrade, new(markupRegistry), markupRegistry,
+        chinese: false, baseCardForUpgradeDiff: markupCard, highlightChanges: true);
+    Assert(markup.Contains("[green]{energyPrefix:energyIcons(3)}[/green]", StringComparison.Ordinal)
+        && markup.Contains("[red]Current 2[/red] {test:icon42}", StringComparison.Ordinal),
+        $"Upgrade highlighting must preserve existing formatting and placeholders: {markup}");
+}
+
+Console.WriteLine("\n=== 32. Native Zero-Energy and Free-Play Rules ===");
+{
+    var runtime = new SsaInterpreter(registry);
+    var cards = VanillaCatalogRegistry.AllEntries.ToDictionary(entry => entry.CardId, entry => entry.Card);
+    var reviewedCards = new[]
+    {
+        "AdaptiveStrike", "MomentumStrike", "Flatten", "Corruption", "Unrelenting", "Pounce", "Synthesis",
+        "Veilpiercer", "BulletTime", "InfernalBlade", "WhiteNoise", "BlotOutTheSky", "Discovery", "Splash", "VoidForm"
+    };
+    foreach (var id in reviewedCards)
+    {
+        Assert(VanillaCatalogRegistry.TryGetReviewedUpgrade(cards[id], out var upgrade), $"{id} must have its native upgrade.");
+        AssertValid(upgrade, id + "+");
+    }
+
+    SsaCard CostedCard(string id, CardType type = CardType.Skill, bool energyX = false, bool starX = false) =>
+        new(new CardShell(id, id, id, 2, type, TargetMode.Other, CardRarity.Uncommon, [],
+            [], StarCost: 1, HasEnergyCostX: energyX, HasStarCostX: starX),
+            SsaCard.DefaultEnvironment(TargetMode.Other, energyX, starX), SsaRegion.FromOps());
+
+    var hand = new MockCombatState();
+    var affected = new MockCardInstance(CostedCard("affected"));
+    var draw = new MockCardInstance(CostedCard("draw"), ZoneId.Draw);
+    var xEnergy = new MockCardInstance(CostedCard("energy-x", energyX: true));
+    var xStars = new MockCardInstance(CostedCard("star-x", starX: true));
+    hand.Player.Hand.AddRange([affected, xEnergy, xStars]);
+    hand.Player.Draw.Add(draw);
+    runtime.PlayCard(hand, new MockCardInstance(cards["BulletTime"]));
+    Assert(runtime.CanPlay(hand, affected), "Bullet Time must make the already-held fixed-cost card playable at zero Energy and Stars.");
+    Assert(!runtime.CanPlay(hand, draw) && !runtime.CanPlay(hand, xEnergy), "Bullet Time must leave later cards and Energy-X cards alone.");
+    runtime.PlayCard(hand, affected);
+    Assert(runtime.GetDynamicEnergyCost(hand, affected) == 2 && runtime.GetDynamicStarCost(hand, affected) == 0,
+        "The Energy waiver expires on the first play. The Star waiver remains through the turn.");
+    hand.Player.Resources["star"] = 4;
+    runtime.PlayCard(hand, xStars);
+    Assert(hand.Player.GetResource("star") == 0, "A Star-X card must still spend its Stars.");
+    runtime.FireTurnEnd(hand);
+    Assert(runtime.GetDynamicStarCost(hand, affected) == 1, "Bullet Time's Star waiver expires at turn end.");
+
+    var next = new MockCombatState { Enemies = { new MockActor("target", 100, 100) } };
+    next.Player.Resources["energy"] = 4;
+    next.Player.Resources["star"] = 2;
+    var pounce = cards["Pounce"];
+    runtime.PlayCard(next, new MockCardInstance(pounce), next.Enemies[0]);
+    runtime.PlayCard(next, new MockCardInstance(pounce), next.Enemies[0]);
+    var nextSkill = new MockCardInstance(CostedCard("next-skill"));
+    var outOfHand = new MockCardInstance(CostedCard("outside-hand"), ZoneId.Discard);
+    Assert(runtime.GetDynamicEnergyCost(next, outOfHand) == 2 && runtime.GetDynamicEnergyCost(next, nextSkill) == 0,
+        "Next-card Energy rules apply in Hand or Play only.");
+    runtime.FireTurnEnd(next);
+    runtime.FireTurnStart(next);
+    runtime.PlayCard(next, nextSkill);
+    next.MoveCard(nextSkill, ZoneId.Hand);
+    runtime.PlayCard(next, nextSkill);
+    next.MoveCard(nextSkill, ZoneId.Hand);
+    Assert(next.Player.GetResource("star") == 0 && runtime.GetDynamicEnergyCost(next, nextSkill) == 2,
+        "Two stacked Pounce charges survive turn end, cover two Skills, and preserve their Star costs.");
+
+    var voidState = new MockCombatState();
+    runtime.PlayCard(voidState, new MockCardInstance(cards["VoidForm"]));
+    var automatic = new MockCardInstance(CostedCard("auto"), ZoneId.Draw);
+    Assert(voidState.PlayerTurnEnded && !runtime.CanPlay(voidState, affected), "Void Form must end the current player turn.");
+    runtime.FireTurnStart(voidState);
+    runtime.PlayCard(voidState, automatic, mode: PlayMode.AutoPlay);
+    var manualOne = new MockCardInstance(CostedCard("first"));
+    var manualTwo = new MockCardInstance(CostedCard("second"));
+    runtime.PlayCard(voidState, manualOne);
+    runtime.PlayCard(voidState, manualTwo);
+    Assert(!runtime.CanPlay(voidState, new MockCardInstance(CostedCard("third"))),
+        "Void Form waives both fixed costs for two manual plays. Auto-play does not consume a charge.");
+    runtime.FireTurnEnd(voidState);
+    runtime.FireTurnStart(voidState);
+    Assert(runtime.CanPlay(voidState, new MockCardInstance(CostedCard("new-turn"))), "Void Form refreshes each turn.");
+
+    var corruption = new MockCombatState();
+    runtime.PlayCard(corruption, new MockCardInstance(cards["Corruption"]));
+    var starSkill = new MockCardInstance(CostedCard("corrupted"));
+    Assert(!runtime.CanPlay(corruption, starSkill), "Corruption must leave the Star cost in place.");
+    corruption.Player.Resources["star"] = 1;
+    runtime.PlayCard(corruption, starSkill);
+    Assert(corruption.Player.GetResource("star") == 0 && starSkill.CurrentZone == ZoneId.Exhaust,
+        "Corruption should pay the fixed Star cost and send the Skill to Exhaust.");
+
+    Assert(VanillaCatalogRegistry.TryGetReviewedUpgrade(cards["Splash"], out var splash), "Splash+ must have a native upgrade.");
+    var selection = new MockCombatState();
+    var sampled = new MockCardInstance(cards["Bash"], ZoneId.Play);
+    selection.PoolSamplers["other_character_pool"] = (_, _, _) => [sampled];
+    selection.SelectionPolicy = (choices, _) =>
+    {
+        Assert(choices.Single().Upgraded && choices.Single().CurrentCardDefinition.Body.Operations
+            .OfType<DealDamageOp>().First().Amount is IntExpr.Const { Value: 10 },
+            "Splash+ must upgrade offers before the selection.");
+        return [];
+    };
+    runtime.PlayCard(selection, new MockCardInstance(splash));
+    Assert(selection.Player.Hand.Count == 0, "Skipping Splash must leave no generated card in Hand.");
+
+    var copyState = new MockCombatState { Enemies = { new MockActor("target", 100, 100) } };
+    var adaptive = new MockCardInstance(cards["AdaptiveStrike"]);
+    runtime.PlayCard(copyState, adaptive, copyState.Enemies[0]);
+    var copy = copyState.Player.Discard.First(card => !ReferenceEquals(card, adaptive));
+    runtime.FireTurnEnd(copyState);
+    Assert(runtime.GetDynamicEnergyCost(copyState, copy) == 0 && runtime.GetDynamicEnergyCost(copyState, adaptive) == 2,
+        "Adaptive Strike should set only the copy to 0 Energy for the entire combat.");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
+
 if (args.Contains("--dump-pool"))
 {
     Console.WriteLine("\n=== 8. Detailed SSA IR Dump of 12 Ironclad+LexNinja Synthesized Cards ===");

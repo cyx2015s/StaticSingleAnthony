@@ -45,7 +45,7 @@ public sealed class SsaCardPreviewMap(
 /// </summary>
 public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 {
-    private sealed record ExprText(string Zh, string En, bool IsPlural = false);
+    private sealed record ExprText(string Zh, string En, bool IsPlural = false, bool? BoolConstant = null);
 
     public string RenderChinese(
         SsaCard card,
@@ -79,8 +79,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
         var env = new Dictionary<string, ExprText>(StringComparer.Ordinal)
         {
             ["%self"] = new("此牌", "this card"),
-            ["%x_energy"] = new("X", "X"),
-            ["%x_star"] = new("X", "X"),
+            ["%x_energy"] = card.Shell is { HasEnergyCostX: true, HasStarCostX: true } ? new("已花费的能量", "Energy spent") : new("X", "X"),
+            ["%x_star"] = card.Shell is { HasEnergyCostX: true, HasStarCostX: true } ? new("已花费的蓝星", "Stars spent") : new("X", "X"),
         };
 
         if (card.Shell.PrePlayCosts is { } prePlayCosts)
@@ -178,22 +178,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     if (v.Type is SsaType.CardRef or SsaType.CardBag)
                         counts[v.Name] = counts.GetValueOrDefault(v.Name) + 1;
                 }
-                switch (op)
-                {
-                    case IfOp ifOp:
-                        VisitRegion(ifOp.Then);
-                        if (ifOp.Else is not null) VisitRegion(ifOp.Else);
-                        break;
-                    case RepeatOp rep:
-                        VisitRegion(rep.Body);
-                        break;
-                    case ForEachOp fe:
-                        VisitRegion(fe.Body);
-                        break;
-                    case OnEventOp ev:
-                        VisitRegion(ev.Body);
-                        break;
-                }
+                foreach (var (_, child) in op.ChildRegions())
+                    VisitRegion(child);
             }
         }
         VisitRegion(region);
@@ -205,7 +191,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
         IReadOnlyDictionary<string, ExprText> outerExprs,
         bool chinese,
         bool highlightKeywords = false,
-        SsaCardPreviewMap? previewMap = null)
+        SsaCardPreviewMap? previewMap = null,
+        Action<ExprText>? onYield = null)
     {
         string G(string? text) => Gold(text ?? "", highlightKeywords);
         var exprs = new Dictionary<string, ExprText>(outerExprs, StringComparer.Ordinal);
@@ -290,7 +277,12 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                 {
                     var lZh = FmtInt(ai.Left, exprs, true);
                     var lEn = FmtInt(ai.Left, exprs, false);
-                    if (ai.Right is IntExpr.Const { Value: < 0 } neg)
+                    if (ai.Left is IntExpr.Const left && ai.Right is IntExpr.Const right)
+                    {
+                        var sum = (left.Value + right.Value).ToString(CultureInfo.InvariantCulture);
+                        exprs[ai.Result.Name] = new(sum, sum);
+                    }
+                    else if (ai.Right is IntExpr.Const { Value: < 0 } neg)
                     {
                         var absVal = (-neg.Value).ToString(CultureInfo.InvariantCulture);
                         exprs[ai.Result.Name] = new($"{lZh}（-{absVal}）", $"{lEn} (-{absVal})");
@@ -317,11 +309,14 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                 case RatioScaleOp r:
                 {
                     var input = exprs.GetValueOrDefault(r.Input.Name, new(r.Input.Name, r.Input.Name));
-                    var basisZh = FormatScaleBasis(region, r.Input, input, r.Divisor, chinese: true);
-                    var basisEn = FormatScaleBasis(region, r.Input, input, r.Divisor, chinese: false);
-                    exprs[r.Result.Name] = r.Multiplier == 1
-                        ? new(basisZh, $"1 {basisEn}")
-                        : new($"{basisZh}的{r.Multiplier}倍", $"{r.Multiplier} {basisEn}");
+                    exprs[r.Result.Name] = r.Divisor switch
+                    {
+                        1 when r.Multiplier == 1 => input,
+                        1 when r.Multiplier == 2 => new($"{input.Zh}翻倍", $"double {input.En}"),
+                        1 => new($"（{input.Zh} × {r.Multiplier}）", $"({input.En} × {r.Multiplier})"),
+                        _ => new($"（{input.Zh} × {r.Multiplier} ÷ {r.Divisor}，舍去小数）",
+                            $"({input.En} × {r.Multiplier} ÷ {r.Divisor}, discarding fractions)")
+                    };
                     break;
                 }
 
@@ -348,6 +343,13 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         && c.Op == CompareOp.GreaterThan && c.Right is IntExpr.Const { Value: 0 })
                     {
                         exprs[c.Result.Name] = new($"目标处于{G("扎穿")}状态", $"the enemy is {G("Impaled")}");
+                        break;
+                    }
+                    if (c.Left is IntExpr.Var ostyAttack
+                        && FindOpByResult(region, ostyAttack.Value.Name) is QueryCounterOp { CounterId: "osty_creature_attacks_this_turn" }
+                        && c.Op == CompareOp.GreaterThan && c.Right is IntExpr.Const { Value: 0 })
+                    {
+                        exprs[c.Result.Name] = new($"{G("奥斯提")}本回合攻击过", $"{G("Osty")} has attacked this turn");
                         break;
                     }
                     if (c.Left is IntExpr.Var lOsty
@@ -377,8 +379,10 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         exprs[c.Result.Name] = new($"{baseTxt.Zh}是{modDivisor}的倍数", $"{baseTxt.En} is a multiple of {modDivisor}");
                         break;
                     }
-                    var l = FmtInt(c.Left, exprs, chinese);
-                    var r = FmtInt(c.Right, exprs, chinese);
+                    var lZh = FmtInt(c.Left, exprs, true);
+                    var rZh = FmtInt(c.Right, exprs, true);
+                    var lEn = FmtInt(c.Left, exprs, false);
+                    var rEn = FmtInt(c.Right, exprs, false);
                     var (opZh, opEn) = c.Op switch
                     {
                         CompareOp.GreaterThan => ("大于", "more than"),
@@ -387,7 +391,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         CompareOp.LessOrEqual => ("不大于", "at most"),
                         _ => ("等于", "equal to")
                     };
-                    exprs[c.Result.Name] = new($"{l}{opZh}{r}", $"{l} is {opEn} {r}");
+                    exprs[c.Result.Name] = new($"{lZh}{opZh}{rZh}", $"{lEn} is {opEn} {rEn}");
                     break;
                 }
 
@@ -398,10 +402,11 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     var pred = registry.Predicates.GetValueOrDefault(f.PredicateId);
                     var adjZh = FormatPredicateAdjective(f.PredicateId, pred, true, highlightKeywords);
                     var adjEn = FormatPredicateAdjective(f.PredicateId, pred, false, highlightKeywords);
-                    BindBagOrEmit(f.Result.Name, new(
-                        string.IsNullOrEmpty(adjZh) ? $"{zZh}中的所有牌" : $"{zZh}中所有{adjZh}牌",
-                        string.IsNullOrEmpty(adjEn) ? $"all cards in your {zEn}" : $"all {adjEn} cards in your {zEn}",
-                        IsPlural: true), "选定", "Select", mentionsSourceZone: true);
+                    exprs[f.Result.Name] = new(
+                        $"{zZh}中所有{adjZh}牌",
+                        adjEn.Length == 0 ? $"all cards in your {zEn}" : $"all {adjEn} cards in your {zEn}",
+                        IsPlural: true);
+                    sourceZoneMentionedBags.Add(f.Result.Name);
                     break;
                 }
 
@@ -483,13 +488,16 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     var cnt = FmtInt(sp.Count, exprs, chinese);
                     var isPl = sp.Count is not IntExpr.Const { Value: 1 };
                     var pred = registry.Predicates.GetValueOrDefault(sp.PredicateId);
-                    var adjZh = string.IsNullOrEmpty(pred?.ChineseAdjective) ? "" : pred.ChineseAdjective;
-                    var adjEn = string.IsNullOrEmpty(pred?.EnglishAdjective) ? "" : pred.EnglishAdjective + " ";
+                    var adjZh = FormatPredicateAdjective(sp.PredicateId, pred, true, highlightKeywords);
+                    var adjEn = FormatPredicateAdjective(sp.PredicateId, pred, false, highlightKeywords);
                     var poolDesc = registry.Pools.GetValueOrDefault(sp.PoolId);
-                    var poolAdjZh = string.IsNullOrEmpty(poolDesc?.ChineseAdjective) ? "" : poolDesc.ChineseAdjective;
-                    var poolAdjEn = string.IsNullOrEmpty(poolDesc?.EnglishAdjective) ? "" : poolDesc.EnglishAdjective + " ";
-                    var pZh = $"随机{poolAdjZh}{adjZh}牌";
-                    var pEn = isPl ? $"random {poolAdjEn}{adjEn}cards" : $"random {poolAdjEn}{adjEn}card";
+                    var poolAdjZh = poolDesc?.ChineseAdjective ?? "";
+                    var poolAdjEn = poolDesc?.EnglishAdjective ?? "";
+                    var upZh = sp.Upgraded ? "已升级的" : "";
+                    var upEn = sp.Upgraded ? "upgraded" : "";
+                    var pZh = $"随机{poolAdjZh}{upZh}{(poolAdjZh == adjZh ? "" : adjZh)}牌";
+                    var enParts = new[] { "random", upEn, poolAdjEn, poolAdjEn == adjEn ? "" : adjEn, isPl ? "cards" : "card" };
+                    var pEn = string.Join(' ', enParts.Where(part => part.Length > 0));
                     BindBagOrEmit(sp.Result.Name, new($"{cnt}张{pZh}", $"{cnt} {pEn}", IsPlural: isPl), "生成", "Generate");
                     break;
                 }
@@ -498,6 +506,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                 {
                     var src = ConsumeBagText(sfb.SourceBag.Name, "这些牌", "those cards");
                     var cnt = FmtInt(sfb.Count, exprs, chinese);
+                    var limitZh = sfb.CanSkip ? $"至多{cnt}" : cnt;
+                    var limitEn = sfb.CanSkip ? $"up to {cnt}" : cnt;
                     var isPl = sfb.Count is not IntExpr.Const { Value: 1 };
                     var srcMentionedZone = sourceZoneMentionedBags.Contains(sfb.SourceBag.Name);
                     if (cardRefUses.GetValueOrDefault(sfb.Result.Name) == 1
@@ -517,8 +527,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                             : (nextMv.Destination == ZoneId.Draw && nextMv.DestinationPosition == ZoneEdge.Bottom ? "the bottom of " : "");
                         var objEn = isPl ? "them" : "it";
                         sentences.Add(chinese
-                            ? $"从{src.Zh}中选择{cnt}张牌{verbZh}{dstZh}{posZh}。"
-                            : $"Choose {cnt} of {src.En} to {verbEn} {posEn}your {dstEn}.");
+                            ? $"从{src.Zh}中选择{limitZh}张牌{verbZh}{dstZh}{posZh}。"
+                            : $"Choose {limitEn} of {src.En} to {verbEn} {posEn}your {dstEn}.");
                         _ = objEn;
                         i++;
                         break;
@@ -526,8 +536,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     if (cardRefUses.GetValueOrDefault(sfb.Result.Name) >= 2)
                     {
                         sentences.Add(chinese
-                            ? $"从{src.Zh}中选择{cnt}张牌。"
-                            : $"Choose {cnt} of {src.En}.");
+                            ? $"从{src.Zh}中选择{limitZh}张牌。"
+                            : $"Choose {limitEn} of {src.En}.");
                         exprs[sfb.Result.Name] = isPl
                             ? new("这些牌", "those cards", IsPlural: true)
                             : new("该牌", "that card", IsPlural: false);
@@ -535,8 +545,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     else
                     {
                         exprs[sfb.Result.Name] = new(
-                            $"从{src.Zh}中选择的{cnt}张牌",
-                            $"{cnt} of {src.En}",
+                            $"从{src.Zh}中选择的{limitZh}张牌",
+                            $"{limitEn} of {src.En}",
                             IsPlural: isPl);
                     }
                     if (srcMentionedZone)
@@ -604,6 +614,10 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 
                 case DealDamageOp d:
                 {
+                    if (d.DealtResult is { } dealt)
+                        exprs[dealt.Name] = new("所造成伤害", "damage dealt");
+                    if (d.FatalCountResult is { } defeated)
+                        exprs[defeated.Name] = new("本次攻击击杀的敌人数", "the number of enemies killed by this attack");
                     var dPrev = previewMap is not null && previewMap.TryGet(d, out var dp) ? dp : null;
                     var tgtZh = d.Target switch
                     {
@@ -611,6 +625,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         TargetExpr.AllOtherEnemies => "对所有其他敌人",
                         TargetExpr.RandomEnemy => "随机对敌人",
                         TargetExpr.LowestHpEnemy => "对生命值最低的敌人",
+                        TargetExpr.PlayerSelf => "对自己",
+                        TargetExpr.BoundActor => "对该生物",
                         _ => ""
                     };
                     var tgtEn = d.Target switch
@@ -619,6 +635,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         TargetExpr.AllOtherEnemies => " to ALL other enemies",
                         TargetExpr.RandomEnemy => " to a random enemy",
                         TargetExpr.LowestHpEnemy => " to the enemy with the lowest HP",
+                        TargetExpr.PlayerSelf => " to yourself",
+                        TargetExpr.BoundActor => " to that creature",
                         _ => ""
                     };
 
@@ -641,15 +659,21 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                             _ when evStat => chinese ? "该敌人失去等量生命。" : "The enemy loses that much HP.",
                             _ => chinese ? $"该敌人失去{uAmt}点生命。" : $"The enemy loses {uAmt} HP."
                         };
+                        if (d.Hits is not IntExpr.Const { Value: 1 })
+                        {
+                            var hits = FmtInt(d.Hits, exprs, chinese);
+                            line = chinese ? $"重复{hits}次：{line}" : $"Repeat {hits} times: {LowerFirst(line)}";
+                        }
                         if (d.Amount is not IntExpr.Const)
                             line = AppendDamagePreviewSuffix(line, dPrev, previewMap, chinese, hpLossOnly: true);
                         sentences.Add(line);
-                        if (d.DealtResult is { } drUnb) exprs[drUnb.Name] = new("所造成伤害", "damage dealt");
                         break;
                     }
 
                     // Check if Amount came directly from a RatioScaleOp (special readable phrasing)
-                    if (d.Amount is IntExpr.Var dv && FindOpByResult(region, dv.Value.Name) is RatioScaleOp rScale)
+                    if (d.Hits is IntExpr.Const { Value: 1 }
+                        && d.Amount is IntExpr.Var dv && FindOpByResult(region, dv.Value.Name) is RatioScaleOp rScale
+                        && CanRenderPerGroup(rScale))
                     {
                         var inp = exprs.GetValueOrDefault(rScale.Input.Name, new(rScale.Input.Name, rScale.Input.Name));
                         var basis = FormatScaleBasis(region, rScale.Input, inp, rScale.Divisor, chinese);
@@ -663,7 +687,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     // Clean 2-sentence collapse: AddIntOp / SubIntOp (baseConst, RatioScaleOp(...)) -> "Deal A damage. Deal M additional/less damage for each ..."
                     if (d.Amount is IntExpr.Var dva
                         && FindOpByResult(region, dva.Value.Name) is AddIntOp { Left: IntExpr.Const baseAmt, Right: IntExpr.Var rhs }
-                        && FindOpByResult(region, rhs.Value.Name) is RatioScaleOp addScale)
+                        && FindOpByResult(region, rhs.Value.Name) is RatioScaleOp addScale && CanRenderPerGroup(addScale) && d.Hits is IntExpr.Const { Value: 1 })
                     {
                         var inp = exprs.GetValueOrDefault(addScale.Input.Name, new(addScale.Input.Name, addScale.Input.Name));
                         var basis = FormatScaleBasis(region, addScale.Input, inp, addScale.Divisor, chinese);
@@ -680,7 +704,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     }
                     if (d.Amount is IntExpr.Var dvs
                         && FindOpByResult(region, dvs.Value.Name) is SubIntOp { Left: IntExpr.Const subBaseAmt, Right: IntExpr.Var srhs }
-                        && FindOpByResult(region, srhs.Value.Name) is RatioScaleOp subScale)
+                        && FindOpByResult(region, srhs.Value.Name) is RatioScaleOp subScale && CanRenderPerGroup(subScale) && d.Hits is IntExpr.Const { Value: 1 })
                     {
                         var inp = exprs.GetValueOrDefault(subScale.Input.Name, new(subScale.Input.Name, subScale.Input.Name));
                         var basis = FormatScaleBasis(region, subScale.Input, inp, subScale.Divisor, chinese);
@@ -702,32 +726,30 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     if (d.Hits is IntExpr.Var hvAdd
                         && FindOpByResult(region, hvAdd.Value.Name) is AddIntOp { Left: IntExpr.Const { Value: 1 }, Right: IntExpr.Var ctrVar })
                     {
-                        if (FindOpByResult(region, ctrVar.Value.Name) is IfOp { Result: not null } condYield)
+                        if (FindOpByResult(region, ctrVar.Value.Name) is IfOp condYield
+                            && TryGetConditionalExtraCount(condYield, exprs, out var extraCount))
                         {
                             var cy = exprs.GetValueOrDefault(condYield.Condition.Name, new(condYield.Condition.Name, condYield.Condition.Name));
-                            var extraTxt = EvaluateYieldExpr(condYield.Then, exprs, chinese);
-                            var extraCount = int.TryParse(extraTxt.Zh, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ec) && ec > 1
-                                ? (chinese ? $"{ec}次" : $"{ec} additional times")
-                                : (chinese ? "1次" : "1 additional time");
                             var line = chinese
-                                ? $"{tgtZh}造成{amtStr}点伤害。\n如果{cy.Zh}，则再造成{extraCount}伤害。"
-                                : $"Deal {amtStr} damage{tgtEn}.\nIf {cy.En}, attack {extraCount}.";
+                                ? $"{tgtZh}造成{amtStr}点伤害。\n如果{cy.Zh}，则额外攻击{extraCount}次。"
+                                : $"Deal {amtStr} damage{tgtEn}.\nIf {cy.En}, attack {extraCount} additional {(extraCount == 1 ? "time" : "times")}.";
                             if (dPrev?.DynamicHits is { } ch1 && previewMap is { InCombat: true })
                                 line = AppendHitsPreviewSuffix(line, ch1, chinese);
                             sentences.Add(line);
-                            if (d.DealtResult is { } dr1) exprs[dr1.Name] = new("所造成伤害", "damage dealt");
                             break;
                         }
-                        var inp = exprs.GetValueOrDefault(ctrVar.Value.Name, new(ctrVar.Value.Name, ctrVar.Value.Name));
-                        var basis = FormatScaleBasis(region, ctrVar.Value, inp, 1, chinese);
-                        var line2 = chinese
-                            ? $"{tgtZh}造成{amtStr}点伤害。\n{basis}，再造成1次伤害。"
-                            : $"Deal {amtStr} damage{tgtEn}.\nAttack 1 additional time {basis}.";
-                        if (dPrev?.DynamicHits is { } ch2 && previewMap is { InCombat: true })
-                            line2 = AppendHitsPreviewSuffix(line2, ch2, chinese);
-                        sentences.Add(line2);
-                        if (d.DealtResult is { } dr2) exprs[dr2.Name] = new("所造成伤害", "damage dealt");
-                        break;
+                        if (FindOpByResult(region, ctrVar.Value.Name) is QueryCounterOp or QueryStatOp)
+                        {
+                            var inp = exprs.GetValueOrDefault(ctrVar.Value.Name, new(ctrVar.Value.Name, ctrVar.Value.Name));
+                            var basis = FormatScaleBasis(region, ctrVar.Value, inp, 1, chinese);
+                            var line2 = chinese
+                                ? $"{tgtZh}造成{amtStr}点伤害。\n{basis}，再造成1次伤害。"
+                                : $"Deal {amtStr} damage{tgtEn}.\nAttack 1 additional time {basis}.";
+                            if (dPrev?.DynamicHits is { } ch2 && previewMap is { InCombat: true })
+                                line2 = AppendHitsPreviewSuffix(line2, ch2, chinese);
+                            sentences.Add(line2);
+                            break;
+                        }
                     }
 
                     // Clean direct counter/stat hit count: QueryCounterOp/QueryStatOp -> "for each ..., deal A damage."
@@ -742,19 +764,17 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         if (dPrev?.DynamicHits is { } dh && previewMap is { InCombat: true })
                             line = AppendHitsPreviewSuffix(line, dh, chinese);
                         sentences.Add(line);
-                        if (d.DealtResult is { } dr3) exprs[dr3.Name] = new("所造成伤害", "damage dealt");
                         break;
                     }
 
                     var hitsStr = d.Hits is IntExpr.Const { Value: 1 } ? "" : FmtInt(d.Hits, exprs, chinese);
-                    if (d.Amount is IntExpr.Var dvEq && (FindOpByResult(region, dvEq.Value.Name) is DealDamageOp or CustomOp { Namespace: "sts2", Opcode: "shoot_arrow" }
+                    if (d.Hits is IntExpr.Const { Value: 1 } && d.Amount is IntExpr.Var dvEq && (FindOpByResult(region, dvEq.Value.Name) is DealDamageOp or CustomOp { Namespace: "sts2", Opcode: "shoot_arrow" }
                         || (exprs.TryGetValue(dvEq.Value.Name, out var dvTxt) && dvTxt.Zh == "所造成伤害")))
                     {
                         var eqLine = chinese
                             ? $"{tgtZh}造成等量伤害。"
                             : $"Deal that much damage{tgtEn}.";
                         sentences.Add(AppendDamagePreviewSuffix(eqLine, dPrev, previewMap, chinese));
-                        if (d.DealtResult is { } drEq) exprs[drEq.Name] = new("所造成伤害", "damage dealt");
                         break;
                     }
                     var isExprAmt = d.Amount is IntExpr.Var v && FindOpByResult(region, v.Value.Name) is QueryStatOp or QueryCounterOp or QueryPowerOp;
@@ -776,8 +796,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     else if (d.Hits is not IntExpr.Const && dPrev?.DynamicHits is { } dynH && previewMap is { InCombat: true })
                         dmgLine = AppendHitsPreviewSuffix(dmgLine, dynH, chinese);
                     sentences.Add(dmgLine);
-                    if (d.DealtResult is { } dealtRes)
-                        exprs[dealtRes.Name] = new("所造成伤害", "damage dealt");
+
                     break;
                 }
 
@@ -786,7 +805,27 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     var bPrev = previewMap is not null && previewMap.TryGet(b, out var bp) ? bp : null;
                     var blkZh = G("格挡");
                     var blkEn = G("Block");
-                    if (b.Amount is IntExpr.Var bv && FindOpByResult(region, bv.Value.Name) is RatioScaleOp rScale)
+                    if (b.GainedResult is { } gained)
+                        exprs[gained.Name] = new("这次实际获得的格挡", "the Block actually gained this way");
+                    if (b.Target is not TargetExpr.PlayerSelf)
+                    {
+                        var amount = b.Amount is IntExpr.Const && bPrev is not null
+                            ? bPrev.FormatConstValue(previewMap!.HighlightCombatDiff)
+                            : FmtInt(b.Amount, exprs, chinese);
+                        var (targetZh, targetEn) = b.Target switch
+                        {
+                            TargetExpr.AllEnemies => ("所有敌人", "ALL enemies"),
+                            TargetExpr.AllOtherEnemies => ("所有其他敌人", "ALL other enemies"),
+                            TargetExpr.RandomEnemy => ("一名随机敌人", "a random enemy"),
+                            TargetExpr.LowestHpEnemy => ("生命值最低的敌人", "the enemy with the lowest HP"),
+                            TargetExpr.BoundActor => ("该生物", "that creature"),
+                            _ => ("目标敌人", "the targeted enemy")
+                        };
+                        sentences.Add(chinese ? $"给予{targetZh}{amount}点{blkZh}。" : $"Give {amount} {blkEn} to {targetEn}.");
+                        break;
+                    }
+                    if (b.Amount is IntExpr.Var bv && FindOpByResult(region, bv.Value.Name) is RatioScaleOp rScale
+                        && CanRenderPerGroup(rScale))
                     {
                         if (rScale.Divisor == 1 && FindOpByResult(region, rScale.Input.Name) is QueryStatOp { StatId: "osty_max_hp" })
                         {
@@ -807,7 +846,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     }
                     if (b.Amount is IntExpr.Var bva
                         && FindOpByResult(region, bva.Value.Name) is AddIntOp { Left: IntExpr.Const baseBlk, Right: IntExpr.Var brhs }
-                        && FindOpByResult(region, brhs.Value.Name) is RatioScaleOp bAddScale)
+                        && FindOpByResult(region, brhs.Value.Name) is RatioScaleOp bAddScale && CanRenderPerGroup(bAddScale))
                     {
                         var inp = exprs.GetValueOrDefault(bAddScale.Input.Name, new(bAddScale.Input.Name, bAddScale.Input.Name));
                         var basis = FormatScaleBasis(region, bAddScale.Input, inp, bAddScale.Divisor, chinese, highlightKeywords);
@@ -850,9 +889,17 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 
                 case DrawCardsOp dr:
                 {
+                    if (dr.DrawnResult is { } drawn)
+                        exprs[drawn.Name] = new("本次抽到的牌", "the cards just drawn", IsPlural: true);
                     if (dr.Count is IntExpr.Var dvc && FindOpByResult(region, dvc.Value.Name) is CountBagOp)
                     {
-                        sentences.Add(chinese ? "抽相同数量的牌。" : "Draw that many cards.");
+                        TryFormatCountBagOrScale(region, dr.Count, exprs, chinese, highlightKeywords, out var drawBasis, out _);
+                        sentences.Add(chinese ? $"{drawBasis}，抽1张牌。" : $"Draw 1 card {drawBasis}.");
+                        break;
+                    }
+                    if (dr.Count is IntExpr.Var space && FindOpByResult(region, space.Value.Name) is QueryStatOp { StatId: "hand_space" })
+                    {
+                        sentences.Add(chinese ? "抽牌直到手牌已满。" : "Draw until your Hand is full.");
                         break;
                     }
                     if (dr.Count is IntExpr.Var dvs && FindOpByResult(region, dvs.Value.Name) is QueryStatOp or QueryCounterOp)
@@ -870,10 +917,17 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 
                 case DrawUntilOp du:
                 {
+                    if (du.DrawnResult is { } drawn)
+                        exprs[drawn.Name] = new("本次抽到的牌", "the cards just drawn", IsPlural: true);
                     var pred = registry.Predicates.GetValueOrDefault(du.PredicateId);
-                    var adjZh = pred?.ChineseAdjective ?? du.PredicateId;
-                    var adjEn = pred?.EnglishAdjective ?? du.PredicateId;
-                    sentences.Add(chinese ? $"抽牌直到抽到一张{adjZh}牌。" : $"Draw cards until you draw a {adjEn} card.");
+                    var adjZh = FormatPredicateAdjective(du.PredicateId, pred, true, highlightKeywords);
+                    var adjEn = FormatPredicateAdjective(du.PredicateId, pred, false, highlightKeywords);
+                    var article = IndefiniteArticle(pred?.EnglishAdjective ?? "");
+                    var card = adjEn.Length == 0 ? "card" : $"{adjEn} card";
+                    var limit = du.MaxSafetyLimit is { } cap
+                        ? (chinese ? $"（最多抽{cap}张）" : $" (draw up to {cap})")
+                        : (chinese ? "或手牌已满" : " or your Hand is full");
+                    sentences.Add(chinese ? $"抽牌直到抽到一张{adjZh}牌{limit}。" : $"Draw until you draw {article} {card}{limit}.");
                     break;
                 }
 
@@ -881,7 +935,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                 {
                     var card = ConsumeBagText(di.Cards.Name);
                     if (di.DiscardedResult is { } dr)
-                        exprs[dr.Name] = new("被丢弃的牌", "discarded cards");
+                        exprs[dr.Name] = new("被丢弃的牌", "the discarded cards", IsPlural: true);
                     sentences.Add(chinese ? $"丢弃{card.Zh}。" : $"Discard {card.En}.");
                     break;
                 }
@@ -893,13 +947,14 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     var exhEn = G("Exhaust");
                     // If next op is ForEach(%exhausted), combine cleanly as "消耗...，每张牌，..."
                     if (ex.ExhaustedResult is not null && i + 1 < region.Operations.Count
+                        && cardRefUses.GetValueOrDefault(ex.ExhaustedResult.Name) == 1
                         && region.Operations[i + 1] is ForEachOp fe && fe.Items.Name == ex.ExhaustedResult.Name)
                     {
                         var innerEnv = new Dictionary<string, ExprText>(exprs, StringComparer.Ordinal)
                         {
                             [fe.Body.Parameters[0].Name] = new("该牌", "each")
                         };
-                        var inner = JoinClauses(RenderRegion(fe.Body, innerEnv, chinese, highlightKeywords), chinese);
+                        var inner = JoinClauses(RenderRegion(fe.Body, innerEnv, chinese, highlightKeywords, previewMap), chinese);
                         sentences.Add(chinese
                             ? $"{exhZh}{card.Zh}，每{exhZh}一张，{inner}"
                             : $"{exhEn} {card.En}; for each card exhausted, {LowerFirst(inner)}");
@@ -907,7 +962,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         break;
                     }
                     if (ex.ExhaustedResult is { } er)
-                        exprs[er.Name] = new("被消耗的牌", "exhausted cards");
+                        exprs[er.Name] = new("被消耗的牌", "the exhausted cards", IsPlural: true);
                     sentences.Add(chinese ? $"{exhZh}{card.Zh}。" : $"{exhEn} {card.En}.");
                     break;
                 }
@@ -1000,7 +1055,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     var amt = FmtInt(mc.Amount, exprs, chinese);
                     var scopeZh = mc.Lifetime == CardModLifetime.ThisTurn ? "本回合" : "本场战斗";
                     var scopeEn = mc.Lifetime == CardModLifetime.ThisTurn ? "this turn" : "this combat";
-                    var capEn = card.En.Length > 0 ? char.ToUpperInvariant(card.En[0]) + card.En[1..] : card.En;
+                    var subjectEn = card.En == "them" ? "they" : card.En;
+                    var capEn = subjectEn.Length > 0 ? char.ToUpperInvariant(subjectEn[0]) + subjectEn[1..] : subjectEn;
                     var costVerb = card.IsPlural ? "cost" : "costs";
                     var gainVerb = card.IsPlural ? "gain" : "gains";
                     if (mc.Kind == CardModKind.CostDelta && mc.Amount is IntExpr.Var mcv)
@@ -1028,7 +1084,13 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     }
                     sentences.Add(mc.Kind switch
                     {
-                        CardModKind.SetCost => chinese ? $"{scopeZh}{card.Zh}的耗能变为{amt}。" : $"{capEn} {costVerb} {amt} {scopeEn}.",
+                        CardModKind.SetCost => chinese ? $"{scopeZh}{card.Zh}的耗能变为{amt}。" : $"{capEn} {costVerb} {amt} Energy {scopeEn}.",
+                        CardModKind.MakeFree when mc.Lifetime == CardModLifetime.ThisTurn => chinese
+                            ? $"使{card.Zh}本回合免费打出。免除首次打出的固定耗能，并在本回合内免除固定蓝星费用。"
+                            : $"Make {card.En} free to play this turn. Waive fixed Energy on its first play and fixed Star costs for the whole turn.",
+                        CardModKind.MakeFree => chinese
+                            ? $"使{card.Zh}在本场战斗中免费打出，免除固定耗能与固定蓝星费用。"
+                            : $"Make {card.En} free to play this combat, waiving fixed Energy and Star costs.",
                         CardModKind.CostDelta when mc.Amount is IntExpr.Const { Value: > 0 } pos =>
                             chinese ? $"{scopeZh}{card.Zh}的耗能+{pos.Value}。" : $"Increase {card.En} cost by {pos.Value} {scopeEn}.",
                         CardModKind.CostDelta when mc.Amount is IntExpr.Const { Value: < 0 } neg =>
@@ -1256,16 +1318,36 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     break;
                 }
 
+                case RequireResourceOp rr:
+                {
+                    var resource = registry.Resources.GetValueOrDefault(rr.ResourceId);
+                    exprs[rr.Result.Name] = new(
+                        $"你至少有{FmtInt(rr.Amount, exprs, true)}点{G(resource?.ChineseName ?? rr.ResourceId)}",
+                        $"you have at least {FmtInt(rr.Amount, exprs, false)} {G(resource?.EnglishName ?? rr.ResourceId)}");
+                    break;
+                }
+
+                case SpendAllResourceOp spendAll:
+                {
+                    if (spendAll.Result.Name is "%x_energy" or "%x_star")
+                        break;
+                    var resource = registry.Resources.GetValueOrDefault(spendAll.ResourceId);
+                    var zh = G(resource?.ChineseName ?? spendAll.ResourceId);
+                    var en = G(resource?.EnglishName ?? spendAll.ResourceId);
+                    sentences.Add(chinese ? $"花费所有{zh}。" : $"Spend all your {en}.");
+                    exprs[spendAll.Result.Name] = new($"以此方式花费的{zh}数量", $"the amount of {en} spent this way");
+                    break;
+                }
+
                 case TrySpendResourceOp tsr:
                 {
                     var rd = registry.Resources.GetValueOrDefault(tsr.ResourceId);
                     var hlRes = rd is null || rd.AutoHighlightName;
                     var resZh = hlRes ? G(rd?.ChineseName ?? tsr.ResourceId) : rd!.ChineseName;
                     var resEn = hlRes ? G(rd?.EnglishName ?? tsr.ResourceId) : rd!.EnglishName;
-                    var amt = FmtInt(tsr.Amount, exprs, chinese);
                     exprs[tsr.ActivatedResult.Name] = new(
-                        $"消耗{amt}点{resZh}",
-                        $"you spend {amt} {resEn}");
+                        $"消耗{FmtInt(tsr.Amount, exprs, true)}点{resZh}",
+                        $"you spend {FmtInt(tsr.Amount, exprs, false)} {resEn}");
                     break;
                 }
 
@@ -1280,7 +1362,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     break;
 
                 case BoolConstOp bc:
-                    exprs[bc.Result.Name] = new(bc.Value ? "条件成立" : "条件不成立", bc.Value ? "true" : "false");
+                    exprs[bc.Result.Name] = new(bc.Value ? "条件成立" : "条件不成立", bc.Value ? "true" : "false", BoolConstant: bc.Value);
                     break;
 
                 case BoolCombineOp bco:
@@ -1289,9 +1371,9 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     var r = bco.Right is null ? new("", "") : exprs.GetValueOrDefault(bco.Right.Name, new(bco.Right.Name, bco.Right.Name));
                     exprs[bco.Result.Name] = bco.Kind switch
                     {
-                        BoolOpKind.And => new($"{l.Zh}且{r.Zh}", $"{l.En} and {r.En}"),
-                        BoolOpKind.Or => new($"{l.Zh}或{r.Zh}", $"{l.En} or {r.En}"),
-                        BoolOpKind.Not => new($"并非{l.Zh}", $"not {l.En}"),
+                        BoolOpKind.And => new($"（{l.Zh}且{r.Zh}）", $"({l.En} and {r.En})"),
+                        BoolOpKind.Or => new($"（{l.Zh}或{r.Zh}）", $"({l.En} or {r.En})"),
+                        BoolOpKind.Not => new($"并非（{l.Zh}）", $"not ({l.En})"),
                         _ => l
                     };
                     break;
@@ -1409,7 +1491,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     {
                         sentences.Add(chinese
                             ? $"如果{condTxt.Zh}，此牌耗能变为{amtStr}。"
-                            : $"This card costs {amtStr} if {condTxt.En}.");
+                            : $"This card costs {amtStr} Energy if {condTxt.En}.");
                     }
                     else if (ccm.Amount is IntExpr.Const { Value: < 0 } negCcm)
                     {
@@ -1438,17 +1520,19 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     if (mcRule.MaxCount is not null)
                     {
                         var max = FmtInt(mcRule.MaxCount, exprs, chinese);
+                        var eligibleZh = mcRule.HandOrPlayOnly ? "（仅限手牌和出牌区）" : "";
+                        var eligibleEn = mcRule.HandOrPlayOnly ? " (in your Hand or play area)" : "";
                         sentences.Add(chinese
-                            ? $"{scopeZh}你打出的下{max}张{adjZh}牌耗能变为{cost}。"
+                            ? $"{scopeZh}你打出的下{max}张{adjZh}牌耗能变为{cost}{eligibleZh}。"
                             : (max == "1"
-                                ? $"Your next {adjEn}card costs {cost}{scopeEn}."
-                                : $"Your next {max} {adjEn}cards cost {cost}{scopeEn}."));
+                                ? $"Your next {adjEn}card costs {cost} Energy{scopeEn}{eligibleEn}."
+                                : $"Your next {max} {adjEn}cards cost {cost} Energy{scopeEn}{eligibleEn}."));
                     }
                     else
                     {
                         sentences.Add(chinese
                             ? $"{scopeZh}{adjZh}牌的耗能变为{cost}。"
-                            : $"{(string.IsNullOrEmpty(adjEn) ? "All " : adjEn)}cards cost {cost}{scopeEn}.");
+                            : $"{(string.IsNullOrEmpty(adjEn) ? "All " : adjEn)}cards cost {cost} Energy{scopeEn}.");
                     }
                     break;
                 }
@@ -1533,34 +1617,46 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                 case IfOp ifOp:
                 {
                     var cond = exprs.GetValueOrDefault(ifOp.Condition.Name, new(ifOp.Condition.Name, ifOp.Condition.Name));
-                    if (ifOp.Result is { } res)
+                    ExprText? thenValue = null;
+                    ExprText? elseValue = null;
+                    var thenLines = RenderRegion(ifOp.Then, exprs, chinese, highlightKeywords, previewMap, value => thenValue = value);
+                    IReadOnlyList<string> elseLines = ifOp.Else is null
+                        ? []
+                        : RenderRegion(ifOp.Else, exprs, chinese, highlightKeywords, previewMap, value => elseValue = value);
+                    if (cond.BoolConstant is { } always)
                     {
-                        if (res.Type == SsaType.Int
-                            && ifOp.Then.Operations is [RatioScaleOp { Multiplier: 2, Divisor: 1 } dblScale, YieldOp dblYield]
-                            && dblYield.Value.Name == dblScale.Result.Name
-                            && ifOp.Else?.Operations is [YieldOp origYield]
-                            && origYield.Value.Name == dblScale.Input.Name)
-                        {
-                            var origText = exprs.GetValueOrDefault(origYield.Value.Name, new("X", "X"));
-                            exprs[res.Name] = origText;
-                            sentences.Add(chinese
-                                ? $"如果{cond.Zh}，则{origText.Zh}翻倍。"
-                                : $"If {cond.En}, double {origText.En}.");
-                            break;
-                        }
-                        var thenInner = EvaluateYieldExpr(ifOp.Then, exprs, chinese);
-                        var elseInner = ifOp.Else is null ? cond : EvaluateYieldExpr(ifOp.Else, exprs, chinese);
-                        exprs[res.Name] = res.Type == SsaType.Int
-                            ? new($"（若{cond.Zh}则为{thenInner.Zh}，否则为{elseInner.Zh}）",
-                                $"({thenInner.En} if {cond.En}, otherwise {elseInner.En})")
-                            : new($"({cond.Zh}时直接满足，否则{elseInner.Zh})",
-                                $"({elseInner.En}, or automatically if {cond.En})");
+                        var selected = always ? thenValue : elseValue;
+                        if (ifOp.Result is { } output && selected is not null)
+                            exprs[output.Name] = selected;
+                        sentences.AddRange(always ? thenLines : elseLines);
                         break;
                     }
-                    var thenStr = JoinClauses(RenderRegion(ifOp.Then, exprs, chinese, highlightKeywords, previewMap), chinese);
-                    if (ifOp.Else is { Operations.Count: > 0 })
+                    if (ifOp.Result is { } res && thenValue is not null && elseValue is not null)
                     {
-                        var elseStr = JoinClauses(RenderRegion(ifOp.Else, exprs, chinese, highlightKeywords, previewMap), chinese);
+                        exprs[res.Name] = res.Type == SsaType.Bool
+                            ? (thenValue.BoolConstant, elseValue.BoolConstant) switch
+                            {
+                                (true, false) => cond,
+                                (true, _) => new($"（{cond.Zh}或{elseValue.Zh}）", $"({cond.En} or {elseValue.En})"),
+                                (_, false) => new($"（{cond.Zh}且{thenValue.Zh}）", $"({cond.En} and {thenValue.En})"),
+                                _ => new($"（若{cond.Zh}则{thenValue.Zh}，否则{elseValue.Zh}）",
+                                    $"({thenValue.En} if {cond.En}, otherwise {elseValue.En})")
+                            }
+                            : new($"（若{cond.Zh}则为{thenValue.Zh}，否则为{elseValue.Zh}）",
+                                $"({thenValue.En} if {cond.En}, otherwise {elseValue.En})", thenValue.IsPlural || elseValue.IsPlural);
+                    }
+                    if (thenLines.Count == 0 && elseLines.Count == 0)
+                        break;
+                    var thenStr = JoinClauses(thenLines, chinese);
+                    if (thenLines.Count == 0)
+                    {
+                        var otherwise = JoinClauses(elseLines, chinese);
+                        sentences.Add(chinese ? $"如果并非（{cond.Zh}），则{otherwise}" : $"If not ({cond.En}), {LowerFirst(otherwise)}");
+                        break;
+                    }
+                    if (elseLines.Count > 0)
+                    {
+                        var elseStr = JoinClauses(elseLines, chinese);
                         sentences.Add(chinese
                             ? $"如果{cond.Zh}，则{thenStr}反之，{elseStr}"
                             : $"If {cond.En}, {LowerFirst(thenStr)} Otherwise, {LowerFirst(elseStr)}");
@@ -1574,22 +1670,27 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     break;
                 }
 
+                case YieldOp yield:
+                    onYield?.Invoke(exprs.GetValueOrDefault(yield.Value.Name, new(yield.Value.Name, yield.Value.Name)));
+                    break;
+
                 case RepeatOp rep:
                 {
+                    if (rep.Times is IntExpr.Const { Value: <= 0 })
+                        break;
                     var times = FmtInt(rep.Times, exprs, chinese);
                     // Collapse conditional extra block repeats: AddIntOp(1, YieldIf) { GainBlockOp }
                     if (rep.Times is IntExpr.Var rva
                         && FindOpByResult(region, rva.Value.Name) is AddIntOp { Left: IntExpr.Const { Value: 1 }, Right: IntExpr.Var rhsCond }
-                        && FindOpByResult(region, rhsCond.Value.Name) is IfOp { Result: not null } repCond
-                        && rep.Body.Operations is [GainBlockOp rBlk])
+                        && FindOpByResult(region, rhsCond.Value.Name) is IfOp repCond
+                        && TryGetConditionalExtraCount(repCond, exprs, out var extraN)
+                        && rep.Body.Operations is [GainBlockOp { Target: TargetExpr.PlayerSelf } rBlk])
                     {
                         var rPrev = previewMap is not null && previewMap.TryGet(rBlk, out var rp) ? rp : null;
                         var cy = exprs.GetValueOrDefault(repCond.Condition.Name, new(repCond.Condition.Name, repCond.Condition.Name));
                         var blkAmt = rBlk.Amount is IntExpr.Const && rPrev is not null
                             ? rPrev.FormatConstValue(previewMap!.HighlightCombatDiff)
                             : FmtInt(rBlk.Amount, exprs, chinese);
-                        var extraTxt = EvaluateYieldExpr(repCond.Then, exprs, chinese);
-                        var extraN = int.TryParse(extraTxt.Zh, NumberStyles.Integer, CultureInfo.InvariantCulture, out var en) ? en : 1;
                         sentences.Add(chinese
                             ? (extraN > 1
                                 ? $"获得{blkAmt}点{G("格挡")}。\n如果{cy.Zh}，则额外获得{extraN}次{G("格挡")}。"
@@ -1602,6 +1703,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     // Collapse Osty multi-hit repeats: AddIntOp(1, QueryCounterOp) { VanillaOp("osty_damage") }
                     if (rep.Times is IntExpr.Var rvc
                         && FindOpByResult(region, rvc.Value.Name) is AddIntOp { Left: IntExpr.Const { Value: 1 }, Right: IntExpr.Var rhsCtr }
+                        && FindOpByResult(region, rhsCtr.Value.Name) is QueryCounterOp or QueryStatOp
                         && rep.Body.Operations is [CustomOp { Namespace: "sts2", Opcode: "vanilla_dmg_op" } ostyVop]
                         && ostyVop.SymbolArgs.GetValueOrDefault("id") == "osty_damage")
                     {
@@ -1620,7 +1722,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         break;
                     }
                     // Collapse AutoPlay N times cleanly
-                    if (rep.Body.Operations is [AutoPlayOp repAuto])
+                    if (rep.Body.Operations is [AutoPlayOp { Target: null } repAuto])
                     {
                         var card = ConsumeBagText(repAuto.CardOrBag.Name);
                         sentences.Add(chinese ? $"打出{card.Zh}{times}次。" : $"Play {card.En} {times} times.");
@@ -1646,15 +1748,18 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 
                 case ForEachOp fe:
                 {
-                    var items = exprs.GetValueOrDefault(fe.Items.Name, new("每张牌", "each card"));
+                    var items = ConsumeBagText(fe.Items.Name, "这些牌", "those cards");
                     var innerEnv = new Dictionary<string, ExprText>(exprs, StringComparer.Ordinal)
                     {
                         [fe.Body.Parameters[0].Name] = new("该牌", "that card")
                     };
                     var inner = JoinClauses(RenderRegion(fe.Body, innerEnv, chinese, highlightKeywords, previewMap), chinese);
-                    sentences.Add(chinese
-                        ? $"对于{items.Zh}中的每张牌，{inner}"
-                        : $"For each card in {items.En}, {LowerFirst(inner)}");
+                    if (!string.IsNullOrWhiteSpace(inner))
+                    {
+                        sentences.Add(!items.IsPlural
+                            ? (chinese ? $"若存在{items.Zh}，{inner}" : $"If there is {items.En}, {LowerFirst(inner)}")
+                            : (chinese ? $"逐张处理{items.Zh}：{inner}" : $"For each of {items.En}, {LowerFirst(inner)}"));
+                    }
                     break;
                 }
 
@@ -1681,16 +1786,21 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 
                     // Natural phrasing collapse: OnEvent("card_played"/"card_drawn") { CheckCard(%ev_card, pred); If(%chk) { ... } }
                     var bodyRegion = ev.Body;
-                    if (ev.Body.Operations is [CheckCardOp chk, IfOp { Else: null } guardIf]
-                        && guardIf.Condition.Name == chk.Result.Name
-                        && registry.Predicates.TryGetValue(chk.PredicateId, out var cpd))
+                    var eventPredicateZh = "";
+                    var eventPredicateEn = "";
+                    if (ev.Body.Operations is [CheckCardOp chk, IfOp { Else: null, Result: null } guardIf]
+                        && chk.Card == ev.Body.Parameters.FirstOrDefault(p => p.Type == SsaType.CardRef)
+                        && guardIf.Condition == chk.Result
+                        && registry.Predicates.TryGetValue(chk.PredicateId, out var cpd)
+                        && (chinese ? head.Contains("一张牌", StringComparison.Ordinal) : head.Contains("a card", StringComparison.Ordinal)))
                     {
-                        var adjZh = FormatPredicateAdjective(chk.PredicateId, cpd, true, highlightKeywords);
+                        var adjZh = eventPredicateZh = FormatPredicateAdjective(chk.PredicateId, cpd, true, highlightKeywords);
                         var adjEn = FormatPredicateAdjective(chk.PredicateId, cpd, false, highlightKeywords);
+                        eventPredicateEn = adjEn.Length == 0 ? "" : adjEn + " ";
                         var art = string.IsNullOrEmpty(cpd.EnglishAdjective) ? "a" : IndefiniteArticle(cpd.EnglishAdjective);
                         head = chinese
                             ? head.Replace("一张牌", $"一张{adjZh}牌", StringComparison.Ordinal)
-                            : head.Replace("a card", $"{art} {adjEn} card", StringComparison.Ordinal);
+                            : head.Replace("a card", $"{art} {eventPredicateEn}card", StringComparison.Ordinal);
                         bodyRegion = guardIf.Then;
                     }
 
@@ -1704,8 +1814,16 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                             head = chinese ? $"当此牌在你的{zZh}中时，{head}" : $"While this card is in your {zEn}, {LowerFirst(head)}";
                     }
 
+                    if (ev.ExcludedSelfZone is { } excluded)
+                    {
+                        head = chinese
+                            ? $"当此牌不在你的{ZoneName(excluded, true)}中时，{head}"
+                            : $"While this card is outside your {ZoneName(excluded, false)}, {LowerFirst(head)}";
+                    }
+
                     // Collapse Bomb-like countdown state slot into clean "At the end of N turns, ..."
-                    if (ev.StateSlots is [{ Name: "countdown" } cdSlot]
+                    if (ev.EventId is "turn_start" or "turn_end" && ev.RequiredSelfZone is null && ev.ExcludedSelfZone is null
+                        && ev.StateSlots is [{ Name: "countdown", ResetAtTurnEnd: false } cdSlot]
                         && bodyRegion.Operations is [ReadStateOp, AddIntOp { Right: IntExpr.Const { Value: -1 } }, WriteStateOp, CompareIntOp, IfOp { Else: null } cdIf])
                     {
                         var initTurns = cdSlot.InitialInt is null ? "3" : FmtInt(cdSlot.InitialInt, eventExprs, chinese);
@@ -1742,7 +1860,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     // Collapse one-shot turn_start/turn_end RemoveSelfPowerOp into "At the start/end of your next turn"
                     if (ev.EventId is "turn_start" or "turn_end"
                         && ev.Lifetime == EventLifetime.Combat
-                        && ev.RequiredSelfZone is null
+                        && ev.RequiredSelfZone is null && ev.ExcludedSelfZone is null
                         && bodyRegion.Operations.Count > 1
                         && bodyRegion.Operations[^1] is RemoveSelfPowerOp)
                     {
@@ -1752,24 +1870,37 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         bodyRegion = bodyRegion with { Operations = [.. bodyRegion.Operations.Take(bodyRegion.Operations.Count - 1)] };
                     }
 
-                    // Collapse periodic N-card-played trigger pattern (e.g. Make It So: every 3 Skills -> Move self to Hand)
                     if (ev.EventId == "card_played"
-                        && bodyRegion.Operations.OfType<RatioScaleOp>().FirstOrDefault(r => r.Multiplier == 1 && r.Divisor > 1) is { } modScale
-                        && bodyRegion.Operations.OfType<SubIntOp>().Any()
-                        && bodyRegion.Operations.OfType<CompareIntOp>().Any(c => c.Op == CompareOp.Equal && c.Right is IntExpr.Const { Value: 0 })
-                        && bodyRegion.Operations.OfType<IfOp>().FirstOrDefault() is { } modIf)
+                        && ev.Lifetime == EventLifetime.WhileInZone
+                        && ev.RequiredSelfZone is null && ev.ExcludedSelfZone == ZoneId.Hand
+                        && eventPredicateZh == "技能"
+                        && bodyRegion.Operations is
+                        [
+                            QueryCounterOp { CounterId: "skills_played_this_turn" } count,
+                            CompareIntOp { Left: IntExpr.Var positive, Op: CompareOp.GreaterThan, Right: IntExpr.Const { Value: 0 } } test,
+                            IfOp { Else: null, Result: null } guard
+                        ]
+                        && positive.Value == count.Result && guard.Condition == test.Result
+                        && guard.Then.Operations is
+                        [
+                            RatioScaleOp { Multiplier: 1, Divisor: > 1 } group,
+                            RatioScaleOp { Divisor: 1 } product,
+                            CompareIntOp { Left: IntExpr.Var total, Op: CompareOp.Equal, Right: IntExpr.Var multiple } equality,
+                            IfOp { Else: null, Result: null } reward
+                        ]
+                        && group.Input == count.Result && product.Input == group.Result && product.Multiplier == group.Divisor
+                        && total.Value == count.Result && multiple.Value == product.Result && reward.Condition == equality.Result)
                     {
-                        var modInner = JoinClauses(RenderRegion(modIf.Then, eventExprs, chinese, highlightKeywords), chinese);
-                        var typeZh = head.Contains("技能", StringComparison.Ordinal) ? "技能牌" : (head.Contains("攻击", StringComparison.Ordinal) ? "攻击牌" : "牌");
-                        var typeEn = head.Contains("Skill", StringComparison.Ordinal) ? "Skills" : (head.Contains("Attack", StringComparison.Ordinal) ? "Attacks" : "cards");
+                        var payoff = JoinClauses(RenderRegion(reward.Then, eventExprs, chinese, highlightKeywords, previewMap), chinese);
                         sentences.Add(chinese
-                            ? $"每打出{modScale.Divisor}张{typeZh}，{modInner}"
-                            : $"Whenever you play {modScale.Divisor} {typeEn}, {LowerFirst(modInner)}");
+                            ? $"此牌不在你的手牌中时，本回合每打出{group.Divisor}张技能牌，{payoff}"
+                            : $"While this card is outside your Hand, whenever you play {group.Divisor} Skills in a turn, {LowerFirst(payoff)}");
                         break;
                     }
 
                     // Collapse cumulative per-N-resource threshold trigger pattern (e.g. Orbit: spend 4 Energy -> gain 1 Energy)
                     if (ev.EventId is "energy_spent" or "star_gained_or_spent"
+                        && ev.Lifetime == EventLifetime.Combat && ev.RequiredSelfZone is null && ev.ExcludedSelfZone is null
                         && bodyRegion.Operations.OfType<RatioScaleOp>().FirstOrDefault(r => r.Multiplier == 1 && r.Divisor > 1) is { } stepScale
                         && bodyRegion.Operations.OfType<WriteStateOp>().Any()
                         && bodyRegion.Operations.OfType<SubIntOp>().Any()
@@ -1783,22 +1914,36 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         }
                         var innerBody = JoinClauses(RenderRegion(repTrig.Body, eventExprs, chinese, highlightKeywords), chinese);
                         var unitZh = ev.EventId == "energy_spent" ? "点能量" : "点蓝星";
+                        var verbZh = ev.EventId == "energy_spent" ? "花费" : "获得或花费";
+                        var verbEn = ev.EventId == "energy_spent" ? "spend" : "gain or spend";
                         var unitEn = ev.EventId == "energy_spent" ? "Energy" : "Stars";
                         sentences.Add(chinese
-                            ? $"你每花费{stepScale.Divisor}{unitZh}，就{innerBody}"
-                            : $"Every time you spend {stepScale.Divisor} {unitEn}, {LowerFirst(innerBody)}");
+                            ? $"你每{verbZh}{stepScale.Divisor}{unitZh}，就{innerBody}"
+                            : $"Each time you {verbEn} a total of {stepScale.Divisor} {unitEn}, {LowerFirst(innerBody)}");
                         break;
                     }
 
                     // Collapse general every_n countdown-reset cadence guard across ANY event (and optional card predicate)
-                    if (SsaEventTriggerComposer.TryMatchEveryNGuard(ev, bodyRegion, out var everyN, out var everyNPayload))
+                    if (ev.Lifetime == EventLifetime.Combat && ev.RequiredSelfZone is null && ev.ExcludedSelfZone is null
+                        && SsaEventTriggerComposer.TryMatchEveryNGuard(ev, bodyRegion, out var everyN, out var everyNPayload))
                     {
-                        var innerEn = JoinClauses(RenderRegion(everyNPayload, eventExprs, chinese, highlightKeywords), chinese);
-                        var evCoreZh = head.StartsWith("每当", StringComparison.Ordinal) ? head[2..].TrimEnd('时') : head;
-                        var evCoreEn = head.StartsWith("Whenever ", StringComparison.Ordinal) ? head["Whenever ".Length..] : LowerFirst(head);
-                        sentences.Add(chinese
-                            ? $"每触发{everyN}次（{evCoreZh}），{innerEn}"
-                            : $"Every {everyN} times {evCoreEn}, {LowerFirst(innerEn)}");
+                        var payload = JoinClauses(RenderRegion(everyNPayload, eventExprs, chinese, highlightKeywords, previewMap), chinese);
+                        var perTurn = ev.StateSlots![0].ResetAtTurnEnd;
+                        var zhScope = perTurn ? "每回合" : "";
+                        var enScope = perTurn ? " in a turn" : "";
+                        var zhTrigger = ev.EventId switch
+                        {
+                            "card_drawn" => $"每抽到{everyN}张{eventPredicateZh}牌",
+                            "card_played" => $"每打出{everyN}张{eventPredicateZh}牌",
+                            _ => $"每触发{everyN}次（{head}）"
+                        };
+                        var enTrigger = ev.EventId switch
+                        {
+                            "card_drawn" => $"For every {everyN} {eventPredicateEn}cards you draw{enScope}",
+                            "card_played" => $"For every {everyN} {eventPredicateEn}cards you play{enScope}",
+                            _ => $"After every {everyN} occurrences of this trigger{enScope} ({head})"
+                        };
+                        sentences.Add(chinese ? $"{zhScope}{zhTrigger}，{payload}" : $"{enTrigger}, {LowerFirst(payload)}");
                         break;
                     }
 
@@ -1823,7 +1968,9 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                         bodyRegion = ulPayload;
                     }
 
-                    var body = JoinClauses(RenderRegion(bodyRegion, eventExprs, chinese, highlightKeywords), chinese);
+                    var body = JoinClauses(RenderRegion(bodyRegion, eventExprs, chinese, highlightKeywords, previewMap), chinese);
+                    if (string.IsNullOrWhiteSpace(body))
+                        break;
                     sentences.Add(chinese ? $"{head}，{body}" : $"{head}, {LowerFirst(body)}");
                     break;
                 }
@@ -1877,8 +2024,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 
                 case CallSnippetOp cs when registry.Snippets.TryGetValue($"{cs.Namespace}:{cs.Opcode}", out var snHandler):
                     sentences.Add(chinese
-                        ? snHandler.RenderChinese(cs, registry, e => FmtInt(e, exprs, true), r => JoinClauses(RenderRegion(r, exprs, true, highlightKeywords), true))
-                        : snHandler.RenderEnglish(cs, registry, e => FmtInt(e, exprs, false), r => JoinClauses(RenderRegion(r, exprs, false, highlightKeywords), false)));
+                        ? snHandler.RenderChinese(cs, registry, e => FmtInt(e, exprs, true), r => JoinClauses(RenderRegion(r, exprs, true, highlightKeywords, previewMap), true))
+                        : snHandler.RenderEnglish(cs, registry, e => FmtInt(e, exprs, false), r => JoinClauses(RenderRegion(r, exprs, false, highlightKeywords, previewMap), false)));
                     break;
 
                 case CustomOp { Namespace: "sts2", Opcode: "vanilla_dmg_op" } ostyScaled
@@ -1990,37 +2137,22 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
     private static string AppendHitsPreviewSuffix(string text, int hits, bool chinese) =>
         chinese ? $"{text}\n（攻击{hits}次。）" : $"{text}\n(Hits {hits} times.)";
 
-    private ExprText EvaluateYieldExpr(SsaRegion region, IReadOnlyDictionary<string, ExprText> outerExprs, bool chinese)
+    private bool TryGetConditionalExtraCount(IfOp branch, IReadOnlyDictionary<string, ExprText> exprs, out int count)
     {
-        var local = new Dictionary<string, ExprText>(outerExprs, StringComparer.Ordinal);
-        _ = RenderRegion(region, local, chinese);
-        if (region.Operations.LastOrDefault() is YieldOp yo)
-        {
-            // RenderRegion copies local internally, so re-evaluate pure ops into local or check simple cases
-            var sub = new Dictionary<string, ExprText>(outerExprs, StringComparer.Ordinal);
-            foreach (var op in region.Operations)
-            {
-                if (op is TrySpendResourceOp tsr)
-                {
-                    var rd = registry.Resources.GetValueOrDefault(tsr.ResourceId);
-                    var amt = FmtInt(tsr.Amount, sub, chinese);
-                    sub[tsr.ActivatedResult.Name] = new(
-                        $"消耗{amt}点{rd?.ChineseName ?? tsr.ResourceId}",
-                        $"you spend {amt} {rd?.EnglishName ?? tsr.ResourceId}");
-                }
-                else if (op is BoolConstOp bc)
-                {
-                    sub[bc.Result.Name] = new(bc.Value ? "直接满足" : "不满足", bc.Value ? "true" : "false");
-                }
-                else if (op is AddIntOp ai && ai.Left is IntExpr.Const lc && ai.Right is IntExpr.Const rc)
-                {
-                    var s = (lc.Value + rc.Value).ToString(CultureInfo.InvariantCulture);
-                    sub[ai.Result.Name] = new(s, s);
-                }
-            }
-            return sub.GetValueOrDefault(yo.Value.Name, new(yo.Value.Name, yo.Value.Name));
-        }
-        return new("", "");
+        count = 0;
+        return branch.Result is { Type: SsaType.Int } && branch.Else is { } elseRegion
+            && TryReadYieldedConstant(elseRegion, exprs, out var whenFalse) && whenFalse == 0
+            && TryReadYieldedConstant(branch.Then, exprs, out count) && count > 0;
+    }
+
+    private bool TryReadYieldedConstant(SsaRegion region, IReadOnlyDictionary<string, ExprText> exprs, out int value)
+    {
+        value = 0;
+        if (region.Operations.Any(op => op is not YieldOp && !op.IsPure))
+            return false;
+        ExprText? result = null;
+        RenderRegion(region, exprs, chinese: false, onYield: text => result = text);
+        return int.TryParse(result?.En, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
     }
 
     private string FormatPredicateAdjective(string predId, CardPredicateDescriptor? pred, bool chinese, bool highlightKeywords)
@@ -2091,7 +2223,14 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     "melodies_played_this_turn" => $"本回合每演奏{divisor}种{Gold("旋律", highlightKeywords)}",
                     "hp_loss_events_this_turn" => $"本回合每失去{divisor}次生命",
                     "hp_loss_events_combat" => $"本场战斗每失去{divisor}次生命",
-                    "cards_with_strike_tag_or_name" => $"牌组中每有1张“{Gold("打击", highlightKeywords)}”牌",
+                    "cards_with_strike_tag_or_name" => $"本场战斗中你每有{divisor}张“{Gold("打击", highlightKeywords)}”牌",
+                    "deck_cho_or_ki_count" => HighlightQuotedLabels($"本场战斗中你每有{divisor}张“啾”或“叽”牌", highlightKeywords),
+                    "prior_attack_hits_target" => $"本回合此前每对该目标造成{divisor}次攻击伤害",
+                    "cards_drawn_this_turn" => $"本回合每抽到{divisor}张牌",
+                    "cards_drawn_this_combat" => $"本场战斗每抽到{divisor}张牌",
+                    "cards_generated_combat" => $"本场战斗每生成{divisor}张牌",
+                    "star_cost_cards_owned" => $"你每有{divisor}张消耗{Gold("蓝星", highlightKeywords)}的牌",
+                    "sadness_generated_combat" => $"本场战斗每生成{divisor}张{Gold("悲伤", highlightKeywords)}",
                     "other_osty_attack_cards_owned" => $"你每有1张别的{Gold("奥斯提", highlightKeywords)}攻击牌",
                     "osty_attacks_this_turn" => $"本回合每使用过1次{Gold("奥斯提", highlightKeywords)}攻击牌",
                     _ => $"每有{divisor}点{HighlightQuotedLabels(fallback.Zh, highlightKeywords)}"
@@ -2110,7 +2249,14 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                 "melodies_played_this_turn" => divisor == 1 ? $"for each {Gold("melody", highlightKeywords)} played this turn" : $"for every {divisor} {Gold("melodies", highlightKeywords)} played this turn",
                 "hp_loss_events_this_turn" => divisor == 1 ? "for each time you lost HP this turn" : $"for every {divisor} times you lost HP this turn",
                 "hp_loss_events_combat" => divisor == 1 ? "for each time you lost HP this combat" : $"for every {divisor} times you lost HP this combat",
-                "cards_with_strike_tag_or_name" => "for each Strike card in your deck",
+                "cards_with_strike_tag_or_name" => divisor == 1 ? "for each Strike card you have in combat" : $"for every {divisor} Strike cards you have in combat",
+                "deck_cho_or_ki_count" => divisor == 1 ? "for each Cho or Ki card you have in combat" : $"for every {divisor} Cho or Ki cards you have in combat",
+                "prior_attack_hits_target" => divisor == 1 ? "for each prior Attack hit on that enemy this turn" : $"for every {divisor} prior Attack hits on that enemy this turn",
+                "cards_drawn_this_turn" => divisor == 1 ? "for each card drawn this turn" : $"for every {divisor} cards drawn this turn",
+                "cards_drawn_this_combat" => divisor == 1 ? "for each card drawn this combat" : $"for every {divisor} cards drawn this combat",
+                "cards_generated_combat" => divisor == 1 ? "for each card created this combat" : $"for every {divisor} cards created this combat",
+                "star_cost_cards_owned" => divisor == 1 ? "for each card you have with a Star cost" : $"for every {divisor} cards you have with a Star cost",
+                "sadness_generated_combat" => divisor == 1 ? "for each Sadness created this combat" : $"for every {divisor} Sadness cards created this combat",
                 "other_osty_attack_cards_owned" => $"for each other {Gold("Osty", highlightKeywords)} Attack card you have",
                 "osty_attacks_this_turn" => $"for each {Gold("Osty", highlightKeywords)} Attack played this turn",
                 _ => $"for every {divisor} {fallback.En}"
@@ -2125,6 +2271,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     "orb_count" => $"你每有{divisor}个充能球",
                     "unique_orb_count" => $"你每有{divisor}种充能球",
                     "other_cards_in_hand" => $"手牌中每有{divisor}张其他牌",
+                    "target_unique_debuffs" => $"目标每有{divisor}种负面效果",
+                    "hand_space" => $"手牌每有{divisor}个空位",
                     "osty_alive" => "你当前拥有奥斯提",
                     "event_amount" => $"每消耗{divisor}点",
                     _ => $"每有{divisor}点{fallback.Zh}"
@@ -2134,6 +2282,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
             {
                 "orb_count" => divisor == 1 ? "for each Orb you have" : $"for every {divisor} Orbs you have",
                 "unique_orb_count" => divisor == 1 ? "for each unique Orb you have" : $"for every {divisor} unique Orbs you have",
+                "target_unique_debuffs" => divisor == 1 ? "for each different debuff on the target" : $"for every {divisor} different debuffs on the target",
+                "hand_space" => divisor == 1 ? "for each empty space in your Hand" : $"for every {divisor} empty spaces in your Hand",
                 "other_cards_in_hand" => divisor == 1 ? "for each other card in your hand" : $"for every {divisor} other cards in your hand",
                 "osty_alive" => "if Osty is alive",
                 "event_amount" => $"for each {divisor}",
@@ -2155,16 +2305,29 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
         }
         if (srcOp is CountBagOp cb)
         {
+            if (FindOpByResult(region, cb.Bag.Name) is FilterZoneOp filter)
+            {
+                var predicate = registry.Predicates.GetValueOrDefault(filter.PredicateId);
+                var adj = FormatPredicateAdjective(filter.PredicateId, predicate, chinese, highlightKeywords);
+                var zone = ZoneName(filter.Zone, chinese);
+                return chinese
+                    ? $"{zone}中每有{divisor}张{adj}牌"
+                    : $"for {(divisor == 1 ? "each" : $"every {divisor}")} {(adj.Length == 0 ? "" : adj + " ")}{(divisor == 1 ? "card" : "cards")} in your {zone}";
+            }
             var bagZh = fallback.Zh.EndsWith("的数量", StringComparison.Ordinal) ? fallback.Zh[..^3] : fallback.Zh;
             var bagEn = fallback.En.StartsWith("number of ", StringComparison.Ordinal) ? fallback.En["number of ".Length..] : fallback.En;
             if (chinese)
             {
+                if (FindOpByResult(region, cb.Bag.Name) is DrawCardsOp)
+                    return divisor == 1 ? "本次每抽到1张牌" : $"本次每抽到{divisor}张牌";
                 if (bagZh.Contains("被丢弃", StringComparison.Ordinal))
                     return divisor == 1 ? "每丢弃1张牌" : $"每丢弃{divisor}张牌";
                 if (bagZh.Contains("被消耗", StringComparison.Ordinal))
                     return divisor == 1 ? $"每{Gold("消耗", highlightKeywords)}1张牌" : $"每{Gold("消耗", highlightKeywords)}{divisor}张牌";
                 return divisor == 1 ? $"每有1张{bagZh}" : $"每有{divisor}张{bagZh}";
             }
+            if (FindOpByResult(region, cb.Bag.Name) is DrawCardsOp)
+                return divisor == 1 ? "for each card just drawn" : $"for every {divisor} cards just drawn";
             if (bagEn.Contains("discarded", StringComparison.OrdinalIgnoreCase))
                 return divisor == 1 ? "for each card discarded" : $"for every {divisor} cards discarded";
             if (bagEn.Contains("exhausted", StringComparison.OrdinalIgnoreCase))
@@ -2173,6 +2336,9 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
         }
         return chinese ? $"每有{divisor}点{fallback.Zh}" : $"for every {divisor} {fallback.En}";
     }
+
+    private static bool CanRenderPerGroup(RatioScaleOp scale) =>
+        scale.Divisor == 1 || scale.Multiplier == 1;
 
     private bool TryFormatCountBagOrScale(
         SsaRegion region,
@@ -2193,7 +2359,7 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                 multiplier = 1;
                 return true;
             }
-            if (src is RatioScaleOp rs)
+            if (src is RatioScaleOp rs && CanRenderPerGroup(rs))
             {
                 var fb = exprs.GetValueOrDefault(rs.Input.Name, new(rs.Input.Name, rs.Input.Name));
                 basis = FormatScaleBasis(region, rs.Input, fb, rs.Divisor, chinese, highlightKeywords);
@@ -2272,6 +2438,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 
     private static string ZoneName(ZoneId zone, bool chinese) => (zone, chinese) switch
     {
+        (ZoneId.Play, true) => "出牌区",
+        (ZoneId.Play, false) => "play area",
         (ZoneId.Hand, true) => "手牌",
         (ZoneId.Hand, false) => "Hand",
         (ZoneId.Draw, true) => "抽牌堆",

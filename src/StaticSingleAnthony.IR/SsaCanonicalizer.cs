@@ -116,15 +116,21 @@ public static class SsaCanonicalizer
             case SelectCardsOp s: sb.Append(s.Zone).Append(',').Append(s.Mode).Append(',').Append(Int(s.Count)).Append(',').Append(s.PredicateId); break;
             case SampleZoneOp sz: sb.Append(sz.Zone).Append(',').Append(Int(sz.Count)).Append(',').Append(sz.PredicateId); break;
             case PeekZoneOp pz: sb.Append(pz.Zone).Append(',').Append(pz.Edge).Append(',').Append(Int(pz.Count)); break;
-            case SamplePoolOp sp: sb.Append(sp.PoolId).Append(',').Append(Int(sp.Count)).Append(',').Append(sp.PredicateId); break;
-            case SelectFromBagOp sfb: sb.Append(Val(sfb.SourceBag)).Append(',').Append(Int(sfb.Count)); break;
+            case SamplePoolOp sp:
+                sb.Append(sp.PoolId).Append(',').Append(Int(sp.Count)).Append(',').Append(sp.PredicateId);
+                if (sp.Upgraded) sb.Append(",upgraded");
+                break;
+            case SelectFromBagOp sfb:
+                sb.Append(Val(sfb.SourceBag)).Append(',').Append(Int(sfb.Count));
+                if (sfb.CanSkip) sb.Append(",skip");
+                break;
             case InstantiateTokenOp tk: sb.Append(tk.TokenId).Append(',').Append(tk.EnchantId ?? "-").Append(',').Append(tk.Upgraded).Append(',').Append(Int(tk.Count)); break;
             case CloneCardOp cl: sb.Append(Val(cl.SourceCardOrBag)).Append(',').Append(Int(cl.Copies)); break;
             case CountBagOp cb: sb.Append(Val(cb.Bag)); break;
             case DealDamageOp d: sb.Append(Tgt(d.Target)).Append(',').Append(Int(d.Amount)).Append('x').Append(Int(d.Hits)).Append(',').Append(d.Props); break;
             case GainBlockOp b: sb.Append(Tgt(b.Target)).Append(',').Append(Int(b.Amount)).Append(',').Append(b.Props); break;
             case DrawCardsOp dr: sb.Append(Int(dr.Count)); break;
-            case DrawUntilOp du: sb.Append(du.PredicateId).Append(',').Append(du.MaxSafetyLimit); break;
+            case DrawUntilOp du: sb.Append(du.PredicateId).Append(',').Append(du.MaxSafetyLimit?.ToString() ?? "hand_limit"); break;
             case DiscardCardsOp di: sb.Append(Val(di.Cards)); break;
             case ExhaustCardsOp ex: sb.Append(Val(ex.Cards)); break;
             case MoveCardsOp mv: sb.Append(Val(mv.Cards)).Append("->").Append(mv.Destination); if (mv.DestinationPosition is { } pos) sb.Append('@').Append(pos); break;
@@ -159,6 +165,7 @@ public static class SsaCanonicalizer
             case ModifyCardCostRuleOp mcRule:
                 sb.Append(mcRule.PredicateId).Append(',').Append(Int(mcRule.NewCost)).Append(',').Append(mcRule.Lifetime)
                   .Append(',').Append(mcRule.MaxCount is null ? "-" : Int(mcRule.MaxCount));
+                if (mcRule.HandOrPlayOnly) sb.Append(",hand_or_play");
                 break;
             case DamageMultiplierRuleOp dmgRule:
                 sb.Append(dmgRule.Side).Append(',').Append(dmgRule.ActorConditionId).Append(',').Append(Int(dmgRule.PercentDelta))
@@ -180,11 +187,18 @@ public static class SsaCanonicalizer
             case OnEventOp ev:
                 sb.Append(ev.EventId).Append(',').Append(ev.Lifetime).Append(',').Append(ev.Algebra).Append(',')
                   .Append(ev.RequiredSelfZone);
+                if (ev.ExcludedSelfZone is { } excludedZone)
+                    sb.Append(",exclude_zone=").Append(excludedZone);
                 if (ev.StateSlots is { Count: > 0 } slots)
                 {
                     sb.Append(",states=[");
                     foreach (var s in slots)
-                        sb.Append(s.Name).Append(':').Append(s.Type).Append('=').Append(s.InitialInt is null ? "-" : Int(s.InitialInt)).Append(',');
+                    {
+                        sb.Append(s.Name).Append(':').Append(s.Type).Append('=').Append(s.InitialInt is null ? "-" : Int(s.InitialInt));
+                        if (s.ResetAtTurnEnd)
+                            sb.Append("@turn_end");
+                        sb.Append(',');
+                    }
                     sb.Append(']');
                 }
                 break;

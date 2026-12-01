@@ -87,7 +87,7 @@ public sealed partial class SsaCorpusClauseBank
 
                 foreach (var ev in clause.Ops.OfType<OnEventOp>())
                 {
-                    if (ev.Lifetime == EventLifetime.Combat && ev.RequiredSelfZone is null && (ev.StateSlots is null || ev.EventId == "energy_spent"))
+                    if (ev.Lifetime == EventLifetime.Combat && ev.RequiredSelfZone is null && ev.ExcludedSelfZone is null && (ev.StateSlots is null || ev.EventId == "energy_spent"))
                     {
                         var cSig = $"{ev.EventId}|{ev.Lifetime}|{ev.Algebra}";
                         if (seenContainers.Add(cSig))

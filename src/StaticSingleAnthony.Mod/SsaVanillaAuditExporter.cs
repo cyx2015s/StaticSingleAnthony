@@ -1,9 +1,11 @@
 using System.Text;
 using Godot;
+using HarmonyLib;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using StaticSingleAnthony.Core;
 using StaticSingleAnthony.IR;
 using IRCardKeyword = StaticSingleAnthony.IR.CardKeyword;
@@ -90,7 +92,7 @@ public static class SsaVanillaAuditExporter
                 });
             }
         }
-        return items.Count == 0 ? "-" : string.Join(",", items);
+        return items.Count == 0 ? "-" : string.Join(",", items.Order(StringComparer.Ordinal));
     }
 
     private static string FormatSsaKeywords(SsaCard card, bool chinese)
@@ -112,14 +114,18 @@ public static class SsaVanillaAuditExporter
         }
         foreach (var ck in card.Shell.CustomKeywords)
         {
-            if (SsaRunManager.Registry.CustomKeywords.TryGetValue(ck, out var ckd))
-                items.Add(chinese ? ckd.ChineseName : ckd.EnglishName);
-            else if (string.Equals(ck, "shoot", StringComparison.OrdinalIgnoreCase))
-                items.Add(chinese ? "发射" : "Shoot");
-            else
-                items.Add(ck);
+            items.Add(ck switch
+            {
+                "wah" => chinese ? "哇" : "Wah",
+                "cho" => chinese ? "啾" : "Cho",
+                "ki" => chinese ? "叽" : "Ki",
+                "shoot" => chinese ? "发射" : "Shoot",
+                _ when SsaRunManager.Registry.CustomKeywords.TryGetValue(ck, out var ckd) =>
+                    chinese ? ckd.ChineseName : ckd.EnglishName,
+                _ => ck
+            });
         }
-        return items.Count == 0 ? "-" : string.Join(",", items);
+        return items.Count == 0 ? "-" : string.Join(",", items.Order(StringComparer.Ordinal));
     }
 
     public static string? DumpAuditNow()
@@ -127,75 +133,79 @@ public static class SsaVanillaAuditExporter
         try
         {
             var chinese = LocManager.Instance?.Language is "zhs" or "zht";
-            var pools = new (string Pool, IReadOnlyList<SsaCard> Cards)[]
-            {
-                ("Ironclad", VanillaCatalogRegistry.Ironclad),
-                ("Silent", VanillaCatalogRegistry.Silent),
-                ("Defect", VanillaCatalogRegistry.Defect),
-                ("Necrobinder", VanillaCatalogRegistry.Necrobinder),
-                ("Regent", VanillaCatalogRegistry.Regent),
-                ("Fool", VanillaCatalogRegistry.Fool),
-                ("Colorless", VanillaCatalogRegistry.Colorless)
-            };
-
+            var entries = VanillaCatalogRegistry.AllEntries;
             var byClassName = ModelDb.AllCards
-                .GroupBy(c => c.GetType().Name, StringComparer.Ordinal)
-                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-
+                .Where(card => card.GetType().Assembly == typeof(CardModel).Assembly)
+                .ToDictionary(card => card.GetType().Name, StringComparer.Ordinal);
             var sb = new StringBuilder();
+            var matched = 0;
+            var reviewed = 0;
+            var baseShellDiffs = 0;
+            var reviewedUpgradeShellDiffs = 0;
+            var candidates = 0;
+            var candidateShellDiffs = 0;
+            var errors = 0;
+            var wasSuppressed = SsaNativeDescriptionController.SuppressRewriteForAudit;
             SsaNativeDescriptionController.SuppressRewriteForAudit = true;
             try
             {
-                foreach (var (poolName, cards) in pools)
+                foreach (var entry in entries)
                 {
-                    foreach (var ssaBase in cards)
+                    var ssaBase = entry.Card;
+                    var clsName = entry.CardId switch { "VoidCard" => "Void", "EchoFormCard" => "EchoForm", _ => entry.CardId };
+                    sb.AppendLine($"## {ssaBase.Shell.Id} | {ssaBase.Shell.ChineseTitle} ({ssaBase.Shell.EnglishTitle})");
+                    if (!byClassName.TryGetValue(clsName, out var canonical))
                     {
-                        var rawId = ssaBase.Shell.Id.Split('/')[^1];
-                        var clsName = rawId switch
+                        sb.AppendLine("  Missing native counterpart.");
+                        continue;
+                    }
+                    matched++;
+                    try
+                    {
+                        var vBase = (CardModel)canonical.ToMutable();
+                        var vUpg = (CardModel)canonical.ToMutable();
+                        vUpg.UpgradeInternal();
+                        var baseDiff = WritePair(vBase, ssaBase, ssaBase, "Base", chinese, sb);
+                        if (baseDiff)
+                            baseShellDiffs++;
+                        if (VanillaCatalogRegistry.TryGetReviewedUpgrade(ssaBase, out var ssaUpgrade))
                         {
-                            "VoidCard" => "Void",
-                            "EchoFormCard" => "EchoForm",
-                            _ => rawId
-                        };
-
-                        var ssaUpg = SsaRunManager.UpgradeRewriter.GenerateCandidates(ssaBase).FirstOrDefault()?.UpgradedCard ?? ssaBase;
-                        var ssaBaseCost = ssaBase.Shell.HasEnergyCostX ? "X" : ssaBase.Shell.Cost.ToString();
-                        var ssaUpgCost = ssaUpg.Shell.HasEnergyCostX ? "X" : ssaUpg.Shell.Cost.ToString();
-                        var ssaBaseKws = FormatSsaKeywords(ssaBase, chinese);
-                        var ssaUpgKws = FormatSsaKeywords(ssaUpg, chinese);
-                        var ssaBaseText = SsaRunManager.FormatDescription(ssaBase, chinese).Replace("\n", " / ");
-                        var ssaUpgText = SsaRunManager.FormatDescription(ssaUpg, chinese, baseCardForUpgradeDiff: ssaBase, highlightChanges: true).Replace("\n", " / ");
-
-                        sb.AppendLine($"## {poolName}/{clsName} | {ssaBase.Shell.ChineseTitle} ({ssaBase.Shell.EnglishTitle})");
-                        if (byClassName.TryGetValue(clsName, out var canonical))
-                        {
-                            var vBase = (CardModel)canonical.ToMutable();
-                            var vUpg = (CardModel)canonical.ToMutable();
-                            vUpg.UpgradeInternal();
-
-                            var vBaseCost = vBase.EnergyCost.CostsX ? "X" : vBase.EnergyCost.GetWithModifiers(CostModifiers.None).ToString();
-                            var vUpgCost = vUpg.EnergyCost.CostsX ? "X" : vUpg.EnergyCost.GetWithModifiers(CostModifiers.None).ToString();
-                            var vBaseKws = FormatStsKeywords(vBase.CanonicalKeywords, vBase.Tags, chinese);
-                            var vUpgKws = FormatStsKeywords(vUpg.Keywords, vUpg.Tags, chinese);
-                            var vBaseText = vBase.GetDescriptionForPile(PileType.None).Replace("\n", " / ");
-                            var vUpgText = vUpg.GetDescriptionForPile(PileType.None).Replace("\n", " / ");
-                            sb.AppendLine($"  Vanilla Base ({vBaseCost}c, {vBase.CanonicalStarCost}s, {vBase.Rarity}, {vBase.Type}, kw=[{vBaseKws}]): {vBaseText}");
-                            sb.AppendLine($"  SSA Base     ({ssaBaseCost}c, {ssaBase.Shell.StarCost}s, {ssaBase.Shell.Rarity}, {ssaBase.Shell.Type}, kw=[{ssaBaseKws}]): {ssaBaseText}");
-                            sb.AppendLine($"  Vanilla Upg+ ({vUpgCost}c, {vUpg.CurrentStarCost}s, kw=[{vUpgKws}]): {vUpgText}");
-                            sb.AppendLine($"  SSA Upg+     ({ssaUpgCost}c, {ssaUpg.Shell.StarCost}s, kw=[{ssaUpgKws}]): {ssaUpgText}");
+                            reviewed++;
+                            if (WritePair(vUpg, ssaUpgrade, ssaBase, "Upg+", chinese, sb))
+                                reviewedUpgradeShellDiffs++;
                         }
                         else
                         {
-                            sb.AppendLine($"  SSA Base ({ssaBaseCost}c, kw=[{ssaBaseKws}]): {ssaBaseText}");
-                            sb.AppendLine($"  SSA Upg+ ({ssaUpgCost}c, kw=[{ssaUpgKws}]): {ssaUpgText}");
+                            sb.AppendLine($"  Vanilla Upg+ ({NativeShell(vUpg, chinese)}): {SingleLine(vUpg.GetDescriptionForPile(PileType.None))}");
+                            var candidate = SsaRunManager.UpgradeRewriter.GenerateCandidates(ssaBase).FirstOrDefault();
+                            if (candidate is null)
+                            {
+                                sb.AppendLine("  No reviewed SSA upgrade and no synthesis candidate.");
+                                continue;
+                            }
+                            candidates++;
+                            var candidateText = FormatSsaAuditText(candidate.UpgradedCard, ssaBase, chinese, highlightChanges: true);
+                            sb.AppendLine($"  SSA candidate ({SsaShell(candidate.UpgradedCard, chinese)}): {candidateText}");
+                            if (ShellDiffers(vUpg, candidate.UpgradedCard))
+                            {
+                                candidateShellDiffs++;
+                                sb.AppendLine("  Candidate shell mismatch.");
+                            }
                         }
+                    }
+                    catch (Exception ex)
+                    {
+                        errors++;
+                        sb.AppendLine($"  Audit error: {ex.GetType().Name}: {ex.Message}");
                     }
                 }
             }
             finally
             {
-                SsaNativeDescriptionController.SuppressRewriteForAudit = false;
+                SsaNativeDescriptionController.SuppressRewriteForAudit = wasSuppressed;
             }
+
+            sb.Insert(0, $"# Native/SSA description audit | Language={LocManager.Instance?.Language} | Catalog={entries.Count} | Native matches={matched} | Base shell differences={baseShellDiffs} | Reviewed upgrades={reviewed} | Reviewed upgrade shell differences={reviewedUpgradeShellDiffs} | Unreviewed synthesis candidates={candidates} | Candidate shell differences={candidateShellDiffs} | Audit errors={errors}\n");
 
             var outPath = ProjectSettings.GlobalizePath("user://ssa_vanilla_audit.txt");
             File.WriteAllText(outPath, sb.ToString(), Encoding.UTF8);
@@ -208,6 +218,44 @@ public static class SsaVanillaAuditExporter
             return null;
         }
     }
+
+    private static bool WritePair(CardModel native, SsaCard ssa, SsaCard baseCard, string stage, bool chinese, StringBuilder output)
+    {
+        var nativeShell = NativeShell(native, chinese);
+        var ssaShell = SsaShell(ssa, chinese);
+        var nativeText = SingleLine(native.GetDescriptionForPile(PileType.None));
+        var ssaText = FormatSsaAuditText(ssa, baseCard, chinese, highlightChanges: stage == "Upg+");
+        output.AppendLine($"  Vanilla {stage} ({nativeShell}): {nativeText}");
+        output.AppendLine($"  SSA {stage}     ({ssaShell}): {ssaText}");
+        var shellDiff = ShellDiffers(native, ssa);
+        if (shellDiff)
+            output.AppendLine($"  {stage} shell mismatch.");
+        return shellDiff;
+    }
+
+    private static string FormatSsaAuditText(SsaCard card, SsaCard baseCard, bool chinese, bool highlightChanges) =>
+        SingleLine(SsaCardDescriptionFormatter.FormatForSts2(card, SsaRunManager.PrettyPrinter, SsaRunManager.Registry, chinese,
+            baseCardForUpgradeDiff: baseCard, highlightChanges: highlightChanges, formatEnergyIcons: false));
+
+    private static bool ShellDiffers(CardModel native, SsaCard ssa) => NativeShell(native, false) != SsaShell(ssa, false);
+
+    private static string NativeShell(CardModel card, bool chinese)
+    {
+        var energy = card.EnergyCost.CostsX ? "X" : card.EnergyCost.GetWithModifiers(CostModifiers.None).ToString();
+        var stars = card.HasStarCostX ? "X" : card.CurrentStarCost.ToString();
+        var target = card.TargetType == TargetType.AnyEnemy ? "selected enemy" : "no selected enemy";
+        return $"{energy}c, {stars}s, {card.Rarity}, {card.Type}, {target}, kw=[{FormatStsKeywords(card.Keywords, card.Tags, chinese)}]";
+    }
+
+    private static string SsaShell(SsaCard card, bool chinese)
+    {
+        var energy = card.Shell.HasEnergyCostX ? "X" : card.Shell.Cost.ToString();
+        var stars = card.Shell.HasStarCostX ? "X" : card.Shell.StarCost.ToString();
+        var target = card.Shell.Target == TargetMode.SingleEnemy || SsaSts2Executor.UsesSelectedEnemy(card.Body) ? "selected enemy" : "no selected enemy";
+        return $"{energy}c, {stars}s, {card.Shell.Rarity}, {card.Shell.Type}, {target}, kw=[{FormatSsaKeywords(card, chinese)}]";
+    }
+
+    private static string SingleLine(string text) => text.Replace("\r", "", StringComparison.Ordinal).Replace("\n", " / ", StringComparison.Ordinal);
 
     public static string? DumpGeneratedPoolsNow()
     {
@@ -292,4 +340,11 @@ public static class SsaVanillaAuditExporter
             || op.ChildRegions().Any(r => Walk(r.Region, rName)));
         return Walk(card.Body, resId) || Walk(card.Passives, resId);
     }
+}
+
+
+[HarmonyPatch(typeof(NMainMenu), nameof(NMainMenu._Ready))]
+internal static class SsaAuditMainMenuPatch
+{
+    private static void Postfix() => SsaVanillaAuditExporter.DumpIfRequested();
 }

@@ -49,13 +49,15 @@ public static partial class SsaCardDescriptionFormatter
     [GeneratedRegex(@"获得(?<open>\[green\])?(?<num>\d+)(?<close>\[/green\])?点(?:\[gold\])?能量(?:\[/gold\])?", RegexOptions.CultureInvariant)]
     private static partial Regex ChineseEnergyRegex();
 
-    [GeneratedRegex(@"Gain (?<open>\[green\])?(?<num>\d+)(?<close>\[/green\])? (?:\[gold\])?Energy(?:\[/gold\])?", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"Gain (?<open>\[green\])?(?<num>\d+)(?<close>\[/green\])? (?:\[gold\])?Energy(?![A-Za-z0-9_])(?:\[/gold\])?", RegexOptions.CultureInvariant)]
     private static partial Regex EnglishEnergyRegex();
 
-    [GeneratedRegex(@"(\[gold\].*?\[/gold\]|\[[^\]]+\]|\{[^}]+\})", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
+    private const string ProtectedSpanPattern = @"\[(?<style>gold|green|red|purple|img)\].*?\[/\k<style>\]|\[[^\]]+\]|\{[^}]+\}";
+
+    [GeneratedRegex(ProtectedSpanPattern, RegexOptions.Singleline | RegexOptions.CultureInvariant)]
     private static partial Regex ProtectedSpanRegex();
 
-    [GeneratedRegex(@"\d+|[A-Za-z]+|\s+|[^\dA-Za-z\s]", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(ProtectedSpanPattern + @"|[+-]?\d+|[A-Za-z]+|\s+|[^\dA-Za-z\s]", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
     private static partial Regex DiffTokenRegex();
 
     [GeneratedRegex(@"\d+", RegexOptions.CultureInvariant)]
@@ -269,12 +271,20 @@ public static partial class SsaCardDescriptionFormatter
             hash.Add(kv.Value.EnglishName);
             hash.Add(kv.Value.AutoHighlightName);
         }
+        hash.Add(registry.Enchants.Count);
+        foreach (var kv in registry.Enchants.OrderBy(k => k.Key, StringComparer.Ordinal))
+        {
+            hash.Add(kv.Key);
+            hash.Add(kv.Value.ChinesePrefix);
+            hash.Add(kv.Value.EnglishPrefix);
+        }
         hash.Add(registry.CustomKeywords.Count);
         foreach (var kv in registry.CustomKeywords.OrderBy(k => k.Key, StringComparer.Ordinal))
         {
             hash.Add(kv.Key);
             hash.Add(kv.Value.ChineseName);
             hash.Add(kv.Value.EnglishName);
+            hash.Add(kv.Value.ShowInCardTitleInsteadOfBody);
         }
         return hash.ToHashCode();
     }
@@ -345,31 +355,16 @@ public static partial class SsaCardDescriptionFormatter
         }
     }
 
-    private static string WrapAddedLine(string line) =>
-        string.IsNullOrWhiteSpace(line)
-            ? line
-            : $"[green]{line.Replace("[gold]", "", StringComparison.Ordinal).Replace("[/gold]", "", StringComparison.Ordinal)}[/green]";
+    private static string WrapAddedLine(string line)
+    {
+        var tokens = TokenizeDiff(line);
+        return ApplyGreen(tokens, new HashSet<int>());
+    }
 
     private static string HighlightLineDiff(string baseLine, string newLine, bool chinese)
     {
         if (string.Equals(baseLine, newLine, StringComparison.Ordinal))
             return newLine;
-
-        var baseDigits = DigitsRegex().Matches(baseLine).Select(m => m.Value).ToArray();
-        var newDigits = DigitsRegex().Matches(newLine).Select(m => m.Value).ToArray();
-        if (string.Equals(NormalizeLineSkeleton(baseLine), NormalizeLineSkeleton(newLine), StringComparison.Ordinal)
-            && baseDigits.Length == newDigits.Length
-            && baseDigits.Length > 0)
-        {
-            var idx = 0;
-            return DigitsRegex().Replace(newLine, m =>
-            {
-                var b = baseDigits[idx];
-                var n = newDigits[idx];
-                idx++;
-                return string.Equals(b, n, StringComparison.Ordinal) ? n : $"[green]{n}[/green]";
-            });
-        }
 
         var baseTokens = TokenizeDiff(baseLine);
         var newTokens = TokenizeDiff(newLine);
@@ -379,23 +374,25 @@ public static partial class SsaCardDescriptionFormatter
         var pairs = ComputeLcsPairs(bKeys, nKeys);
         var matchedNewIndices = pairs.Select(p => p.NewIndex).ToHashSet();
 
-        var sb = new StringBuilder(newLine.Length + 24);
+        return ApplyGreen(newTokens, matchedNewIndices);
+    }
+
+    private static string ApplyGreen(string[] tokens, IReadOnlySet<int> unchanged)
+    {
+        var sb = new StringBuilder();
         var inGreen = false;
-        for (var i = 0; i < newTokens.Length; i++)
+        for (var i = 0; i < tokens.Length; i++)
         {
-            var tok = newTokens[i];
-            var isChanged = !matchedNewIndices.Contains(i) && !string.IsNullOrWhiteSpace(tok);
-            if (isChanged && !inGreen)
+            var token = tokens[i];
+            var isGold = token.StartsWith("[gold]", StringComparison.Ordinal) && token.EndsWith("[/gold]", StringComparison.Ordinal);
+            var isChanged = !unchanged.Contains(i) && !string.IsNullOrWhiteSpace(token)
+                && (isGold || !token.StartsWith('['));
+            if (isChanged != inGreen)
             {
-                sb.Append("[green]");
-                inGreen = true;
+                sb.Append(isChanged ? "[green]" : "[/green]");
+                inGreen = isChanged;
             }
-            else if (!isChanged && inGreen)
-            {
-                sb.Append("[/green]");
-                inGreen = false;
-            }
-            sb.Append(tok);
+            sb.Append(isChanged && isGold ? token[6..^7] : token);
         }
         if (inGreen)
             sb.Append("[/green]");

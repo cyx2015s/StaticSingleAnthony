@@ -176,16 +176,22 @@ public static class SsaEventTriggerComposer
     {
         periodN = 0;
         innerPayload = bodyRegion;
-        if (ev.StateSlots is not [{ Name: "every_n", InitialInt: IntExpr.Const { Value: >= 2 } initConst }])
+        if (ev.StateSlots is not [{ InitialInt: IntExpr.Const { Value: >= 2 } initConst } slot])
             return false;
         if (bodyRegion.Operations is
             [
-                ReadStateOp { SlotName: "every_n" },
-                AddIntOp { Right: IntExpr.Const { Value: -1 } },
-                CompareIntOp { Op: CompareOp.LessOrEqual, Right: IntExpr.Const { Value: 0 } },
-                IfOp { Else: not null } fireIf
+                ReadStateOp read,
+                AddIntOp { Left: IntExpr.Var input, Right: IntExpr.Const { Value: -1 } } decrement,
+                CompareIntOp { Left: IntExpr.Var next, Op: CompareOp.LessOrEqual, Right: IntExpr.Const { Value: 0 } } test,
+                IfOp { Result: null, Else: not null } fireIf
             ]
-            && fireIf.Then.Operations is [WriteStateOp { SlotName: "every_n" }, ..])
+            && read.SlotName == slot.Name && input.Value == read.Result
+            && next.Value == decrement.Result && fireIf.Condition == test.Result
+            && fireIf.Then.Operations is [WriteStateOp { Value: IntExpr.Const resetValue } reset, ..]
+            && reset.SlotName == slot.Name && resetValue.Value == initConst.Value
+            && fireIf.Else.Operations is [WriteStateOp { Value: IntExpr.Var remaining } update]
+            && update.SlotName == slot.Name && remaining.Value == decrement.Result
+            && !fireIf.Then.Operations.Skip(1).Any(op => op is ReadStateOp or WriteStateOp))
         {
             periodN = initConst.Value;
             innerPayload = fireIf.Then with { Operations = [.. fireIf.Then.Operations.Skip(1)] };

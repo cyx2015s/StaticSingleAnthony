@@ -387,7 +387,7 @@ public static class DefectCatalog
 
             Atk("Synthesis", "人工合成", "Synthesis", 2, CardRarity.Uncommon, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(14), C(1, false), DamageProps.Powered),
-                new ModifyCardCostRuleOp("power", C(0, false), EventLifetime.Combat, C(1, false)))),
+                new ModifyCardCostRuleOp("power", C(0, false), EventLifetime.Combat, C(1, false), HandOrPlayOnly: true))),
 
             Skl("Tempest", "暴风雨", "Tempest", 0, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new ChannelOrbOp("lightning", new IntExpr.XParam("energy"))), hasCostX: true),
@@ -421,7 +421,7 @@ public static class DefectCatalog
 
             Skl("WhiteNoise", "白噪声", "White Noise", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new SamplePoolOp("any_power_pool", C(1, false), "power", toks),
-                new ModifyCardOp(toks, CardModKind.SetCost, C(0, false), CardModLifetime.ThisTurn),
+                new ModifyCardOp(toks, CardModKind.MakeFree, C(0, false), CardModLifetime.ThisTurn),
                 new MoveCardsOp(toks, ZoneId.Hand)), [CardKeyword.Exhaust]),
 
             Skl("Zap", "电击", "Zap", 1, CardRarity.Basic, TargetMode.Other, _ => SsaRegion.FromOps(

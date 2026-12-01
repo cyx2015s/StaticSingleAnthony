@@ -279,8 +279,8 @@ public static class RegentCatalog
                             new RatioScaleOp(scaled, 3, 1, sum, UpgradableMultiplier: false, UpgradableDivisor: false),
                             new CompareIntOp(V(cnt), CompareOp.Equal, V(sum), Val("%cond_mod", SsaType.Bool)),
                             new IfOp(Val("%cond_mod", SsaType.Bool), SsaRegion.FromOps(
-                                new MoveCardsOp(SelfCard, ZoneId.Hand, ZoneId.Discard)))))
-                    ], requiredSelfZone: ZoneId.Discard))),
+                                new MoveCardsOp(SelfCard, ZoneId.Hand)))))
+                    ]) with { ExcludedSelfZone = ZoneId.Hand })),
 
             Skl("ManifestAuthority", "君权自授", "Manifest Authority", 1, CardRarity.Uncommon, TargetMode.Other, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(7), DamageProps.Powered),
@@ -452,8 +452,8 @@ public static class RegentCatalog
                 new GainResourceOp("star", C(2)))),
 
             Pwr("VoidForm", "虚空形态", "Void Form", 3, CardRarity.Rare, () => SsaRegion.FromOps(
-                VanillaOp("end_turn"),
-                new ApplyRuleOp("regent_void_form", C(2))), [CardKeyword.Ethereal]),
+                new ApplyRuleOp("regent_void_form", C(2)),
+                VanillaOp("end_turn")), [CardKeyword.Ethereal]),
 
             Atk("WroughtInWar", "战火铸就", "Wrought in War", 1, CardRarity.Common, TargetMode.SingleEnemy, tgt => SsaRegion.FromOps(
                 new DealDamageOp(tgt, C(7), C(1, false), DamageProps.Powered),

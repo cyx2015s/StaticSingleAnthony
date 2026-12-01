@@ -186,7 +186,8 @@ public sealed record SamplePoolOp(
     string PoolId,
     IntExpr Count,
     string PredicateId,
-    SsaValue Result) : SsaOp
+    SsaValue Result,
+    bool Upgraded = false) : SsaOp
 {
     public override SsaValue? Output => Result;
     public override bool IsPure => true;
@@ -196,7 +197,8 @@ public sealed record SamplePoolOp(
 public sealed record SelectFromBagOp(
     SsaValue SourceBag,
     IntExpr Count,
-    SsaValue Result) : SsaOp
+    SsaValue Result,
+    bool CanSkip = false) : SsaOp
 {
     public override SsaValue? Output => Result;
     public override IEnumerable<SsaValue> ReferencedValues() => [SourceBag, .. Ref(Count)];
@@ -463,7 +465,8 @@ public sealed record ModifyCardCostRuleOp(
     string PredicateId,
     IntExpr NewCost,
     EventLifetime Lifetime = EventLifetime.Combat,
-    IntExpr? MaxCount = null) : SsaOp
+    IntExpr? MaxCount = null,
+    bool HandOrPlayOnly = false) : SsaOp
 {
     public override IEnumerable<SsaValue> ReferencedValues() =>
         MaxCount is null ? Ref(NewCost) : Ref(NewCost).Concat(Ref(MaxCount));
@@ -545,7 +548,7 @@ public sealed record ReplayCardOp(SsaValue CardOrBag, IntExpr ExtraTimes) : SsaO
 
 public sealed record DrawUntilOp(
     string PredicateId,
-    int MaxSafetyLimit = 10,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] int? MaxSafetyLimit = 10,
     SsaValue? DrawnResult = null) : SsaOp
 {
     public override SsaValue? Output => DrawnResult;
@@ -652,7 +655,8 @@ public sealed record OnEventOp(
     ZoneId? RequiredSelfZone = null,
     bool ExcludeArmingPlay = true,
     PowerAlgebraKind Algebra = PowerAlgebraKind.InstancedStateful,
-    IReadOnlyList<PowerStateSlot>? StateSlots = null) : SsaOp
+    IReadOnlyList<PowerStateSlot>? StateSlots = null,
+    ZoneId? ExcludedSelfZone = null) : SsaOp
 {
     public override IEnumerable<(string Name, SsaRegion Region)> ChildRegions()
     {

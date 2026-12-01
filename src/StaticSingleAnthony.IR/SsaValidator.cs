@@ -263,8 +263,15 @@ public static class SsaValidator
             case ReplayCardOp rc when rc.CardOrBag.Type is not (SsaType.CardRef or SsaType.CardBag):
                 errors.Add($"ReplayCardOp target must be CardRef or CardBag, got {rc.CardOrBag.Type}.");
                 break;
-            case DrawUntilOp du when du.DrawnResult is not null && du.DrawnResult.Type != SsaType.CardBag:
-                errors.Add($"DrawUntilOp DrawnResult must be CardBag, got {du.DrawnResult.Type}.");
+            case DrawUntilOp du:
+                if (du.DrawnResult is { Type: not SsaType.CardBag })
+                    errors.Add($"DrawUntilOp DrawnResult must be CardBag, got {du.DrawnResult.Type}.");
+                if (du.MaxSafetyLimit is < 0)
+                    errors.Add("DrawUntilOp MaxSafetyLimit must be nonnegative.");
+                break;
+
+            case OnEventOp ev when ev.ExcludedSelfZone is { } excluded && (excluded == ev.RequiredSelfZone || excluded == ZoneId.AllCombatPiles):
+                errors.Add("OnEventOp ExcludedSelfZone must name a single pile other than RequiredSelfZone.");
                 break;
             case CustomOp cu when cu.Regions is { Count: > 0 }:
                 foreach (var (rKey, reg) in cu.Regions)
