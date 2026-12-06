@@ -22,6 +22,9 @@ using MegaCrit.Sts2.Core.Models.Enchantments;
 using MegaCrit.Sts2.Core.Models.Orbs;
 using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
+using MegaCrit.Sts2.Core.Rewards;
+using MegaCrit.Sts2.Core.Rooms;
+using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.ValueProps;
 using StaticSingleAnthony.Core;
 using StaticSingleAnthony.IR;
@@ -500,6 +503,16 @@ internal static class SsaSts2Executor
     /// </summary>
     public static bool ShouldCardGlowGold(Player owner, ICombatState combatState, SsaCardModel cardModel, SsaCard ssaCard)
     {
+        if (ContainsVanillaOp(ssaCard.Body, "fool_if_dislodged_energy")
+            && combatState.HittableEnemies.Any(e => e.IsAlive && e.GetPower<ImpaledPower>() is { HitCounter: 1 } imp && imp.Applier == owner.Creature))
+        {
+            return true;
+        }
+        if (ContainsVanillaOp(ssaCard.Body, "fool_double_if_impaled")
+            && combatState.HittableEnemies.Any(e => e.IsAlive && e.HasPower<ImpaledPower>()))
+        {
+            return true;
+        }
         var known = CreateBaseFrameValues(owner, cardModel, selectedTarget: null);
         known.Remove("%target");
         PopulatePreviewResourceValues(owner, combatState, cardModel, ssaCard, known, applySts2Hook: true);
@@ -573,7 +586,7 @@ internal static class SsaSts2Executor
                     break;
 
                 case QueryCounterOp qc:
-                    known[qc.Result.Name] = QueryCounter(owner, combatState, qc.CounterId);
+                    known[qc.Result.Name] = QueryCounter(owner, combatState, qc.CounterId, known);
                     break;
 
                 case QueryStatOp qs:
@@ -809,9 +822,11 @@ internal static class SsaSts2Executor
             value = 0;
             return false;
         }
-        if (q.StatId is "hand_space" or "orb_count" or "unique_orb_count"
+        if (q.StatId is "hand_space" or "other_cards_in_hand" or "orb_count" or "unique_orb_count"
             or "all_poison_sum" or "osty_alive" or "osty_hp" or "osty_max_hp"
-            or "doom_applied_this_turn" or "enemies_count" or "top_of_draw")
+            or "first_play_this_turn" or "osty_attacked_this_turn"
+            or "doom_applied_this_turn" or "enemies_count" or "top_of_draw"
+            or "has_any_arrow" or "has_wah_or_ki" or "has_cho_or_ki" or "has_wah_or_cho")
         {
             value = EvaluateQueryStat(owner, combatState, q, known);
             return true;
@@ -841,6 +856,8 @@ internal static class SsaSts2Executor
 
         var isReplay = !cardPlay.IsFirstInSeries;
         var values = CreateBaseFrameValues(owner, cardModel, cardPlay.Target);
+        values["%__play_start_stretch"] = owner.Creature.GetPowerAmount<StretchPower>();
+        values["%__play_start_history_count"] = CombatManager.Instance.History.Entries.Count();
         if (SsaPrelude.HasEnergyCostX(ssaCard.Prelude))
         {
             var rawEnergyX = cardPlay.IsAutoPlay
@@ -926,7 +943,8 @@ internal static class SsaSts2Executor
         string eventId,
         PlayerChoiceContext choiceContext,
         CardModel? eventCard = null,
-        Creature? eventActor = null)
+        Creature? eventActor = null,
+        int eventAmount = 0)
     {
         if (ssaCard.Passives.Operations.Count == 0) return;
         var owner = cardModel.Owner;
@@ -941,7 +959,7 @@ internal static class SsaSts2Executor
                 continue;
 
             var captured = CreateBaseFrameValues(owner, cardModel, eventActor);
-            await ExecuteTriggeredBodyAsync(cardModel, ssaCard, op.Body, captured, choiceContext, eventCard, eventActor);
+            await ExecuteTriggeredBodyAsync(cardModel, ssaCard, op.Body, captured, choiceContext, eventCard, eventActor, eventAmount: eventAmount);
         }
     }
 
@@ -1067,7 +1085,7 @@ internal static class SsaSts2Executor
                     values[qr.Result.Name] = QueryResource(owner, qr.ResourceId);
                     break;
                 case QueryCounterOp qc:
-                    values[qc.Result.Name] = QueryCounter(owner, combatState, qc.CounterId);
+                    values[qc.Result.Name] = QueryCounter(owner, combatState, qc.CounterId, values);
                     break;
                 case QueryPowerOp qp:
                 {
@@ -1246,7 +1264,7 @@ internal static class SsaSts2Executor
                 }
 
                 case QueryCounterOp qc:
-                    values[qc.Result.Name] = QueryCounter(owner, combatState, qc.CounterId);
+                    values[qc.Result.Name] = QueryCounter(owner, combatState, qc.CounterId, values);
                     break;
 
                 case AddIntOp ai:
@@ -1696,17 +1714,47 @@ internal static class SsaSts2Executor
                         case "retain_hand_this_turn":
                             await PowerCmd.Apply<RetainHandPower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
                             break;
+                        case "keep_block_next_turn":
+                            await PowerCmd.Apply<BlurPower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                            break;
+                        case "silent_played_skills_gain_sly":
+                            await PowerCmd.Apply<MasterPlannerPower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                            break;
+                        case "silent_replay_next_skills":
+                            await PowerCmd.Apply<BurstPower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                            break;
+                        case "silent_double_block_this_turn":
+                            await PowerCmd.Apply<ShadowmeldPower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                            break;
+                        case "silent_double_attack_next_turn":
+                            await PowerCmd.Apply<ShadowStepPower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                            break;
+                        case "colorless_die_on_unblocked_attack":
+                            await PowerCmd.Apply<TheGambitPower>(choiceContext, owner.Creature, 1m, owner.Creature, sourceCard);
+                            break;
+                        case "necro_forbidden_grimoire":
+                            await PowerCmd.Apply<ForbiddenGrimoirePower>(choiceContext, owner.Creature, 1m, owner.Creature, sourceCard);
+                            break;
+                        case "regent_royalties_gold":
+                            await PowerCmd.Apply<RoyaltiesPower>(choiceContext, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
+                            break;
+                        case "silent_add_card_reward":
+                            if (combatState.RunState.CurrentRoom is CombatRoom combatRoom)
+                            {
+                                combatRoom.AddExtraReward(owner, new CardReward(CardCreationOptions.ForRoom(owner, combatRoom.RoomType), 3, owner));
+                                await PowerCmd.Apply<TheHuntPower>(choiceContext, owner.Creature, 1m, owner.Creature, sourceCard);
+                            }
+                            break;
+                        case "silent_pinpoint_cost_per_skill":
+                            // Evaluated dynamically while in hand via SsaCardModel.TryModifyEnergyCostInCombat.
+                            break;
                         default:
                         {
                             var rulePower = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
                             var lifetime = RuleRuntimes.TryGetValue(ar.RuleId, out var rtMeta)
                                 ? rtMeta.Lifetime
-                                : (ar.RuleId is "keep_block_next_turn" or "silent_played_skills_gain_sly" or "silent_replay_next_skills" or "silent_double_block_this_turn"
-                                    ? EventLifetime.ThisTurn
-                                    : EventLifetime.Combat);
+                                : EventLifetime.Combat;
                             rulePower.ConfigureRule(sourceCard, sourceSsaCard, ar.RuleId, amt, lifetime);
-                            if (ar.RuleId == "silent_double_attack_next_turn")
-                                rulePower.ExtraData["arming_round"] = combatState.RoundNumber;
                             await PowerCmd.Apply(choiceContext, rulePower, owner.Creature, Math.Max(1, amt), owner.Creature, sourceCard);
                             break;
                         }
@@ -1886,42 +1934,51 @@ internal static class SsaSts2Executor
                 {
                     var dmg = Math.Max(0, EvalStaticInt(sa.IntArgs.GetValueOrDefault("damage", new IntExpr.Const(0)), values));
                     var hits = Math.Max(1, EvalStaticInt(sa.IntArgs.GetValueOrDefault("hits", new IntExpr.Const(1)), values));
+                    var arrows = Math.Max(1, EvalStaticInt(sa.IntArgs.GetValueOrDefault("arrows", new IntExpr.Const(1)), values));
                     var tgtExpr = sa.TargetArgs is not null && sa.TargetArgs.TryGetValue("target", out var te)
                         ? te
                         : new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor));
                     var isAoe = tgtExpr is TargetExpr.AllEnemies;
-                    var impaleTarget = isAoe
-                        ? combatState.HittableEnemies.FirstOrDefault(e => e.IsAlive)
-                        : (ResolveActors(tgtExpr, owner, combatState, values).FirstOrDefault(e => e.IsAlive)
-                           ?? combatState.HittableEnemies.FirstOrDefault(e => e.IsAlive));
-                    if (impaleTarget is null) break;
+                    var totalUnblocked = 0;
+                    var anyShotSucceeded = false;
 
-                    var cmd = DamageCmd.Attack(dmg)
-                        .FromCard(sourceCard, cardPlay)
-                        .FromArrow()
-                        .WithHitCount(hits)
-                        .WithHitFx("vfx/vfx_attack_slash");
-                    cmd = isAoe
-                        ? cmd.TargetingAllOpponents(combatState)
-                        : tgtExpr is TargetExpr.RandomEnemy
-                            ? cmd.TargetingRandomOpponents(combatState)
-                            : cmd.Targeting(impaleTarget);
-
-                    var shotSucceeded = await ArrowCmd.ShootArrowAtTarget(
-                        impaleTarget, owner, choiceContext, sourceCard,
-                        async () => await cmd.Execute(choiceContext));
-
-                    if (shotSucceeded)
+                    for (var arrowIdx = 0; arrowIdx < arrows; arrowIdx++)
                     {
-                        if (sa.Result is not null)
-                            values[sa.Result.Name] = cmd.Results.SelectMany(h => h).Sum(r => r.UnblockedDamage);
-                        if (sa.Regions is not null && sa.Regions.TryGetValue("follow_up", out var fu))
-                        {
-                            var subValues = new Dictionary<string, object?>(values, StringComparer.Ordinal);
-                            await ExecuteRegionAsync(
-                                owner, combatState, sourceCard, sourceSsaCard, fu,
-                                subValues, choiceContext, cardPlay, suppressPreludeEnergySpend, isAutoPlay, isReplay, selfPower);
-                        }
+                        var impaleTarget = isAoe
+                            ? combatState.HittableEnemies.FirstOrDefault(e => e.IsAlive)
+                            : (ResolveActors(tgtExpr, owner, combatState, values).FirstOrDefault(e => e.IsAlive)
+                               ?? combatState.HittableEnemies.FirstOrDefault(e => e.IsAlive));
+                        if (impaleTarget is null) break;
+
+                        var cmd = DamageCmd.Attack(dmg)
+                            .FromCard(sourceCard, cardPlay)
+                            .FromArrow()
+                            .WithHitCount(hits)
+                            .WithHitFx("vfx/vfx_attack_slash");
+                        cmd = isAoe
+                            ? cmd.TargetingAllOpponents(combatState)
+                            : tgtExpr is TargetExpr.RandomEnemy
+                                ? cmd.TargetingRandomOpponents(combatState)
+                                : cmd.Targeting(impaleTarget);
+
+                        var shotSucceeded = await ArrowCmd.ShootArrowAtTarget(
+                            impaleTarget, owner, choiceContext, sourceCard,
+                            async () => await cmd.Execute(choiceContext));
+
+                        if (!shotSucceeded) break;
+                        anyShotSucceeded = true;
+                        totalUnblocked += cmd.Results.SelectMany(h => h).Sum(r => r.UnblockedDamage);
+                    }
+
+                    if (sa.Result is not null)
+                        values[sa.Result.Name] = totalUnblocked;
+
+                    if (anyShotSucceeded && sa.Regions is not null && sa.Regions.TryGetValue("follow_up", out var fu))
+                    {
+                        var subValues = new Dictionary<string, object?>(values, StringComparer.Ordinal);
+                        await ExecuteRegionAsync(
+                            owner, combatState, sourceCard, sourceSsaCard, fu,
+                            subValues, choiceContext, cardPlay, suppressPreludeEnergySpend, isAutoPlay, isReplay, selfPower);
                     }
                     break;
                 }
@@ -2154,6 +2211,8 @@ internal static class SsaSts2Executor
         }
         if (dd.DealtResult is not null) values[dd.DealtResult.Name] = totalDealt;
         if (dd.FatalCountResult is not null) values[dd.FatalCountResult.Name] = fatalCount;
+        values["%__last_deal_damage_op"] = dd;
+        values["%__last_deal_damage_fatal"] = fatalCount;
     }
 
     private static async Task ExecuteGainBlockAsync(
@@ -2311,7 +2370,10 @@ internal static class SsaSts2Executor
                 ? rt.CreateInstance(owner, combatState)
                 : combatState.CreateCard(rt.CanonicalCard(), owner);
         }
-        return combatState.CreateCard(ResolveTokenCanonicalCard(tokenId), owner);
+        var created = combatState.CreateCard(ResolveTokenCanonicalCard(tokenId), owner);
+        if (string.Equals(tokenId, "ink_shiv", StringComparison.Ordinal))
+            CardCmd.Enchant<Inky>(created, 1m);
+        return created;
     }
 
     private static List<CardModel> InstantiateTokens(
@@ -2351,12 +2413,12 @@ internal static class SsaSts2Executor
             return rt.CanonicalCard();
         return tokenId switch
     {
-        "shiv" => ModelDb.Card<Shiv>(),
+        "shiv" or "ink_shiv" => ModelDb.Card<Shiv>(),
         "soul" => ModelDb.Card<Soul>(),
         "sweeping_gaze" => ModelDb.Card<SweepingGaze>(),
         "giant_rock" => ModelDb.Card<GiantRock>(),
         "fuel" => ModelDb.Card<Fuel>(),
-        "luminesce" => ModelDb.Card<Luminesce>(),
+        "luminesce" or "miracle" => ModelDb.Card<Luminesce>(),
         "sovereign_blade" => ModelDb.Card<SovereignBlade>(),
         "minion_strike" => ModelDb.Card<MinionStrike>(),
         "minion_dive_bomb" => ModelDb.Card<MinionDiveBomb>(),
@@ -2445,6 +2507,8 @@ internal static class SsaSts2Executor
             case "shuffle_unexhausted_into_draw":
                 if (pcs is not null)
                 {
+                    foreach (var c in pcs.Hand.Cards.ToList())
+                        await CardPileCmd.Add(c, PileType.Draw, CardPilePosition.Random, sourceCard);
                     foreach (var c in pcs.DiscardPile.Cards.ToList())
                         await CardPileCmd.Add(c, PileType.Draw, CardPilePosition.Random, sourceCard);
                     await CardPileCmd.Shuffle(choiceContext, owner);
@@ -2458,18 +2522,21 @@ internal static class SsaSts2Executor
                 if (owner.IsOstyAlive && owner.Osty is not null && amt > 0)
                     await DamageCmd.Attack(amt).FromOsty(owner.Osty, sourceCard, cardPlay).TargetingAllOpponents(combatState).Execute(choiceContext);
                 break;
+            case "kill_osty":
+                if (owner.IsOstyAlive && owner.Osty is not null)
+                    await CreatureCmd.Kill(owner.Osty, sourceCard);
+                break;
             case "heal_osty":
                 if (owner.IsOstyAlive && owner.Osty is not null && amt > 0)
                     await CreatureCmd.Heal(owner.Osty, amt);
                 break;
+            case "apply_doom_self":
+                if (amt > 0)
+                    await PowerCmd.Apply<DoomPower>(choiceContext, owner.Creature, amt, owner.Creature, sourceCard);
+                break;
             case "double_vuln_weak":
-                if (tgt is not null)
-                {
-                    if (tgt.GetPower<VulnerablePower>() is { Amount: > 0 } vuln)
-                        await PowerCmd.Apply<VulnerablePower>(choiceContext, tgt, vuln.Amount, owner.Creature, sourceCard);
-                    if (tgt.GetPower<WeakPower>() is { Amount: > 0 } weak)
-                        await PowerCmd.Apply<WeakPower>(choiceContext, tgt, weak.Amount, owner.Creature, sourceCard);
-                }
+                if (tgt is not null && amt > 0)
+                    await PowerCmd.Apply<DebilitatePower>(choiceContext, tgt, amt, owner.Creature, sourceCard);
                 break;
             case "double_same_card_damage":
             case "double_sovereign_blade_target":
@@ -2526,6 +2593,142 @@ internal static class SsaSts2Executor
                 if (tgt is not null && amt > 0)
                     await PowerCmd.Apply<OblivionPower>(choiceContext, tgt, amt, owner.Creature, sourceCard);
                 break;
+            case "strangle_lose_hp_per_play":
+                if (tgt is not null && amt > 0)
+                    await PowerCmd.Apply<StranglePower>(choiceContext, tgt, amt, owner.Creature, sourceCard);
+                break;
+            case "sic_em_osty_summon":
+                if (tgt is not null && amt > 0)
+                    await PowerCmd.Apply<SicEmPower>(choiceContext, tgt, amt, owner.Creature, sourceCard);
+                break;
+            case "increase_all_costs_turn":
+                if (amt > 0)
+                    await PowerCmd.Apply<BorrowedTimePower>(choiceContext, owner.Creature, amt, owner.Creature, sourceCard);
+                break;
+            case "no_block_from_cards":
+                if (amt > 0)
+                    await PowerCmd.Apply<NoBlockPower>(choiceContext, owner.Creature, amt, owner.Creature, sourceCard);
+                break;
+            case "next_turn_block_equal_current":
+                if (owner.Creature.Block > 0)
+                    await PowerCmd.Apply<BlockNextTurnPower>(choiceContext, owner.Creature, owner.Creature.Block, owner.Creature, sourceCard);
+                break;
+            case "lose_orb_slots":
+                if (amt > 0)
+                    OrbCmd.RemoveSlots(owner, amt);
+                break;
+            case "double_x_at_threshold":
+                if (values.TryGetValue(SsaPrelude.EnergyXValue.Name, out var exObj) && exObj is int exVal && exVal >= amt)
+                    values[SsaPrelude.EnergyXValue.Name] = exVal * 2;
+                if (values.TryGetValue(SsaPrelude.StarXValue.Name, out var sxObj) && sxObj is int sxVal && sxVal >= amt)
+                    values[SsaPrelude.StarXValue.Name] = sxVal * 2;
+                break;
+            case "repeat_area_on_kill":
+                if (values.TryGetValue("%__last_deal_damage_op", out var ddObj) && ddObj is DealDamageOp lastDd
+                    && values.TryGetValue("%__last_deal_damage_fatal", out var fkObj) && fkObj is int initialKills && initialKills > 0)
+                {
+                    var pending = initialKills;
+                    var safety = 0;
+                    while (pending > 0 && safety++ < 20 && combatState.HittableEnemies.Any(e => e.IsAlive))
+                    {
+                        pending--;
+                        await ExecuteDealDamageAsync(owner, combatState, sourceCard, lastDd, values, choiceContext, cardPlay);
+                        if (values.TryGetValue("%__last_deal_damage_fatal", out var moreObj) && moreObj is int moreKills && moreKills > 0)
+                            pending += moreKills;
+                    }
+                }
+                break;
+            case "increase_this_card_block_run":
+                if (amt > 0)
+                    sourceCard.AddRunBonusBlock(amt);
+                break;
+            case "increase_this_card_damage_run":
+                if (amt > 0)
+                    sourceCard.AddRunBonusDamage(amt);
+                break;
+            case "fool_show_off_scaling":
+                if (amt > 0)
+                {
+                    var showOff = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
+                    showOff.ConfigureRule(sourceCard, sourceSsaCard, "__show_off_scaling", amt, EventLifetime.ThisTurn);
+                    await PowerCmd.Apply(choiceContext, showOff, owner.Creature, amt, owner.Creature, sourceCard);
+                }
+                break;
+            case "fool_enemy_shoot_dmg_up":
+                if (tgt is not null && amt > 0)
+                    await PowerCmd.Apply<DislikeYouPower>(choiceContext, tgt, amt, owner.Creature, sourceCard);
+                break;
+            case "fool_arrows_double_damage":
+                await PowerCmd.Apply<HoningPower>(choiceContext, owner.Creature, 100m, owner.Creature, sourceCard);
+                break;
+            case "fool_next_shot_bonus_mult":
+                await PowerCmd.Apply<QuietusPower>(choiceContext, owner.Creature, Math.Max(2, amt), owner.Creature, sourceCard);
+                break;
+            case "fool_impaled_bonus_pct":
+                if (amt > 0)
+                {
+                    var impRule = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
+                    var display = impRule.ConfigureDamageRule(sourceCard, sourceSsaCard, DamageSide.Outgoing, "impaled", amt, EventLifetime.Combat);
+                    await PowerCmd.Apply(choiceContext, impRule, owner.Creature, display, owner.Creature, sourceCard);
+                }
+                break;
+            case "fool_autoplay_lowest_hand":
+                if (pcs is not null)
+                {
+                    var count = Math.Max(1, amt);
+                    for (var i = 0; i < count; i++)
+                    {
+                        var lowestGroup = pcs.Hand.Cards
+                            .Where(c => !c.Keywords.Contains(StsCardKeyword.Unplayable))
+                            .GroupBy(c => !c.EnergyCost.CostsX ? c.EnergyCost.GetResolved() : 999999999)
+                            .OrderBy(g => g.Key)
+                            .FirstOrDefault();
+                        if (lowestGroup is null) break;
+                        var pick = rng.NextItem(lowestGroup);
+                        if (pick is not null)
+                            await CardCmd.AutoPlay(choiceContext, pick, null);
+                    }
+                }
+                break;
+            case "fool_scry_choose_discard":
+                if (pcs is not null && amt > 0)
+                {
+                    var drawPile = pcs.DrawPile;
+                    if (drawPile.Cards.Count == 0)
+                    {
+                        await CardPileCmd.ShuffleIfNecessary(choiceContext, owner);
+                    }
+                    else if (drawPile.Cards.Count < amt && pcs.DiscardPile.Cards.Any())
+                    {
+                        var alreadyInDraw = drawPile.Cards.ToList();
+                        await CardPileCmd.Shuffle(choiceContext, owner);
+                        await CardPileCmd.Add(alreadyInDraw.Where(c => c.Pile == drawPile).Reverse(), drawPile, CardPilePosition.Top, null, skipVisuals: true);
+                    }
+                    var topCards = drawPile.Cards.Take(amt).ToList();
+                    if (topCards.Count > 0)
+                    {
+                        EnsureCardSelectionPromptsInstalled();
+                        var prefs = new CardSelectorPrefs(new LocString("card_selection", "SSA_SELECT_HAND"), 1);
+                        var picked = (await CardSelectCmd.FromCombatPile(choiceContext, drawPile, owner, prefs, topCards.Contains)).ToList();
+                        foreach (var item in picked)
+                            await CardPileCmd.Add(item, PileType.Hand);
+                        await CardCmd.Discard(choiceContext, topCards.Except(picked).Where(c => c.Pile == drawPile));
+                    }
+                }
+                break;
+            case "fool_reclaim_spent_stretch":
+                if (values.TryGetValue("%__play_start_stretch", out var startObj) && startObj is int startStretch)
+                {
+                    var spentStretch = Math.Max(0, startStretch - owner.Creature.GetPowerAmount<StretchPower>());
+                    if (spentStretch > 0)
+                        await PowerCmd.Apply<StretchPower>(choiceContext, owner.Creature, spentStretch, owner.Creature, sourceCard);
+                }
+                break;
+            case "fool_double_if_impaled":
+            case "fool_aim_multiplier":
+            case "fool_if_dislodged_energy":
+                // Handled via SsaCardModel hooks (ModifyDamageMultiplicative, ModifyDamageAdditive, AfterArrowDislodged).
+                break;
         }
     }
 
@@ -2566,9 +2769,16 @@ internal static class SsaSts2Executor
                     break;
                 case "dexterity_this_turn":
                     if (amt > 0)
+                    {
                         await PowerCmd.Apply<AnticipatePower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                    }
                     else if (amt < 0)
+                    {
                         await PowerCmd.Apply<DexterityPower>(choiceContext, target, amt, owner.Creature, sourceCard);
+                        var dexRestore = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
+                        dexRestore.ConfigureRule(sourceCard, sourceCard.CurrentSsaCard, "__temp_dex_loss", Math.Abs(amt), EventLifetime.ThisTurn, PowerType.Debuff);
+                        await PowerCmd.Apply(choiceContext, dexRestore, target, Math.Abs(amt), owner.Creature, sourceCard);
+                    }
                     break;
                 case "thorns":
                     await PowerCmd.Apply<ThornsPower>(choiceContext, target, amt, owner.Creature, sourceCard);
@@ -2747,7 +2957,10 @@ internal static class SsaSts2Executor
     {
         if (kind == CardModKind.AddReplay)
         {
-            card.BaseReplayCount += amount;
+            if (lifetime == CardModLifetime.ThisTurn)
+                card.ExtraReplayThisTurn += amount;
+            else
+                card.BaseReplayCount += amount;
             return;
         }
         switch (kind)
@@ -2788,7 +3001,11 @@ internal static class SsaSts2Executor
                         };
                     }
                     if (!card.Keywords.Contains(StsCardKeyword.Retain))
+                    {
                         CardCmd.ApplyKeyword(card, StsCardKeyword.Ethereal);
+                        if (lifetime == CardModLifetime.ThisTurn)
+                            sc.MarkSingleTurnEthereal();
+                    }
                     break;
                 case CardModKind.AddRetain:
                     if (!cur.Shell.Keywords.Contains(StaticSingleAnthony.IR.CardKeyword.Retain))
@@ -2824,7 +3041,15 @@ internal static class SsaSts2Executor
             return;
         }
 
-        if (kind == CardModKind.AddEthereal && !card.Keywords.Contains(StsCardKeyword.Retain))
+        if (kind == CardModKind.DamageDelta && card.DynamicVars.TryGetValue("Damage", out var dmgVar))
+        {
+            dmgVar.BaseValue = Math.Max(0m, dmgVar.BaseValue + amount);
+        }
+        else if (kind == CardModKind.BlockDelta && card.DynamicVars.TryGetValue("Block", out var blkVar))
+        {
+            blkVar.BaseValue = Math.Max(0m, blkVar.BaseValue + amount);
+        }
+        else if (kind == CardModKind.AddEthereal && !card.Keywords.Contains(StsCardKeyword.Retain))
         {
             CardCmd.ApplyKeyword(card, StsCardKeyword.Ethereal);
         }
@@ -2840,12 +3065,36 @@ internal static class SsaSts2Executor
         }
     }
 
+    internal static SsaCard ApplyRunBonuses(SsaCard card, int bonusDamage, int bonusBlock, int bonusAim)
+    {
+        var body = card.Body;
+        if (bonusDamage != 0) body = RewriteDamageDelta(body, bonusDamage);
+        if (bonusBlock != 0) body = RewriteBlockDelta(body, bonusBlock);
+        if (bonusAim != 0) body = RewritePowerDelta(body, "aim", bonusAim);
+        return card with { Body = body };
+    }
+
     private static SsaRegion RewriteDamageDelta(SsaRegion region, int delta) =>
         region with
         {
             Operations = region.Operations.Select(op => op switch
             {
-                DealDamageOp { Amount: IntExpr.Const c } d when !d.TargetsOwner() => d with { Amount = c with { Value = Math.Max(0, c.Value + delta) } },
+                DealDamageOp { Amount: IntExpr.Const c } d when !d.TargetsOwner() =>
+                    d with { Amount = c with { Value = Math.Max(0, c.Value + delta) } },
+                CustomOp { Namespace: "sts2", Opcode: "shoot_arrow" } sa
+                    when sa.IntArgs.TryGetValue("damage", out var sd) && sd is IntExpr.Const sc =>
+                    sa with { IntArgs = new Dictionary<string, IntExpr>(sa.IntArgs, StringComparer.Ordinal) { ["damage"] = sc with { Value = Math.Max(0, sc.Value + delta) } } },
+                CustomOp { Namespace: "sts2", Opcode: "vanilla_dmg_op" or "vanilla_op" } vo
+                    when vo.SymbolArgs.GetValueOrDefault("id") is "osty_damage" or "osty_all_damage" or "osty_damage_bonus_hp" or "osty_damage_bonus_max_hp"
+                    && vo.IntArgs.TryGetValue("amount", out var oa) && oa is IntExpr.Const oc =>
+                    vo with { IntArgs = new Dictionary<string, IntExpr>(vo.IntArgs, StringComparer.Ordinal) { ["amount"] = oc with { Value = Math.Max(0, oc.Value + delta) } } },
+                IfOp ifOp => ifOp with
+                {
+                    Then = RewriteDamageDelta(ifOp.Then, delta),
+                    Else = ifOp.Else is not null ? RewriteDamageDelta(ifOp.Else, delta) : null
+                },
+                RepeatOp rep => rep with { Body = RewriteDamageDelta(rep.Body, delta) },
+                ForEachOp fe => fe with { Body = RewriteDamageDelta(fe.Body, delta) },
                 _ => op
             }).ToArray()
         };
@@ -2855,7 +3104,33 @@ internal static class SsaSts2Executor
         {
             Operations = region.Operations.Select(op => op switch
             {
-                GainBlockOp { Amount: IntExpr.Const c } b => b with { Amount = c with { Value = Math.Max(0, c.Value + delta) } },
+                GainBlockOp { Amount: IntExpr.Const c } b =>
+                    b with { Amount = c with { Value = Math.Max(0, c.Value + delta) } },
+                IfOp ifOp => ifOp with
+                {
+                    Then = RewriteBlockDelta(ifOp.Then, delta),
+                    Else = ifOp.Else is not null ? RewriteBlockDelta(ifOp.Else, delta) : null
+                },
+                RepeatOp rep => rep with { Body = RewriteBlockDelta(rep.Body, delta) },
+                ForEachOp fe => fe with { Body = RewriteBlockDelta(fe.Body, delta) },
+                _ => op
+            }).ToArray()
+        };
+
+    private static SsaRegion RewritePowerDelta(SsaRegion region, string powerId, int delta) =>
+        region with
+        {
+            Operations = region.Operations.Select(op => op switch
+            {
+                ModifyPowerOp { Amount: IntExpr.Const c } mp when string.Equals(mp.PowerId, powerId, StringComparison.Ordinal) =>
+                    mp with { Amount = c with { Value = Math.Max(0, c.Value + delta) } },
+                IfOp ifOp => ifOp with
+                {
+                    Then = RewritePowerDelta(ifOp.Then, powerId, delta),
+                    Else = ifOp.Else is not null ? RewritePowerDelta(ifOp.Else, powerId, delta) : null
+                },
+                RepeatOp rep => rep with { Body = RewritePowerDelta(rep.Body, powerId, delta) },
+                ForEachOp fe => fe with { Body = RewritePowerDelta(fe.Body, powerId, delta) },
                 _ => op
             }).ToArray()
         };
@@ -2925,6 +3200,11 @@ internal static class SsaSts2Executor
             return MelodyCmd.PlayedWahThisTurn(owner) || MelodyCmd.PlayedChoThisTurn(owner) ? 1 : 0;
         if (q.StatId == "event_amount")
             return values.TryGetValue("%ev_amount", out var eva) && eva is int ea ? ea : 0;
+        if (q.StatId == "first_play_this_turn")
+            return values.GetValueOrDefault("%self") is CardModel selfCardForFirst
+                && !CombatManager.Instance.History.CardPlaysFinished.Any(e => e.CardPlay.Card == selfCardForFirst && e.HappenedThisTurn(combatState)) ? 1 : 0;
+        if (q.StatId == "osty_attacked_this_turn")
+            return QueryCounter(owner, combatState, "osty_creature_attacks_this_turn", values) > 0 ? 1 : 0;
 
         var actor = ResolveActors(q.Target, owner, combatState, values).FirstOrDefault();
         if (actor is null) return 0;
@@ -2933,6 +3213,8 @@ internal static class SsaSts2Executor
             "block" => actor.Block,
             "hp" => actor.CurrentHp,
             "max_hp" => actor.MaxHp,
+            "missing_hp" => Math.Max(0, actor.MaxHp - actor.CurrentHp),
+            "target_intends_attack" => actor.Monster?.IntendsToAttack == true ? 1 : 0,
             "target_unique_debuffs" => actor.Powers.Count(p => p.Type == PowerType.Debuff && p.Amount > 0),
             _ => 0
         };
@@ -2954,7 +3236,7 @@ internal static class SsaSts2Executor
         };
     }
 
-    private static int QueryPowerAmount(Creature actor, string powerId)
+    internal static int QueryPowerAmount(Creature actor, string powerId)
     {
         if (PowerRuntimes.TryGetValue(powerId, out var powerRt))
             return powerRt.QueryAmount(actor);
@@ -2962,6 +3244,7 @@ internal static class SsaSts2Executor
     {
         "strength" or "strength_gain" => actor.GetPowerAmount<StrengthPower>(),
         "strength_this_turn" => actor.Powers.OfType<TemporaryStrengthPower>().Sum(p => p.Amount),
+        "strength_loss_this_turn" => actor.Powers.OfType<ManglePower>().Sum(p => p.Amount),
         "vigor" => actor.GetPowerAmount<VigorPower>(),
         "dexterity" => actor.GetPowerAmount<DexterityPower>(),
         "dexterity_this_turn" => actor.Powers.OfType<TemporaryDexterityPower>().Sum(p => p.Amount),
@@ -2986,11 +3269,24 @@ internal static class SsaSts2Executor
         };
     }
 
-    private static int QueryCounter(Player owner, ICombatState combatState, string counterId)
+    private static int QueryCounter(Player owner, ICombatState combatState, string counterId, Dictionary<string, object?>? values = null)
     {
         if (CounterQueries.TryGetValue(counterId, out var query))
             return query(owner, combatState);
         var history = CombatManager.Instance.History;
+        if (counterId == "prior_attack_hits_target")
+        {
+            var target = values?.GetValueOrDefault("%target") as Creature;
+            if (target is null) return 0;
+            var entries = values is not null && values.TryGetValue("%__play_start_history_count", out var cntObj) && cntObj is int startCnt
+                ? history.Entries.Take(startCnt)
+                : history.Entries;
+            return entries.OfType<DamageReceivedEntry>().Count(dre =>
+                dre.HappenedThisTurn(combatState)
+                && dre.Dealer == owner.Creature
+                && dre.Receiver == target
+                && dre.Result.Props.IsPoweredAttack());
+        }
         return counterId switch
         {
             "cards_exhausted_this_turn" => history.Entries.OfType<CardExhaustedEntry>()
@@ -3056,8 +3352,9 @@ internal static class SsaSts2Executor
                 .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner && IsOstyAttackModel(e.CardPlay.Card)),
             "osty_attack_cards_owned" => owner.PlayerCombatState?.AllCards
                 .Count(IsOstyAttackModel) ?? 0,
-            "other_osty_attack_cards_owned" => Math.Max(0, (owner.PlayerCombatState?.AllCards
-                .Count(IsOstyAttackModel) ?? 0) - 1),
+            "other_osty_attack_cards_owned" => values?.GetValueOrDefault("%self") is CardModel selfForOsty
+                ? (owner.PlayerCombatState?.AllCards.Count(c => c != selfForOsty && IsOstyAttackModel(c)) ?? 0)
+                : Math.Max(0, (owner.PlayerCombatState?.AllCards.Count(IsOstyAttackModel) ?? 0) - 1),
             _ => 0
         };
     }
@@ -3067,11 +3364,47 @@ internal static class SsaSts2Executor
         && (c.Tags.Contains(CardTag.OstyAttack)
             || (c is SsaCardModel sc && HasOstyAttackOp(sc.CurrentSsaCard.Body)));
 
-    private static bool HasOstyAttackOp(SsaRegion region) =>
+    internal static bool HasOstyAttackOp(SsaRegion region) =>
         region.Operations.Any(op =>
             (op is CustomOp { Namespace: "sts2", Opcode: "vanilla_op" or "vanilla_dmg_op" } vop
                 && vop.SymbolArgs.GetValueOrDefault("id") is "osty_damage" or "osty_damage_bonus_hp" or "osty_damage_bonus_max_hp" or "osty_all_damage")
             || op.ChildRegions().Any(r => HasOstyAttackOp(r.Region)));
+
+    internal static bool HasShootArrowOp(SsaRegion region) =>
+        region.Operations.Any(op =>
+            op is CustomOp { Namespace: "sts2", Opcode: "shoot_arrow" }
+            || op.ChildRegions().Any(r => HasShootArrowOp(r.Region)));
+
+    internal static bool ContainsVanillaOp(SsaRegion region, string vanillaOpId) =>
+        region.Operations.Any(op =>
+            (op is CustomOp { Namespace: "sts2", Opcode: "vanilla_op" or "vanilla_dmg_op" } vop
+                && string.Equals(vop.SymbolArgs.GetValueOrDefault("id"), vanillaOpId, StringComparison.Ordinal))
+            || op.ChildRegions().Any(r => ContainsVanillaOp(r.Region, vanillaOpId)));
+
+    internal static int GetVanillaOpConstAmount(SsaRegion region, string vanillaOpId)
+    {
+        foreach (var op in EnumerateAllOps(region))
+        {
+            if (op is CustomOp { Namespace: "sts2", Opcode: "vanilla_op" or "vanilla_dmg_op" } vop
+                && string.Equals(vop.SymbolArgs.GetValueOrDefault("id"), vanillaOpId, StringComparison.Ordinal)
+                && vop.IntArgs.TryGetValue("amount", out var aExpr)
+                && aExpr is IntExpr.Const c)
+            {
+                return c.Value;
+            }
+        }
+        return 0;
+    }
+
+    internal static int GetApplyRuleConstAmount(SsaCard card, string ruleId)
+    {
+        foreach (var op in EnumerateAllOps(card.Body).Concat(EnumerateAllOps(card.Passives)))
+        {
+            if (op is ApplyRuleOp ar && string.Equals(ar.RuleId, ruleId, StringComparison.Ordinal))
+                return ar.Amount is IntExpr.Const c ? c.Value : 1;
+        }
+        return 0;
+    }
 
     private static bool HasOrb(Player owner, string orbId)
     {
@@ -3261,7 +3594,7 @@ internal static class SsaSts2Executor
                     break;
 
                 case QueryCounterOp qc when runGlobalHooks && owner is not null && combatState is not null:
-                    known[qc.Result.Name] = QueryCounter(owner, combatState, qc.CounterId);
+                    known[qc.Result.Name] = QueryCounter(owner, combatState, qc.CounterId, known);
                     break;
 
                 case QueryStatOp qs when runGlobalHooks && owner is not null && combatState is not null:
@@ -3345,7 +3678,15 @@ internal static class SsaSts2Executor
                 case CustomOp { Namespace: "sts2", Opcode: "vanilla_dmg_op" or "vanilla_op" } cu:
                 {
                     var vid = cu.SymbolArgs.GetValueOrDefault("id");
-                    if (vid is "osty_damage" or "osty_all_damage" or "osty_damage_bonus_hp" or "osty_damage_bonus_max_hp"
+                    if (vid == "double_x_at_threshold" && cu.IntArgs.TryGetValue("amount", out var threshExpr)
+                        && TryEvalReadOnlyInt(threshExpr, known, out var thresh))
+                    {
+                        if (known.TryGetValue(SsaPrelude.EnergyXValue.Name, out var exObj) && exObj is int exVal && exVal >= thresh)
+                            known[SsaPrelude.EnergyXValue.Name] = exVal * 2;
+                        if (known.TryGetValue(SsaPrelude.StarXValue.Name, out var sxObj) && sxObj is int sxVal && sxVal >= thresh)
+                            known[SsaPrelude.StarXValue.Name] = sxVal * 2;
+                    }
+                    else if (vid is "osty_damage" or "osty_all_damage" or "osty_damage_bonus_hp" or "osty_damage_bonus_max_hp"
                         && cu.IntArgs.TryGetValue("amount", out var ostyAmt))
                     {
                         var bonusHp = vid == "osty_damage_bonus_hp"
@@ -3358,6 +3699,21 @@ internal static class SsaSts2Executor
                         var preview = BuildDamageOpPreview(cardModel, owner, combatState, region, tgtExpr, ostyAmt, new IntExpr.Const(1, false), SsaDamageProps.Powered, known, ctx, runGlobalHooks, bonusHp, dealer);
                         if (preview is not null)
                             ops[cu] = preview;
+                    }
+                    break;
+                }
+
+                case CustomOp { Namespace: "sts2", Opcode: "shoot_arrow" } sa:
+                {
+                    if (sa.IntArgs.TryGetValue("damage", out var shotDmg))
+                    {
+                        var hitsExpr = sa.IntArgs.GetValueOrDefault("hits", new IntExpr.Const(1, false));
+                        var tgtExpr = sa.TargetArgs is not null && sa.TargetArgs.TryGetValue("target", out var te)
+                            ? te
+                            : new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor));
+                        var preview = BuildDamageOpPreview(cardModel, owner, combatState, region, tgtExpr, shotDmg, hitsExpr, SsaDamageProps.Powered, known, ctx, runGlobalHooks, bonusFlat: 0, dealerOverride: null, extraProps: ValueProp.FromArrow);
+                        if (preview is not null)
+                            ops[sa] = preview;
                     }
                     break;
                 }
@@ -3417,6 +3773,8 @@ internal static class SsaSts2Executor
                 "block" => selectedTarget.Block,
                 "hp" => selectedTarget.CurrentHp,
                 "max_hp" => selectedTarget.MaxHp,
+                "missing_hp" => Math.Max(0, selectedTarget.MaxHp - selectedTarget.CurrentHp),
+                "target_intends_attack" => selectedTarget.Monster?.IntendsToAttack == true ? 1 : 0,
                 "target_unique_debuffs" => selectedTarget.Powers.Count(p => p.Type == PowerType.Debuff && p.Amount > 0),
                 _ => 0
             };
@@ -3438,7 +3796,8 @@ internal static class SsaSts2Executor
         SsaCardRenderContext.Snapshot ctx,
         bool runGlobalHooks,
         int bonusFlat,
-        Creature? dealerOverride)
+        Creature? dealerOverride,
+        ValueProp extraProps = default)
     {
         int? dynHits = null;
         if (runGlobalHooks && hitsExpr is not IntExpr.Const && TryEvalReadOnlyInt(hitsExpr, known, out var hv))
@@ -3454,7 +3813,7 @@ internal static class SsaSts2Executor
             return null;
         }
 
-        var props = ssaProps == SsaDamageProps.Powered ? ValueProp.Move : ValueProp.Unpowered;
+        var props = (ssaProps == SsaDamageProps.Powered ? ValueProp.Move : ValueProp.Unpowered) | extraProps;
         var effTarget = runGlobalHooks && combatState is not null ? ResolvePreviewTarget(targetExpr, ctx.Target, combatState) : null;
         var dealer = dealerOverride ?? owner?.Creature;
 

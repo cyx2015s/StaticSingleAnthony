@@ -1,17 +1,23 @@
 using System.Reflection;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Combat.History.Entries;
+using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Commands.Builders;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Entities.FoolArrows;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.Powers;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Cards;
+using MegaCrit.Sts2.Core.Models.Enchantments;
 using MegaCrit.Sts2.Core.Models.Orbs;
 using MegaCrit.Sts2.Core.Models.Powers;
+using MegaCrit.Sts2.Core.Saves.Runs;
 using MegaCrit.Sts2.Core.ValueProps;
 using StaticSingleAnthony.Core;
 using StaticSingleAnthony.IR;
@@ -33,11 +39,87 @@ public abstract class SsaCardModel : CardModel
 {
     private static readonly FieldInfo? CardKeywordsField = AccessTools.Field(typeof(CardModel), "_keywords");
     private static readonly FieldInfo? CardEnergyCostField = AccessTools.Field(typeof(CardModel), "_energyCost");
+    private static readonly FieldInfo? CardStarCostSetField = AccessTools.Field(typeof(CardModel), "_starCostSet");
+    private static readonly FieldInfo? CardBaseStarCostField = AccessTools.Field(typeof(CardModel), "_baseStarCost");
 
     private SsaCard? _upgradedSsaCard;
     private SsaCard? _combatModifiedCard;
     private SsaCard? _turnModifiedCard;
+    private SsaCard? _runBonusCachedSource;
+    private SsaCard? _runBonusCachedCard;
+    private int _runBonusDamage;
+    private int _runBonusBlock;
+    private int _runBonusAim;
+    private bool _singleTurnEthereal;
+    private bool _passiveStatusDrawnFirstUsedThisTurn;
+    private bool _passiveAllMelodiesCollectedThisTurn;
+    private bool _passiveFirstArrowDislodgedUsedThisTurn;
     internal Dictionary<string, object?>? LastSeriesPrePlayCommit { get; set; }
+
+    [SavedProperty]
+    public int RunBonusDamage
+    {
+        get => _runBonusDamage;
+        set
+        {
+            AssertMutable();
+            _runBonusDamage = value;
+            _runBonusCachedSource = null;
+            _runBonusCachedCard = null;
+        }
+    }
+
+    [SavedProperty]
+    public int RunBonusBlock
+    {
+        get => _runBonusBlock;
+        set
+        {
+            AssertMutable();
+            _runBonusBlock = value;
+            _runBonusCachedSource = null;
+            _runBonusCachedCard = null;
+        }
+    }
+
+    [SavedProperty]
+    public int RunBonusAim
+    {
+        get => _runBonusAim;
+        set
+        {
+            AssertMutable();
+            _runBonusAim = value;
+            _runBonusCachedSource = null;
+            _runBonusCachedCard = null;
+        }
+    }
+
+    internal void AddRunBonusDamage(int delta)
+    {
+        if (delta == 0 || !IsMutable) return;
+        RunBonusDamage += delta;
+        if (DeckVersion is SsaCardModel deckCopy && !ReferenceEquals(deckCopy, this))
+            deckCopy.RunBonusDamage += delta;
+    }
+
+    internal void AddRunBonusBlock(int delta)
+    {
+        if (delta == 0 || !IsMutable) return;
+        RunBonusBlock += delta;
+        if (DeckVersion is SsaCardModel deckCopy && !ReferenceEquals(deckCopy, this))
+            deckCopy.RunBonusBlock += delta;
+    }
+
+    internal void AddRunBonusAim(int delta)
+    {
+        if (delta == 0 || !IsMutable) return;
+        RunBonusAim += delta;
+        if (DeckVersion is SsaCardModel deckCopy && !ReferenceEquals(deckCopy, this))
+            deckCopy.RunBonusAim += delta;
+    }
+
+    internal void MarkSingleTurnEthereal() => _singleTurnEthereal = true;
 
     protected abstract int Slot { get; }
     public abstract string CharacterId { get; }
@@ -49,8 +131,20 @@ public abstract class SsaCardModel : CardModel
 
     public SsaCard BaseSsaCard => SsaRunManager.GetSlot(CharacterId, Slot);
 
-    public SsaCard CurrentSsaCard =>
-        _turnModifiedCard ?? _combatModifiedCard ?? (IsUpgraded ? _upgradedSsaCard : null) ?? BaseSsaCard;
+    public SsaCard CurrentSsaCard
+    {
+        get
+        {
+            var raw = _turnModifiedCard ?? _combatModifiedCard ?? (IsUpgraded ? _upgradedSsaCard : null) ?? BaseSsaCard;
+            if (_runBonusDamage == 0 && _runBonusBlock == 0 && _runBonusAim == 0)
+                return raw;
+            if (ReferenceEquals(_runBonusCachedSource, raw) && _runBonusCachedCard is not null)
+                return _runBonusCachedCard;
+            _runBonusCachedSource = raw;
+            _runBonusCachedCard = SsaSts2Executor.ApplyRunBonuses(raw, _runBonusDamage, _runBonusBlock, _runBonusAim);
+            return _runBonusCachedCard;
+        }
+    }
 
     public void ApplyCombatModification(SsaCard modified, CardModLifetime lifetime = CardModLifetime.Combat)
     {
@@ -58,12 +152,18 @@ public abstract class SsaCardModel : CardModel
             _turnModifiedCard = modified;
         else
             _combatModifiedCard = modified;
+        _runBonusCachedSource = null;
+        _runBonusCachedCard = null;
     }
 
     internal void ResetCachedShellProperties()
     {
         CardKeywordsField?.SetValue(this, null);
         CardEnergyCostField?.SetValue(this, null);
+        CardStarCostSetField?.SetValue(this, false);
+        CardBaseStarCostField?.SetValue(this, 0);
+        _runBonusCachedSource = null;
+        _runBonusCachedCard = null;
     }
 
     public override CardPoolModel Pool => SsaRunManager.GetPoolModel(CharacterId);
@@ -143,6 +243,10 @@ public abstract class SsaCardModel : CardModel
                     case "shoot": tags.Add(CardTag.Shoot); break;
                 }
             }
+            if (SsaSts2Executor.HasOstyAttackOp(CurrentSsaCard.Body))
+                tags.Add(CardTag.OstyAttack);
+            if (SsaSts2Executor.HasShootArrowOp(CurrentSsaCard.Body))
+                tags.Add(CardTag.Shoot);
             return tags;
         }
     }
@@ -166,10 +270,6 @@ public abstract class SsaCardModel : CardModel
     public override IEnumerable<string> AllPortraitPaths => [PortraitPath];
 
     public override bool GainsBlock => SsaSts2Executor.ContainsDirectOp<GainBlockOp>(CurrentSsaCard.Body);
-
-    public override bool HasTurnEndInHandEffect =>
-        CurrentSsaCard.Passives.Operations.OfType<OnEventOp>()
-            .Any(op => op.EventId == "turn_end" && op.RequiredSelfZone == ZoneId.Hand);
 
     protected override bool IsPlayable =>
         base.IsPlayable && SsaSts2Executor.EvaluatePreludeCanPlay(Owner, this, CurrentSsaCard);
@@ -289,7 +389,21 @@ public abstract class SsaCardModel : CardModel
                             case "fatal": tips.Add(HoverTipFactory.Static(StaticHoverTip.Fatal)); break;
                             case "card_exhausted" or "self_exhausted": tips.Add(HoverTipFactory.FromKeyword(StsCardKeyword.Exhaust)); break;
                             case "vulnerable_applied": tips.Add(HoverTipFactory.FromPower<VulnerablePower>()); break;
+                            case "doom_applied": tips.Add(HoverTipFactory.FromPower<DoomPower>()); break;
                             case "block_gained": tips.Add(HoverTipFactory.Static(StaticHoverTip.Block)); break;
+                            case "sadness_generated": tips.Add(HoverTipFactory.FromCard<Sadness>()); break;
+                            case "enemy_impaled" or "first_arrow_dislodged": tips.Add(HoverTipFactory.FromPower<ImpaledPower>()); break;
+                            case "arrow_shot":
+                                if (IsMutable && Owner is not null) tips.Add(HoverTipFactory.ForArrow(Owner, false));
+                                break;
+                            case "melody_wah_gained": tips.Add(HoverTipFactory.Static(StaticHoverTip.WahMelody)); break;
+                            case "melody_cho_gained": tips.Add(HoverTipFactory.Static(StaticHoverTip.ChoMelody)); break;
+                            case "melody_ki_gained": tips.Add(HoverTipFactory.Static(StaticHoverTip.KiMelody)); break;
+                            case "melody_gained" or "all_melodies_collected":
+                                tips.Add(HoverTipFactory.Static(StaticHoverTip.WahMelody));
+                                tips.Add(HoverTipFactory.Static(StaticHoverTip.ChoMelody));
+                                tips.Add(HoverTipFactory.Static(StaticHoverTip.KiMelody));
+                                break;
                         }
                         break;
                     case CustomOp cu:
@@ -304,7 +418,7 @@ public abstract class SsaCardModel : CardModel
                         {
                             switch (cu.SymbolArgs.GetValueOrDefault("id"))
                             {
-                                case "osty_damage" or "osty_damage_bonus_hp" or "osty_damage_bonus_max_hp" or "osty_all_damage" or "kill_osty" or "heal_osty":
+                                case "osty_damage" or "osty_damage_bonus_hp" or "osty_damage_bonus_max_hp" or "osty_all_damage" or "kill_osty" or "heal_osty" or "sic_em_osty_summon":
                                     tips.Add(HoverTipFactory.Static(StaticHoverTip.SummonStatic));
                                     break;
                                 case "double_vuln_weak":
@@ -316,6 +430,25 @@ public abstract class SsaCardModel : CardModel
                                     break;
                                 case "trigger_poison_now":
                                     tips.Add(HoverTipFactory.FromPower<PoisonPower>());
+                                    break;
+                                case "no_block_from_cards" or "next_turn_block_equal_current":
+                                    tips.Add(HoverTipFactory.Static(StaticHoverTip.Block));
+                                    break;
+                                case "fool_reclaim_spent_stretch":
+                                    tips.Add(HoverTipFactory.FromPower<StretchPower>());
+                                    break;
+                                case "fool_aim_multiplier" or "fool_show_off_scaling":
+                                    tips.Add(HoverTipFactory.FromPower<AimPower>());
+                                    break;
+                                case "fool_double_if_impaled" or "fool_impaled_bonus_pct":
+                                    tips.Add(HoverTipFactory.FromPower<ImpaledPower>());
+                                    break;
+                                case "fool_if_dislodged_energy":
+                                    tips.Add(HoverTipFactory.FromPower<ImpaledPower>());
+                                    tips.Add(HoverTipFactory.ForEnergy(this));
+                                    break;
+                                case "fool_arrows_double_damage" or "fool_next_shot_bonus_mult" or "fool_enemy_shoot_dmg_up":
+                                    if (IsMutable && Owner is not null) tips.Add(HoverTipFactory.ForArrow(Owner, false));
                                     break;
                             }
                         }
@@ -430,11 +563,15 @@ public abstract class SsaCardModel : CardModel
         switch (tokenId)
         {
             case "shiv": tips.Add(HoverTipFactory.FromCard<Shiv>(upgraded)); break;
+            case "ink_shiv":
+                tips.Add(HoverTipFactory.FromCard<Shiv>(upgraded));
+                tips.AddRange(HoverTipFactory.FromEnchantment<Inky>());
+                break;
             case "soul": tips.Add(HoverTipFactory.FromCard<Soul>(upgraded)); break;
             case "sweeping_gaze": tips.Add(HoverTipFactory.FromCard<SweepingGaze>(upgraded)); break;
             case "giant_rock": tips.Add(HoverTipFactory.FromCard<GiantRock>(upgraded)); break;
             case "fuel": tips.Add(HoverTipFactory.FromCard<Fuel>(upgraded)); break;
-            case "luminesce": tips.Add(HoverTipFactory.FromCard<Luminesce>(upgraded)); break;
+            case "luminesce" or "miracle": tips.Add(HoverTipFactory.FromCard<Luminesce>(upgraded)); break;
             case "sovereign_blade": tips.Add(HoverTipFactory.FromCard<SovereignBlade>(upgraded)); break;
             case "minion_strike": tips.Add(HoverTipFactory.FromCard<MinionStrike>(upgraded)); break;
             case "minion_dive_bomb": tips.Add(HoverTipFactory.FromCard<MinionDiveBomb>(upgraded)); break;
@@ -541,7 +678,7 @@ public abstract class SsaCardModel : CardModel
             case "silent_poison_extra_triggers":
                 tips.Add(HoverTipFactory.FromPower<PoisonPower>());
                 break;
-            case "silent_shiv_bonus_damage" or "silent_shivs_hit_all":
+            case "silent_shiv_bonus_damage" or "silent_shivs_hit_all" or "silent_first_shiv_bonus":
                 tips.Add(HoverTipFactory.FromCard<Shiv>());
                 break;
             case "silent_shivs_retain":
@@ -611,6 +748,12 @@ public abstract class SsaCardModel : CardModel
         base.AfterCloned();
         _combatModifiedCard = null;
         _turnModifiedCard = null;
+        _runBonusCachedSource = null;
+        _runBonusCachedCard = null;
+        _singleTurnEthereal = false;
+        _passiveStatusDrawnFirstUsedThisTurn = false;
+        _passiveAllMelodiesCollectedThisTurn = false;
+        _passiveFirstArrowDislodgedUsedThisTurn = false;
         LastSeriesPrePlayCommit = null;
         if (!IsUpgraded) _upgradedSsaCard = null;
     }
@@ -623,6 +766,8 @@ public abstract class SsaCardModel : CardModel
             _upgradedSsaCard = null;
             _combatModifiedCard = null;
             _turnModifiedCard = null;
+            _runBonusCachedSource = null;
+            _runBonusCachedCard = null;
         }
     }
 
@@ -675,6 +820,14 @@ public abstract class SsaCardModel : CardModel
         if (!EnergyCost.CostsX && oldCost >= 0 && newCost >= 0 && newCost != oldCost)
             EnergyCost.UpgradeBy(newCost - oldCost);
 
+        var oldStar = baseCard.Shell.StarCost;
+        var newStar = upgraded.Shell.StarCost;
+        if (!HasStarCostX && oldStar >= 0 && newStar >= 0 && newStar != oldStar)
+            UpgradeStarCostBy(newStar - oldStar);
+
+        _runBonusCachedSource = null;
+        _runBonusCachedCard = null;
+
         foreach (var added in upgraded.Shell.Keywords.Except(baseCard.Shell.Keywords))
         {
             if (TryMapKeyword(added, out var k)) AddKeyword(k);
@@ -685,13 +838,35 @@ public abstract class SsaCardModel : CardModel
         }
     }
 
+    public override async Task BeforeSideTurnStart(PlayerChoiceContext choiceContext, CombatSide side, IReadOnlyList<Creature> participants, ICombatState combatState)
+    {
+        if (Owner is null || side != Owner.Creature.Side) return;
+        _passiveStatusDrawnFirstUsedThisTurn = false;
+        _passiveAllMelodiesCollectedThisTurn = false;
+        _passiveFirstArrowDislodgedUsedThisTurn = false;
+        if (CurrentSsaCard.Passives.Operations.Count > 0 && participants.Contains(Owner.Creature))
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "before_turn_start", choiceContext);
+    }
+
     public override async Task AfterCardDrawn(PlayerChoiceContext choiceContext, CardModel drawnCard, bool fromHandDraw)
     {
         if (CurrentSsaCard.Passives.Operations.Count == 0) return;
         if (drawnCard == this)
             await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "self_drawn", choiceContext, eventCard: drawnCard);
         if (drawnCard.Owner == Owner)
+        {
             await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "card_drawn", choiceContext, eventCard: drawnCard);
+            var side = (CombatState ?? Owner.Creature.CombatState)?.CurrentSide;
+            if (side == Owner.Creature.Side)
+                await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "card_drawn_during_turn", choiceContext, eventCard: drawnCard);
+            if (drawnCard.Keywords.Contains(StsCardKeyword.Ethereal))
+                await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "ethereal_drawn", choiceContext, eventCard: drawnCard);
+            if ((drawnCard.Type == StsCardType.Status || drawnCard is Sadness) && !_passiveStatusDrawnFirstUsedThisTurn)
+            {
+                _passiveStatusDrawnFirstUsedThisTurn = true;
+                await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "status_drawn_first", choiceContext, eventCard: drawnCard);
+            }
+        }
     }
 
     public override async Task AfterCardExhausted(PlayerChoiceContext choiceContext, CardModel card, bool causedByEthereal)
@@ -727,7 +902,17 @@ public abstract class SsaCardModel : CardModel
     public override Task AfterSideTurnEnd(PlayerChoiceContext choiceContext, CombatSide side, IEnumerable<Creature> participants)
     {
         if (Owner?.Creature is { } ownerCreature && side == ownerCreature.Side)
+        {
             _turnModifiedCard = null;
+            _runBonusCachedSource = null;
+            _runBonusCachedCard = null;
+            if (_singleTurnEthereal)
+            {
+                _singleTurnEthereal = false;
+                if (!CurrentSsaCard.Shell.Keywords.Contains(SsaCardKeyword.Ethereal))
+                    RemoveKeyword(StsCardKeyword.Ethereal);
+            }
+        }
         return Task.CompletedTask;
     }
 
@@ -743,14 +928,41 @@ public abstract class SsaCardModel : CardModel
 
     public override async Task AfterCardPlayed(PlayerChoiceContext choiceContext, CardPlay cardPlay)
     {
-        if (cardPlay.Card.Owner != Owner || CurrentSsaCard.Passives.Operations.Count == 0) return;
+        if (Owner is null || cardPlay.Card.Owner != Owner || CurrentSsaCard.Passives.Operations.Count == 0) return;
         await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "card_played", choiceContext, eventCard: cardPlay.Card);
+        if (cardPlay.Card is Soul)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "soul_played", choiceContext, eventCard: cardPlay.Card);
+        if (cardPlay.Card.Keywords.Contains(StsCardKeyword.Ethereal))
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "ethereal_played", choiceContext, eventCard: cardPlay.Card);
+        var gainedWah = SsaSts2Executor.MatchesPredicate(cardPlay.Card, "wah") && MelodyCmd.IsFirstPlayThisTurn(cardPlay, CardTag.Wah);
+        var gainedCho = SsaSts2Executor.MatchesPredicate(cardPlay.Card, "cho") && MelodyCmd.IsFirstPlayThisTurn(cardPlay, CardTag.Cho);
+        var gainedKi = SsaSts2Executor.MatchesPredicate(cardPlay.Card, "ki") && MelodyCmd.IsFirstPlayThisTurn(cardPlay, CardTag.Ki);
+        if (gainedWah)
+        {
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "melody_wah_gained", choiceContext, eventCard: cardPlay.Card);
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "melody_gained", choiceContext, eventCard: cardPlay.Card);
+        }
+        if (gainedCho)
+        {
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "melody_cho_gained", choiceContext, eventCard: cardPlay.Card);
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "melody_gained", choiceContext, eventCard: cardPlay.Card);
+        }
+        if (gainedKi)
+        {
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "melody_ki_gained", choiceContext, eventCard: cardPlay.Card);
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "melody_gained", choiceContext, eventCard: cardPlay.Card);
+        }
+        if ((gainedWah || gainedCho || gainedKi) && !_passiveAllMelodiesCollectedThisTurn && MelodyCmd.MelodiesThisTurn(Owner) >= 3)
+        {
+            _passiveAllMelodiesCollectedThisTurn = true;
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "all_melodies_collected", choiceContext, eventCard: cardPlay.Card);
+        }
     }
 
     public override async Task AfterBlockGained(Creature creature, decimal amount, ValueProp props, CardModel? cardSource)
     {
         if (Owner is null || creature != Owner.Creature || amount <= 0m || CurrentSsaCard.Passives.Operations.Count == 0) return;
-        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "block_gained", new ThrowingPlayerChoiceContext(), eventActor: creature);
+        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "block_gained", new ThrowingPlayerChoiceContext(), eventActor: creature, eventAmount: (int)amount);
     }
 
     public override async Task AfterDamageReceived(PlayerChoiceContext choiceContext, Creature target, DamageResult result, ValueProp props, Creature? dealer, CardModel? cardSource)
@@ -758,9 +970,28 @@ public abstract class SsaCardModel : CardModel
         if (Owner is null || target != Owner.Creature || CurrentSsaCard.Passives.Operations.Count == 0) return;
         if (dealer is not null && dealer != Owner.Creature && props.HasFlag(ValueProp.Move))
             await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "attack_received", choiceContext, eventActor: dealer);
+    }
+
+    public override async Task AfterCurrentHpChanged(Creature creature, decimal delta)
+    {
+        if (Owner is null || delta >= 0m || CurrentSsaCard.Passives.Operations.Count == 0) return;
         var side = (CombatState ?? Owner.Creature.CombatState)?.CurrentSide;
-        if (result.UnblockedDamage > 0 && side == Owner.Creature.Side)
-            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "owner_hp_lost_during_turn", choiceContext, eventActor: target);
+        if (creature == Owner.Creature && side == Owner.Creature.Side)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "owner_hp_lost_during_turn", new ThrowingPlayerChoiceContext(), eventActor: creature, eventAmount: (int)(-delta));
+        if (Owner.Osty is { } osty && creature == osty)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "osty_loses_hp", new ThrowingPlayerChoiceContext(), eventActor: creature, eventAmount: (int)(-delta));
+    }
+
+    public override async Task AfterDamageGiven(PlayerChoiceContext choiceContext, Creature? dealer, DamageResult result, ValueProp props, Creature target, CardModel? cardSource)
+    {
+        if (Owner is null || CurrentSsaCard.Passives.Operations.Count == 0) return;
+        if (Owner.Osty is { } osty && dealer == osty && target != Owner.Creature && target != osty && result.TotalDamage > 0)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "osty_hits_enemy", choiceContext, eventCard: cardSource, eventActor: target, eventAmount: result.TotalDamage);
+        if (dealer != Owner.Creature || target == Owner.Creature || !props.IsPoweredAttack()) return;
+        if (result.UnblockedDamage > 0)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "attack_unblocked_damage", choiceContext, eventCard: cardSource, eventActor: target, eventAmount: result.UnblockedDamage);
+        if (result.TotalDamage > 0)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "attack_damages_enemy", choiceContext, eventCard: cardSource, eventActor: target, eventAmount: result.TotalDamage);
     }
 
     public override async Task AfterCardGeneratedForCombat(CardModel card, Player? creator)
@@ -769,20 +1000,147 @@ public abstract class SsaCardModel : CardModel
         await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "card_generated", new ThrowingPlayerChoiceContext(), eventCard: card);
         if (card.Type == StsCardType.Status || card is Sadness)
             await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "status_generated", new ThrowingPlayerChoiceContext(), eventCard: card);
+        if (card is Sadness)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "sadness_generated", new ThrowingPlayerChoiceContext(), eventCard: card);
+    }
+
+    public override async Task AfterArrowShot(Player owner, ArrowSlot? arrow, PlayerChoiceContext context, CardModel? source)
+    {
+        if (Owner is null || owner != Owner || arrow is null || CurrentSsaCard.Passives.Operations.Count == 0) return;
+        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "arrow_shot", context, eventCard: source);
+    }
+
+    public override async Task AfterArrowImpaled(ImpaledPower power, ArrowSlot arrow, PlayerChoiceContext context, CardModel? source)
+    {
+        if (Owner is null || CurrentSsaCard.Passives.Operations.Count == 0) return;
+        var arrowOwner = arrow.owner?.Creature ?? power.Arrows.FirstOrDefault()?.owner.Creature;
+        if (arrowOwner != Owner.Creature) return;
+        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "enemy_impaled", context, eventCard: source, eventActor: power.Owner);
+    }
+
+    public override async Task AfterArrowDislodged(ImpaledPower power, ArrowSlot arrow, PlayerChoiceContext context, CardModel? source)
+    {
+        if (Owner is null) return;
+        if (power.Applier == Owner.Creature && source == this)
+        {
+            var bonusEnergy = SsaSts2Executor.GetVanillaOpConstAmount(CurrentSsaCard.Body, "fool_if_dislodged_energy");
+            if (bonusEnergy > 0)
+                await PlayerCmd.GainEnergy(bonusEnergy, Owner);
+        }
+        if (arrow.owner?.Creature == Owner.Creature && !_passiveFirstArrowDislodgedUsedThisTurn && CurrentSsaCard.Passives.Operations.Count > 0)
+        {
+            _passiveFirstArrowDislodgedUsedThisTurn = true;
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "first_arrow_dislodged", context, eventCard: source, eventActor: power.Owner);
+        }
+    }
+
+    public override async Task AfterOrbEvoked(PlayerChoiceContext choiceContext, OrbModel orb, IEnumerable<Creature> targets)
+    {
+        if (Owner is null || CurrentSsaCard.Passives.Operations.Count == 0 || orb is not LightningOrb) return;
+        var combat = CombatState ?? Owner.Creature.CombatState;
+        var tgt = targets.FirstOrDefault(e => e.IsAlive) ?? combat?.HittableEnemies.FirstOrDefault(e => e.IsAlive);
+        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "lightning_evoked", choiceContext, eventActor: tgt);
+    }
+
+    public override async Task AfterEnergySpent(CardModel card, int amount)
+    {
+        if (Owner is null || card.Owner != Owner || amount <= 0 || CurrentSsaCard.Passives.Operations.Count == 0) return;
+        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "energy_spent", new ThrowingPlayerChoiceContext(), eventCard: card, eventAmount: amount);
+    }
+
+    public override async Task AfterShuffle(PlayerChoiceContext choiceContext, Player player)
+    {
+        if (Owner is null || player != Owner || CurrentSsaCard.Passives.Operations.Count == 0) return;
+        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "draw_pile_shuffled", choiceContext);
+    }
+
+    public override async Task AfterPowerAmountChanged(PlayerChoiceContext choiceContext, PowerModel power, decimal amount, Creature? applier, CardModel? cardSource)
+    {
+        if (Owner is null || applier != Owner.Creature || amount <= 0m || CurrentSsaCard.Passives.Operations.Count == 0) return;
+        if (power is VulnerablePower)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "vulnerable_applied", choiceContext, eventActor: power.Owner);
+        if (power is DoomPower)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "doom_applied", choiceContext, eventActor: power.Owner);
+        if (power.Type == PowerType.Debuff && power.Owner.Side != Owner.Creature.Side)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "debuff_applied", choiceContext, eventActor: power.Owner);
+    }
+
+    public override async Task AfterStarsGained(int amount, Player gainer)
+    {
+        if (Owner is null || amount <= 0 || gainer != Owner || CurrentSsaCard.Passives.Operations.Count == 0) return;
+        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "star_gained", new ThrowingPlayerChoiceContext(), eventActor: Owner.Creature, eventAmount: amount);
+        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "star_gained_or_spent", new ThrowingPlayerChoiceContext(), eventActor: Owner.Creature, eventAmount: amount);
+    }
+
+    public override async Task AfterStarsSpent(int amount, Player spender)
+    {
+        if (Owner is null || amount <= 0 || spender != Owner || CurrentSsaCard.Passives.Operations.Count == 0) return;
+        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "star_spent", new ThrowingPlayerChoiceContext(), eventActor: Owner.Creature, eventAmount: amount);
+        await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "star_gained_or_spent", new ThrowingPlayerChoiceContext(), eventActor: Owner.Creature, eventAmount: amount);
     }
 
     public override async Task AfterDeath(PlayerChoiceContext choiceContext, Creature creature, CardModel? source, bool wasRemovalPrevented, float deathAnimLength)
     {
         if (wasRemovalPrevented || Owner is null || creature == Owner.Creature || CurrentSsaCard.Passives.Operations.Count == 0) return;
+        if (creature.Side != Owner.Creature.Side && creature.Powers.All(p => p.ShouldOwnerDeathTriggerFatal()))
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "fatal", choiceContext, eventCard: source, eventActor: creature);
         await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "creature_dies", choiceContext, eventActor: creature);
+    }
+
+    public override decimal ModifyDamageAdditive(Creature? target, decimal amount, ValueProp props, Creature? dealer, CardModel? cardSource, CardPlay? cardPlay)
+    {
+        if (cardSource == this && props.IsPoweredAttack() && props.HasFlag(ValueProp.FromArrow) && dealer is not null)
+        {
+            var aimMult = SsaSts2Executor.GetVanillaOpConstAmount(CurrentSsaCard.Body, "fool_aim_multiplier");
+            if (aimMult > 1)
+                return dealer.GetPowerAmount<AimPower>() * (aimMult - 1);
+        }
+        return 0m;
+    }
+
+    public override decimal ModifyDamageMultiplicative(Creature? target, decimal amount, ValueProp props, Creature? dealer, CardModel? cardSource, CardPlay? cardPlay)
+    {
+        if (cardSource == this
+            && target is not null
+            && props.IsPoweredAttack()
+            && target.HasPower<ImpaledPower>()
+            && SsaSts2Executor.ContainsVanillaOp(CurrentSsaCard.Body, "fool_double_if_impaled"))
+        {
+            return 2m;
+        }
+        return 1m;
     }
 
     public override bool TryModifyEnergyCostInCombat(CardModel card, decimal originalCost, out decimal modifiedCost)
     {
-        if (card == this && CurrentSsaCard.Passives.Operations.OfType<ConditionalCostModOp>().Any()
-            && SsaSts2Executor.TryEvaluateConditionalCostMod(this, CurrentSsaCard, originalCost, out modifiedCost))
+        if (card == this)
         {
-            return true;
+            var changed = false;
+            var currentCost = originalCost;
+            if (CurrentSsaCard.Passives.Operations.OfType<ConditionalCostModOp>().Any()
+                && SsaSts2Executor.TryEvaluateConditionalCostMod(this, CurrentSsaCard, currentCost, out var condCost))
+            {
+                currentCost = condCost;
+                changed = true;
+            }
+            var pinpointPerSkill = SsaSts2Executor.GetApplyRuleConstAmount(CurrentSsaCard, "silent_pinpoint_cost_per_skill");
+            if (pinpointPerSkill > 0 && Owner is not null && (CombatState ?? Owner.Creature?.CombatState) is { } combatState)
+            {
+                var skillsPlayed = CombatManager.Instance.History.CardPlaysFinished
+                    .Count(e => e.HappenedThisTurn(combatState)
+                        && e.CardPlay.Card.Owner == Owner
+                        && e.CardPlay.Card.Type == StsCardType.Skill);
+                if (skillsPlayed > 0)
+                {
+                    currentCost = Math.Max(0m, currentCost - skillsPlayed * pinpointPerSkill);
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                modifiedCost = currentCost;
+                return true;
+            }
         }
         modifiedCost = originalCost;
         return false;

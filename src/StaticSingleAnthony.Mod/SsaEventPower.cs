@@ -1,7 +1,10 @@
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Combat.History.Entries;
 using MegaCrit.Sts2.Core.Commands;
+using MegaCrit.Sts2.Core.Commands.Builders;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Entities.FoolArrows;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Powers;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
@@ -47,6 +50,7 @@ public sealed class SsaEventPower : PowerModel
     private string? _dmgRuleActorConditionId;
 
     private TurnActionKind? _actionLimitKind;
+    private int _actionLimitInitialAmount;
     private readonly List<CardModel> _cardsBeingPlayed = [];
 
     private CombatStatKind? _cardStatKind;
@@ -57,6 +61,7 @@ public sealed class SsaEventPower : PowerModel
     private ModelId? _sameCardId;
     private bool _statusDrawnFirstUsedThisTurn;
     private bool _allMelodiesCollectedThisTurn;
+    private bool _firstArrowDislodgedUsedThisTurn;
     private PowerModel? _cachedIconTemplate;
 
     private static IReadOnlyList<PowerModel>? _buffIconPool;
@@ -65,7 +70,21 @@ public sealed class SsaEventPower : PowerModel
     public override PowerType Type => _powerType;
     public override PowerStackType StackType => PowerStackType.Counter;
     public override PowerInstanceType InstanceType => PowerInstanceType.Instanced;
-    public override int DisplayAmount => _actionLimitKind is not null ? Math.Max(0, RuleAmount) : base.DisplayAmount;
+    public override int DisplayAmount
+    {
+        get
+        {
+            if (_actionLimitKind is not null)
+                return Math.Max(0, RuleAmount);
+            if (ListenerOp?.StateSlots is { Count: > 0 } slots
+                && slots.FirstOrDefault(s => s.ExposedAsAmount) is { } exposed
+                && InstanceState.TryGetValue(exposed.Name, out var exposedVal))
+            {
+                return Math.Max(0, exposedVal);
+            }
+            return base.DisplayAmount;
+        }
+    }
     public ModelId? SameCardId => _sameCardId;
 
     /// <summary>
@@ -170,6 +189,7 @@ public sealed class SsaEventPower : PowerModel
         CapturedValues = new Dictionary<string, object?>(capturedValues, StringComparer.Ordinal);
         InstanceState = new Dictionary<string, int>(StringComparer.Ordinal);
         _armingPlay = armingPlay;
+        RuleLifetime = listenerOp.Lifetime;
         RemoveAtTurnEnd = listenerOp.Lifetime == EventLifetime.ThisTurn;
 
         var initialAmount = 1;
@@ -206,8 +226,11 @@ public sealed class SsaEventPower : PowerModel
         if (Owner is null || !Owner.Powers.Contains(this)) return;
         if (ListenerOp?.StateSlots is not { Count: > 0 } slots) return;
         var exposed = slots.FirstOrDefault(s => s.ExposedAsAmount);
-        if (exposed is not null && InstanceState.TryGetValue(exposed.Name, out var val) && val >= 1)
-            SetAmount(val, silent: true);
+        if (exposed is not null && InstanceState.TryGetValue(exposed.Name, out var val))
+        {
+            SetAmount(Math.Max(1, val), silent: true);
+            InvokeDisplayAmountChanged();
+        }
     }
 
     public void ConfigureRule(
@@ -215,7 +238,8 @@ public sealed class SsaEventPower : PowerModel
         SsaCard sourceCard,
         string ruleId,
         int amount,
-        EventLifetime lifetime)
+        EventLifetime lifetime,
+        PowerType powerType = PowerType.Buff)
     {
         SourceCardModel = cardModel;
         SourceCard = sourceCard;
@@ -223,6 +247,7 @@ public sealed class SsaEventPower : PowerModel
         RuleAmount = amount;
         RuleLifetime = lifetime;
         RemoveAtTurnEnd = lifetime == EventLifetime.ThisTurn;
+        _powerType = powerType;
     }
 
     public int ConfigureCostRule(
@@ -275,6 +300,7 @@ public sealed class SsaEventPower : PowerModel
         SourceCard = sourceCard;
         _actionLimitKind = action;
         RuleAmount = Math.Max(0, maxRemaining);
+        _actionLimitInitialAmount = RuleAmount;
         RuleLifetime = lifetime;
         RemoveAtTurnEnd = lifetime == EventLifetime.ThisTurn;
         return Math.Max(1, RuleAmount);
@@ -350,6 +376,19 @@ public sealed class SsaEventPower : PowerModel
                 ? $"[gold]{SourceCard.Shell.ChineseTitle}[/gold]对该目标造成的攻击伤害翻倍。"
                 : $"[gold]{SourceCard.Shell.EnglishTitle}[/gold] deals double Attack damage to this target.";
         }
+        if (ActiveRuleId == "__show_off_scaling")
+        {
+            return chinese
+                ? $"如果本回合有非爪牙敌人死亡，[gold]{SourceCard.Shell.ChineseTitle}[/gold]的[gold]瞄准[/gold]永久+{RuleAmount}。"
+                : $"If a non-Minion enemy dies this turn, permanently increase [gold]{SourceCard.Shell.EnglishTitle}[/gold]'s [gold]Aim[/gold] by {RuleAmount}.";
+        }
+        if (ActiveRuleId == "__temp_dex_loss")
+        {
+            var abs = Math.Abs(RuleAmount);
+            return chinese
+                ? $"在你的回合结束时，回复{abs}点[gold]敏捷[/gold]。"
+                : $"At the end of your turn, regain {abs} [gold]Dexterity[/gold].";
+        }
 
         var singleOp = ResolveSinglePowerOp();
         if (singleOp is not null)
@@ -411,10 +450,14 @@ public sealed class SsaEventPower : PowerModel
         _costRulePredicateId = null;
         _dmgRuleSide = null;
         _actionLimitKind = null;
+        _actionLimitInitialAmount = 0;
+        _cardsBeingPlayed.Clear();
         _cardStatKind = null;
         _powerType = PowerType.Buff;
         _sameCardId = null;
         _statusDrawnFirstUsedThisTurn = false;
+        _allMelodiesCollectedThisTurn = false;
+        _firstArrowDislodgedUsedThisTurn = false;
         _cachedIconTemplate = null;
     }
 
@@ -447,6 +490,39 @@ public sealed class SsaEventPower : PowerModel
         return playCount;
     }
 
+    public override bool TryModifyKeywordsInCombat(CardModel card, ISet<StsCardKeyword> keywords)
+    {
+        if (ActiveRuleId == "silent_shivs_retain"
+            && Owner?.Player is { } player
+            && card.Owner == player
+            && card.Tags.Contains(CardTag.Shiv))
+        {
+            return keywords.Add(StsCardKeyword.Retain);
+        }
+        return false;
+    }
+
+    public override Task AfterApplied(Creature? applier, CardModel? cardSource)
+    {
+        if (ActiveRuleId == "silent_shivs_retain" && Owner?.Player is { } player)
+            InvokeKeywordsChangedOnShivs(player);
+        return Task.CompletedTask;
+    }
+
+    public override Task AfterRemoved(Creature oldOwner)
+    {
+        if (ActiveRuleId == "silent_shivs_retain" && oldOwner.Player is { } player)
+            InvokeKeywordsChangedOnShivs(player);
+        return Task.CompletedTask;
+    }
+
+    private static void InvokeKeywordsChangedOnShivs(Player player)
+    {
+        if (player.PlayerCombatState is null) return;
+        foreach (var card in player.PlayerCombatState.AllCards.Where(c => c.Tags.Contains(CardTag.Shiv)))
+            card.InvokeKeywordsChanged();
+    }
+
     public override decimal ModifyDamageAdditive(Creature? target, decimal amount, ValueProp props, Creature? dealer, CardModel? cardSource, CardPlay? cardPlay)
     {
         if (ActiveRuleId == "__same_card_dmg_boost"
@@ -458,6 +534,21 @@ public sealed class SsaEventPower : PowerModel
         {
             return RuleAmount;
         }
+        if (ActiveRuleId == "silent_first_shiv_bonus"
+            && dealer == Owner
+            && props.IsPoweredAttack()
+            && cardSource is not null
+            && cardSource.Tags.Contains(CardTag.Shiv)
+            && Owner?.Player is { } player
+            && CombatState is not null)
+        {
+            var finishedShivs = CombatManager.Instance.History.CardPlaysFinished
+                .Count(e => e.HappenedThisTurn(CombatState)
+                    && e.CardPlay.Card.Tags.Contains(CardTag.Shiv)
+                    && e.CardPlay.Player == player);
+            if (finishedShivs == 0)
+                return RuleAmount;
+        }
         return 0m;
     }
 
@@ -465,7 +556,7 @@ public sealed class SsaEventPower : PowerModel
     {
         if (creature == Owner && SsaSts2Executor.TryCheckShouldClearBlock(ActiveRuleId, creature, out var allowClear))
             return allowClear;
-        return !(ActiveRuleId == "retain_block_between_turns" && creature == Owner);
+        return !(ActiveRuleId is "retain_block_between_turns" or "keep_block_next_turn" && creature == Owner);
     }
 
     public override bool ShouldDraw(Player player, bool fromHandDraw)
@@ -595,6 +686,13 @@ public sealed class SsaEventPower : PowerModel
         TurnTriggerCount = 0;
         _statusDrawnFirstUsedThisTurn = false;
         _allMelodiesCollectedThisTurn = false;
+        _firstArrowDislodgedUsedThisTurn = false;
+        if (_actionLimitKind is not null && RuleLifetime == EventLifetime.Combat)
+        {
+            RuleAmount = _actionLimitInitialAmount;
+            SetAmount(Math.Max(1, RuleAmount), silent: true);
+            InvokeDisplayAmountChanged();
+        }
         if (ListenerOp?.StateSlots is { Count: > 0 } slots && InstanceState.ContainsKey("uses_left"))
         {
             var slot = slots.First(s => s.Name == "uses_left");
@@ -639,6 +737,14 @@ public sealed class SsaEventPower : PowerModel
         }
         if (side != Owner.Side)
             return;
+        if (ActiveRuleId == "__temp_dex_loss")
+        {
+            var restore = Math.Abs(RuleAmount);
+            await PowerCmd.Remove(this);
+            if (restore > 0)
+                await PowerCmd.Apply<DexterityPower>(choiceContext, Owner, restore, Owner, null);
+            return;
+        }
         if (RemoveAtTurnEnd)
         {
             await PowerCmd.Remove(this);
@@ -654,7 +760,7 @@ public sealed class SsaEventPower : PowerModel
 
     public override async Task BeforeCardPlayed(CardPlay cardPlay)
     {
-        if (_costRuleHasLimit && MatchesCostRule(cardPlay.Card))
+        if (_costRuleHasLimit && cardPlay.IsFirstInSeries && MatchesCostRule(cardPlay.Card))
         {
             RuleAmount--;
             SetAmount(RuleAmount, silent: true);
@@ -699,23 +805,33 @@ public sealed class SsaEventPower : PowerModel
             await TryFireAsync("soul_played", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
         if (cardPlay.Card.Keywords.Contains(StsCardKeyword.Ethereal))
             await TryFireAsync("ethereal_played", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
-        var playedWah = SsaSts2Executor.MatchesPredicate(cardPlay.Card, "wah");
-        var playedCho = SsaSts2Executor.MatchesPredicate(cardPlay.Card, "cho");
-        var playedKi = SsaSts2Executor.MatchesPredicate(cardPlay.Card, "ki");
-        if (playedWah)
-            await TryFireAsync("melody_wah_gained", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
-        if (playedCho)
-            await TryFireAsync("melody_cho_gained", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
-        if (playedKi)
-            await TryFireAsync("melody_ki_gained", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
-        if (playedWah || playedCho || playedKi)
+        var gainedWah = SsaSts2Executor.MatchesPredicate(cardPlay.Card, "wah")
+            && MelodyCmd.IsFirstPlayThisTurn(cardPlay, CardTag.Wah);
+        var gainedCho = SsaSts2Executor.MatchesPredicate(cardPlay.Card, "cho")
+            && MelodyCmd.IsFirstPlayThisTurn(cardPlay, CardTag.Cho);
+        var gainedKi = SsaSts2Executor.MatchesPredicate(cardPlay.Card, "ki")
+            && MelodyCmd.IsFirstPlayThisTurn(cardPlay, CardTag.Ki);
+        if (gainedWah)
         {
+            await TryFireAsync("melody_wah_gained", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
             await TryFireAsync("melody_gained", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
-            if (!_allMelodiesCollectedThisTurn && MelodyCmd.MelodiesThisTurn(Owner.Player) >= 3)
-            {
-                _allMelodiesCollectedThisTurn = true;
-                await TryFireAsync("all_melodies_collected", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
-            }
+        }
+        if (gainedCho)
+        {
+            await TryFireAsync("melody_cho_gained", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
+            await TryFireAsync("melody_gained", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
+        }
+        if (gainedKi)
+        {
+            await TryFireAsync("melody_ki_gained", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
+            await TryFireAsync("melody_gained", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
+        }
+        if ((gainedWah || gainedCho || gainedKi)
+            && !_allMelodiesCollectedThisTurn
+            && MelodyCmd.MelodiesThisTurn(Owner.Player) >= 3)
+        {
+            _allMelodiesCollectedThisTurn = true;
+            await TryFireAsync("all_melodies_collected", choiceContext, eventCard: cardPlay.Card, cardPlay: cardPlay);
         }
     }
 
@@ -752,7 +868,7 @@ public sealed class SsaEventPower : PowerModel
             "poison" => actor.HasPower<PoisonPower>(),
             "doom" => actor.HasPower<DoomPower>(),
             "impaled" => actor.HasPower<ImpaledPower>(),
-            _ => false
+            _ => SsaSts2Executor.QueryPowerAmount(actor, conditionId) > 0
         };
     }
 
@@ -774,12 +890,43 @@ public sealed class SsaEventPower : PowerModel
         await TryFireAsync("card_generated", new ThrowingPlayerChoiceContext(), eventCard: card);
         if (card.Type == StsCardType.Status || card is Sadness)
             await TryFireAsync("status_generated", new ThrowingPlayerChoiceContext(), eventCard: card);
+        if (card is Sadness)
+            await TryFireAsync("sadness_generated", new ThrowingPlayerChoiceContext(), eventCard: card);
+    }
+
+    public override async Task AfterArrowImpaled(ImpaledPower power, ArrowSlot arrow, PlayerChoiceContext context, CardModel? source)
+    {
+        var arrowOwner = arrow.owner?.Creature ?? power.Arrows.FirstOrDefault()?.owner.Creature;
+        if (arrowOwner != Owner) return;
+        await TryFireAsync("enemy_impaled", context, eventCard: source, eventActor: power.Owner);
+    }
+
+    public override async Task AfterArrowShot(Player owner, ArrowSlot? arrow, PlayerChoiceContext context, CardModel? source)
+    {
+        if (owner != Owner.Player || arrow is null) return;
+        await TryFireAsync("arrow_shot", context, eventCard: source);
+    }
+
+    public override async Task AfterArrowDislodged(ImpaledPower power, ArrowSlot arrow, PlayerChoiceContext context, CardModel? source)
+    {
+        if (arrow.owner?.Creature != Owner) return;
+        if (!_firstArrowDislodgedUsedThisTurn)
+        {
+            _firstArrowDislodgedUsedThisTurn = true;
+            await TryFireAsync("first_arrow_dislodged", context, eventCard: source, eventActor: power.Owner);
+        }
+    }
+
+    public override async Task AfterAttack(PlayerChoiceContext choiceContext, AttackCommand command)
+    {
+        if (Owner.Player?.Osty is { } osty && command.Attacker == osty)
+            await TryFireAsync("osty_attacked", choiceContext);
     }
 
     public override async Task AfterBlockGained(Creature creature, decimal amount, ValueProp props, CardModel? cardSource)
     {
         if (creature != Owner || amount <= 0m) return;
-        await TryFireAsync("block_gained", new ThrowingPlayerChoiceContext(), eventActor: creature);
+        await TryFireAsync("block_gained", new ThrowingPlayerChoiceContext(), eventActor: creature, eventAmount: (int)amount);
     }
 
     public override async Task AfterDamageGiven(PlayerChoiceContext choiceContext, Creature? dealer, DamageResult result, ValueProp props, Creature target, CardModel? cardSource)
@@ -806,6 +953,17 @@ public sealed class SsaEventPower : PowerModel
     public override async Task AfterDeath(PlayerChoiceContext choiceContext, Creature creature, CardModel? source, bool wasRemovalPrevented, float deathAnimLength)
     {
         if (wasRemovalPrevented || creature == Owner) return;
+        if (ActiveRuleId == "__show_off_scaling"
+            && creature.Side != Owner.Side
+            && creature.Powers.All(p => p.ShouldOwnerDeathTriggerFatal()))
+        {
+            Flash();
+            SourceCardModel?.AddRunBonusAim(Math.Max(1, RuleAmount));
+            await PowerCmd.Remove(this);
+            return;
+        }
+        if (creature.Side != Owner.Side && creature.Powers.All(p => p.ShouldOwnerDeathTriggerFatal()))
+            await TryFireAsync("fatal", choiceContext, eventCard: source, eventActor: creature);
         await TryFireAsync("creature_dies", choiceContext, eventActor: creature);
     }
 
@@ -831,9 +989,9 @@ public sealed class SsaEventPower : PowerModel
     public override async Task AfterCurrentHpChanged(Creature creature, decimal delta)
     {
         if (creature == Owner && delta < 0m && CombatState.CurrentSide == Owner.Side)
-            await TryFireAsync("owner_hp_lost_during_turn", new ThrowingPlayerChoiceContext(), eventActor: creature);
+            await TryFireAsync("owner_hp_lost_during_turn", new ThrowingPlayerChoiceContext(), eventActor: creature, eventAmount: (int)(-delta));
         if (Owner.Player?.Osty is { } osty && creature == osty && delta < 0m)
-            await TryFireAsync("osty_loses_hp", new ThrowingPlayerChoiceContext(), eventActor: creature);
+            await TryFireAsync("osty_loses_hp", new ThrowingPlayerChoiceContext(), eventActor: creature, eventAmount: (int)(-delta));
     }
 
     public override async Task AfterPowerAmountChanged(PlayerChoiceContext choiceContext, PowerModel power, decimal amount, Creature? applier, CardModel? cardSource)

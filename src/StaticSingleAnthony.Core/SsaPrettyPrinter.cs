@@ -1477,8 +1477,17 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     if (registry.Rules.TryGetValue(ar.RuleId, out var rule))
                     {
                         var amt = ar.Amount is null ? "" : FmtInt(ar.Amount, exprs, chinese);
-                        sentences.Add(string.Format(CultureInfo.InvariantCulture,
-                            chinese ? rule.ChineseTemplate : rule.EnglishTemplate, amt));
+                        if (ar.RuleId == "defect_signal_boost" && !string.IsNullOrEmpty(amt) && amt != "1")
+                        {
+                            sentences.Add(chinese
+                                ? $"你的下{amt}张能力牌会额外打出一次。"
+                                : $"The next {amt} Powers you play are played an additional time.");
+                        }
+                        else
+                        {
+                            sentences.Add(string.Format(CultureInfo.InvariantCulture,
+                                chinese ? rule.ChineseTemplate : rule.EnglishTemplate, amt));
+                        }
                     }
                     break;
                 }
@@ -1598,7 +1607,10 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
 
                 case TurnCardMultiplierOp ordRule:
                 {
-                    var pct = FmtInt(ordRule.PercentDelta, exprs, chinese);
+                    var isNeg = ordRule.PercentDelta is IntExpr.Const { Value: < 0 };
+                    var pct = isNeg
+                        ? (-((IntExpr.Const)ordRule.PercentDelta).Value).ToString(CultureInfo.InvariantCulture)
+                        : FmtInt(ordRule.PercentDelta, exprs, chinese);
                     var max = FmtInt(ordRule.MaxCardsPerTurn, exprs, chinese);
                     var pred = registry.Predicates.GetValueOrDefault(ordRule.PredicateId);
                     var adjZh = FormatPredicateAdjective(ordRule.PredicateId, pred, true, highlightKeywords);
@@ -1606,11 +1618,16 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     var adjEn = string.IsNullOrEmpty(adjEnRaw) ? "" : adjEnRaw + " ";
                     var statZh = ordRule.Stat == CombatStatKind.Block ? G("格挡") : "伤害";
                     var statEn = ordRule.Stat == CombatStatKind.Block ? G("Block") : "damage";
+                    var actionZh = ordRule.Stat == CombatStatKind.Block ? "获得的" : "造成的";
+                    var deltaZh = isNeg ? "降低" : "增加";
+                    var deltaSignEn = isNeg ? "-" : "+";
+                    var scopeZh = ordRule.Lifetime == EventLifetime.ThisTurn ? "本回合" : "每回合";
+                    var scopeEn = ordRule.Lifetime == EventLifetime.ThisTurn ? "this turn" : "each turn";
                     var ordZh = max == "1" ? "第1张" : $"前{max}张";
                     var ordEn = max == "1" ? "first" : $"first {max}";
                     sentences.Add(chinese
-                        ? $"每回合打出的{ordZh}{adjZh}牌造成的{statZh}增加{pct}%。"
-                        : $"The {ordEn} {adjEn}{(max == "1" ? "card" : "cards")} you play each turn gain +{pct}% {statEn}.");
+                        ? $"{scopeZh}打出的{ordZh}{adjZh}牌{actionZh}{statZh}{deltaZh}{pct}%。"
+                        : $"The {ordEn} {adjEn}{(max == "1" ? "card" : "cards")} you play {scopeEn} gain {deltaSignEn}{pct}% {statEn}.");
                     break;
                 }
 
@@ -2078,7 +2095,9 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                             : new("所造成伤害", "damage dealt");
                     }
                     var cPrev = previewMap is not null && previewMap.TryGet(cu, out var cpv) ? cpv : null;
-                    var cuConstExpr = cu.IntArgs.TryGetValue("amount", out var cua) && cua is IntExpr.Const ? cua : null;
+                    var cuConstExpr = (cu.IntArgs.TryGetValue("amount", out var cua) && cua is IntExpr.Const)
+                        ? cua
+                        : (cu.IntArgs.TryGetValue("damage", out var cud) && cud is IntExpr.Const ? cud : null);
                     string FmtCuInt(IntExpr e, bool zh) =>
                         cPrev is not null && ReferenceEquals(e, cuConstExpr)
                             ? cPrev.FormatConstValue(previewMap!.HighlightCombatDiff)
@@ -2231,8 +2250,8 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                     "cards_generated_combat" => $"本场战斗每生成{divisor}张牌",
                     "star_cost_cards_owned" => $"你每有{divisor}张消耗{Gold("蓝星", highlightKeywords)}的牌",
                     "sadness_generated_combat" => $"本场战斗每生成{divisor}张{Gold("悲伤", highlightKeywords)}",
-                    "other_osty_attack_cards_owned" => $"你每有1张别的{Gold("奥斯提", highlightKeywords)}攻击牌",
-                    "osty_attacks_this_turn" => $"本回合每使用过1次{Gold("奥斯提", highlightKeywords)}攻击牌",
+                    "other_osty_attack_cards_owned" => $"你每有{divisor}张别的{Gold("奥斯提", highlightKeywords)}攻击牌",
+                    "osty_attacks_this_turn" => $"本回合每使用过{divisor}次{Gold("奥斯提", highlightKeywords)}攻击牌",
                     _ => $"每有{divisor}点{HighlightQuotedLabels(fallback.Zh, highlightKeywords)}"
                 };
             }
@@ -2257,8 +2276,12 @@ public sealed class SsaPrettyPrinter(SsaExtensionRegistry registry)
                 "cards_generated_combat" => divisor == 1 ? "for each card created this combat" : $"for every {divisor} cards created this combat",
                 "star_cost_cards_owned" => divisor == 1 ? "for each card you have with a Star cost" : $"for every {divisor} cards you have with a Star cost",
                 "sadness_generated_combat" => divisor == 1 ? "for each Sadness created this combat" : $"for every {divisor} Sadness cards created this combat",
-                "other_osty_attack_cards_owned" => $"for each other {Gold("Osty", highlightKeywords)} Attack card you have",
-                "osty_attacks_this_turn" => $"for each {Gold("Osty", highlightKeywords)} Attack played this turn",
+                "other_osty_attack_cards_owned" => divisor == 1
+                    ? $"for each other {Gold("Osty", highlightKeywords)} Attack card you have"
+                    : $"for every {divisor} other {Gold("Osty", highlightKeywords)} Attack cards you have",
+                "osty_attacks_this_turn" => divisor == 1
+                    ? $"for each {Gold("Osty", highlightKeywords)} Attack played this turn"
+                    : $"for every {divisor} {Gold("Osty", highlightKeywords)} Attacks played this turn",
                 _ => $"for every {divisor} {fallback.En}"
             };
         }

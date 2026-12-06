@@ -197,6 +197,7 @@ public sealed partial class SsaCorpusClauseBank
                     var origPositive = origTok.BaseValue > 0;
                     var tokens = registry.GetAllowedTokens(scopeCharacterId)
                         .Where(t => t.Category != DerivedCardCategory.Curse
+                            && t.Id != "miracle"
                             && (tracker is null || tracker.TokenSlotWeight(t.Id) > 0.0)
                             && (allowCrossPolarity || (t.BaseValue > 0) == origPositive))
                         .ToArray();

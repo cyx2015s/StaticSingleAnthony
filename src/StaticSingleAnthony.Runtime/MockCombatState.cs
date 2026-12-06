@@ -45,6 +45,8 @@ public sealed class MockActor(string name, int hp, int maxHp)
     public Dictionary<string, Dictionary<string, object?>> PowerExtraState { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, int> SameCardDoubleDamage { get; } = new(StringComparer.Ordinal);
     public bool IsInvincible { get; set; }
+    public bool IntendsToAttack { get; set; } = true;
+    public int AttackHitsReceivedThisTurn { get; set; }
     public bool IsAlive => Hp > 0;
 
     public int ApplyHpDamage(int rawAmount)
@@ -242,6 +244,8 @@ public sealed class MockCombatState
     public List<ActiveTurnCardMultiplierRule> TurnCardMultiplierRules { get; } = [];
     public int? TurnDrawLimitRemaining { get; set; }
     public int? TurnPlayLimitRemaining { get; set; }
+    public int? CombatDrawLimitPerTurn { get; set; }
+    public int? CombatPlayLimitPerTurn { get; set; }
     public List<string> EventLog { get; } = [];
     public Dictionary<string, Func<MockCardInstance, bool>> PredicateEvaluators { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, Func<MockCombatState, TargetExpr, MockCardInstance?, int>> StatQueries { get; } = new(StringComparer.Ordinal);
@@ -272,6 +276,8 @@ public sealed class MockCombatState
     public int CardsDrawnThisTurn { get; internal set; }
     public int CardsPlayedCombat { get; internal set; }
     public int CardsGeneratedCombat { get; internal set; }
+    public int SadnessGeneratedCombat { get; internal set; }
+    public bool FirstArrowDislodgedThisTurn { get; internal set; }
     public int LightningChanneledCombat { get; internal set; }
     public Dictionary<string, int> OrbsChanneledCombat { get; } = new(StringComparer.Ordinal);
     public bool DoomAppliedThisTurn { get; internal set; }
@@ -318,7 +324,7 @@ public sealed class MockCombatState
         string cid when cid.EndsWith("_channeled_combat", StringComparison.Ordinal) =>
             OrbsChanneledCombat.GetValueOrDefault(cid[..^"_channeled_combat".Length]),
         "enemies_count" => Enemies.Count(e => e.IsAlive),
-        "sadness_generated_combat" => CardsGeneratedCombat,
+        "sadness_generated_combat" => SadnessGeneratedCombat,
         "deck_cho_or_ki_count" => AllDeckZones().Concat(Player.Exhaust).Concat(PlayingCards).Distinct()
             .Count(c => c.CurrentCardDefinition.Shell.CustomKeywords.Any(keyword => keyword is "cho" or "ki")),
         "osty_attacks_this_turn" or "osty_creature_attacks_this_turn" => OstyAttacksThisTurn,

@@ -118,7 +118,7 @@ internal static class VanillaExtensionDefinitions
 
         // Regent
         ["double_x_at_threshold"] = new("如果X至少为{0}，则X翻倍。", "If X is at least {0}, double X.", 450),
-        ["double_sovereign_blade_target"] = new("本回合君王之剑对该敌人造成双倍伤害。", "King's Sword deals double damage to this enemy this turn.", 850, AllowInSynthesis: true, AllowedCharacters: ["regent"]),
+        ["double_sovereign_blade_target"] = new("本回合君王之剑对该敌人造成双倍伤害。", "Sovereign Blade deals double damage to this enemy this turn.", 850, AllowInSynthesis: true, AllowedCharacters: ["regent"]),
         ["reflect_blocked_damage_turn"] = new("本回合将被格挡的攻击伤害反弹给攻击者。", "This turn, reflect blocked Attack damage to the attacker.", 650, AllowInSynthesis: true, AllowedCharacters: ["regent"]),
         ["end_turn"] = new("结束你的回合。", "End your turn.", -500),
 
@@ -161,9 +161,10 @@ internal static class VanillaExtensionDefinitions
 
     internal static bool AtomicRequiresSelectedEnemy(string id) => id is
         "remove_block_and_artifact"
+        or "strangle_lose_hp_per_play"
         or "osty_damage"
         or "double_vuln_weak" or "double_same_card_damage" or "copy_target_debuffs"
-        or "oblivion_doom_per_play" or "double_sovereign_blade_target"
+        or "oblivion_doom_per_play" or "sic_em_osty_summon" or "double_sovereign_blade_target"
         or "fool_enemy_shoot_dmg_up";
 
     internal static bool AtomicTakesAmount(string id)
@@ -363,7 +364,7 @@ internal static class VanillaExtensionDefinitions
         reg.RegisterRule(new("necro_calcify", "奥斯提的攻击额外造成{0}点伤害。", "Osty's attacks deal {0} additional damage.", BaseValue: 1100, AllowedCharacters: ["necrobinder"], MinRandomAmount: 3, MaxRandomAmount: 5));
         reg.RegisterRule(new("necro_forbidden_grimoire", "在战斗结束时，你可以从你的牌组中选一张牌移除。", "At the end of combat, you may remove a card from your Deck.", BaseValue: 1850, AllowedCharacters: ["necrobinder"], AllowInSynthesis: false));
 
-        reg.RegisterRule(new("regent_sovereign_blade_all", "君王之剑现在会对所有敌人造成伤害。", "King's Sword now deals damage to all enemies.", BaseValue: 1350, AllowedCharacters: ["regent"]));
+        reg.RegisterRule(new("regent_sovereign_blade_all", "君王之剑现在会对所有敌人造成伤害。", "Sovereign Blade now deals damage to all enemies.", BaseValue: 1350, AllowedCharacters: ["regent"]));
         reg.RegisterRule(new("regent_sovereign_blade_block", "君王之剑现在能让你获得{0}点格挡。", "Sovereign Blade now gains {0} Block.", BaseValue: 1150, AllowedCharacters: ["regent"], MinRandomAmount: 4, MaxRandomAmount: 7));
         reg.RegisterRule(new("regent_sovereign_blade_replay", "君王之剑获得重放{0}。", "Sovereign Blade gains Replay {0}.", BaseValue: 1750, AllowedCharacters: ["regent"], MinRandomAmount: 1, MaxRandomAmount: 1));
         reg.RegisterRule(new("regent_royalties_gold", "在战斗结束时，获得{0}金币。", "At the end of combat, gain {0} Gold.", BaseValue: 1200, AllowedCharacters: ["regent"], AllowInSynthesis: false));

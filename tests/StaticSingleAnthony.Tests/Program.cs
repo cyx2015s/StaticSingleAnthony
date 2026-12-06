@@ -6284,6 +6284,364 @@ Console.WriteLine("\n=== 34. FreeChaos Cross-Process Determinism ===");
     Console.WriteLine($"FreeChaos Ironclad seed 20261127 SHA-256 = {first}");
 }
 
+Console.WriteLine("\n=== 35. Hook Completeness & Display-vs-Runtime Consistency Audit ===");
+{
+    var s35Interp = new SsaInterpreter(registry);
+    var s35Printer = new SsaPrettyPrinter(registry);
+
+    // 35.1 Blur (keep_block_next_turn) keeps Block on next turn start and expires after 1 turn
+    {
+        var c = new MockCombatState();
+        c.Player.Resources["energy"] = 5;
+        var blur = VanillaCatalogRegistry.Silent.First(x => x.Shell.Id.EndsWith("/Blur", StringComparison.Ordinal));
+        var blurInst = new MockCardInstance(blur, ZoneId.Hand);
+        c.Player.Hand.Add(blurInst);
+        s35Interp.PlayCard(c, blurInst);
+        Assert(c.Player.Actor.Block == 5, $"Blur should grant 5 Block, got {c.Player.Actor.Block}.");
+        s35Interp.FireTurnEnd(c);
+        s35Interp.FireTurnStart(c);
+        Assert(c.Player.Actor.Block == 5, $"Blur must retain 5 Block at next turn start, got {c.Player.Actor.Block}.");
+        s35Interp.FireTurnEnd(c);
+        s35Interp.FireTurnStart(c);
+        Assert(c.Player.Actor.Block == 0, $"Blur must expire after 1 turn so Block clears to 0, got {c.Player.Actor.Block}.");
+    }
+
+    // 35.2 MasterPlanner (silent_played_skills_gain_sly) persists across turns
+    {
+        var c = new MockCombatState();
+        c.Player.Resources["energy"] = 5;
+        var mp = VanillaCatalogRegistry.Silent.First(x => x.Shell.Id.EndsWith("/MasterPlanner", StringComparison.Ordinal));
+        var mpInst = new MockCardInstance(mp, ZoneId.Hand);
+        c.Player.Hand.Add(mpInst);
+        s35Interp.PlayCard(c, mpInst);
+        s35Interp.FireTurnEnd(c);
+        s35Interp.FireTurnStart(c);
+        Assert(c.ActiveRules.Contains("silent_played_skills_gain_sly"),
+            "MasterPlanner rule silent_played_skills_gain_sly must persist across turns.");
+    }
+
+    // 35.3 Debilitate (double_vuln_weak) doubles Vulnerable/Weak multiplier effect, not stack count
+    {
+        var c = new MockCombatState();
+        c.Player.Resources["energy"] = 5;
+        var enemy = new MockActor("Dummy", 100, 100);
+        enemy.Powers["vulnerable"] = 2;
+        c.Enemies.Add(enemy);
+        var deb = VanillaCatalogRegistry.Necrobinder.First(x => x.Shell.Id.EndsWith("/Debilitate", StringComparison.Ordinal));
+        var debInst = new MockCardInstance(deb, ZoneId.Hand);
+        c.Player.Hand.Add(debInst);
+        s35Interp.PlayCard(c, debInst, enemy);
+        Assert(enemy.Powers["vulnerable"] == 2, $"Debilitate must not double Vulnerable stacks (expected 2, got {enemy.Powers["vulnerable"]}).");
+        Assert(enemy.Powers.GetValueOrDefault("debilitate") >= 1, "Debilitate must apply debilitate effect.");
+        var strike = new MockCardInstance(VanillaCatalogRegistry.Ironclad.First(x => x.Shell.Id.EndsWith("/StrikeIronclad", StringComparison.Ordinal)), ZoneId.Hand);
+        c.Player.Hand.Add(strike);
+        var hpBefore = enemy.Hp;
+        s35Interp.PlayCard(c, strike, enemy);
+        Assert(hpBefore - enemy.Hp == 12, $"Debilitated Vulnerable 6-dmg Strike must deal 2.0x = 12 damage, got {hpBefore - enemy.Hp}.");
+    }
+
+    // 35.4 Reboot (shuffle_unexhausted_into_draw) shuffles BOTH Hand and Discard into Draw
+    {
+        var c = new MockCombatState();
+        c.Player.Resources["energy"] = 5;
+        var reboot = VanillaCatalogRegistry.Defect.First(x => x.Shell.Id.EndsWith("/Reboot", StringComparison.Ordinal));
+        var defCard = VanillaCatalogRegistry.Ironclad.First(x => x.Shell.Id.EndsWith("/DefendIronclad", StringComparison.Ordinal));
+        var rbInst = new MockCardInstance(reboot, ZoneId.Hand);
+        var h1 = new MockCardInstance(defCard, ZoneId.Hand);
+        var h2 = new MockCardInstance(defCard, ZoneId.Hand);
+        var d1 = new MockCardInstance(defCard, ZoneId.Discard);
+        c.Player.Hand.AddRange([rbInst, h1, h2]);
+        c.Player.Discard.Add(d1);
+        s35Interp.PlayCard(c, rbInst);
+        Assert(c.Player.Discard.Count == 0 && c.Player.Hand.Count == 3 && c.Player.Draw.Count == 0,
+            $"Reboot must shuffle both Hand(2) and Discard(1) into Draw then draw 4 (getting all 3): hand={c.Player.Hand.Count}, draw={c.Player.Draw.Count}, discard={c.Player.Discard.Count}.");
+    }
+
+    // 35.5 Fool arrow & sadness events (sadness_generated, arrow_shot, enemy_impaled, first_arrow_dislodged) & Melody first-play-only
+    {
+        var c = new MockCombatState();
+        c.Player.Resources["energy"] = 10;
+        c.Player.Resources["arrow_slot"] = 3;
+        c.Player.Resources["arrow"] = 3;
+        var enemy = new MockActor("Target", 100, 100);
+        c.Enemies.Add(enemy);
+
+        var allIsWell = VanillaCatalogRegistry.Fool.First(x => x.Shell.Id.EndsWith("/AllIsWell", StringComparison.Ordinal));
+        var explosiveArrows = VanillaCatalogRegistry.Fool.First(x => x.Shell.Id.EndsWith("/ExplosiveArrows", StringComparison.Ordinal));
+        var whistlingArrows = VanillaCatalogRegistry.Fool.First(x => x.Shell.Id.EndsWith("/WhistlingArrows", StringComparison.Ordinal));
+        var yah = VanillaCatalogRegistry.Fool.First(x => x.Shell.Id.EndsWith("/Yah", StringComparison.Ordinal));
+        var songPath = VanillaCatalogRegistry.Fool.First(x => x.Shell.Id.EndsWith("/SongPath", StringComparison.Ordinal));
+
+        var aiwInst = new MockCardInstance(allIsWell, ZoneId.Hand);
+        var expInst = new MockCardInstance(explosiveArrows, ZoneId.Hand);
+        var whInst = new MockCardInstance(whistlingArrows, ZoneId.Discard);
+        var yahInst = new MockCardInstance(yah, ZoneId.Hand);
+        var spInst = new MockCardInstance(songPath, ZoneId.Hand);
+        c.Player.Hand.AddRange([aiwInst, expInst, yahInst, spInst]);
+        c.Player.Discard.Add(whInst);
+        s35Interp.RegisterCard(c, whInst);
+
+        s35Interp.PlayCard(c, aiwInst);
+        s35Interp.PlayCard(c, expInst);
+        s35Interp.PlayCard(c, yahInst);
+        s35Interp.PlayCard(c, spInst);
+
+        // Generating Sadness triggers AllIsWell (block > 0) and increments sadness_generated_combat
+        var genSadCard = new SsaCard(
+            new CardShell("Test/GenSad", "生悲", "GenSad", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+            SsaCard.DefaultEnvironment(TargetMode.Other),
+            SsaRegion.FromOps(
+                new InstantiateTokenOp("sadness", null, false, new IntExpr.Const(1), new("%s", SsaType.CardBag)),
+                new MoveCardsOp(new("%s", SsaType.CardBag), ZoneId.Discard)));
+        var gsInst = new MockCardInstance(genSadCard, ZoneId.Hand);
+        c.Player.Hand.Add(gsInst);
+        c.Player.Actor.Block = 0;
+        s35Interp.PlayCard(c, gsInst);
+        Assert(c.SadnessGeneratedCombat == 1 && c.Player.Actor.Block > 0,
+            $"sadness_generated must trigger AllIsWell and increment SadnessGeneratedCombat: count={c.SadnessGeneratedCombat}, block={c.Player.Actor.Block}.");
+
+        // Shooting an arrow triggers arrow_shot (WhistlingArrows returns Discard -> Hand) & enemy_impaled (ExplosiveArrows deals extra damage)
+        var shootCard = new SsaCard(
+            new CardShell("Test/Shoot", "射箭", "Shoot", 0, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], ["shoot"]),
+            SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+            SsaRegion.FromOps(new CustomOp("sts2", "shoot_arrow",
+                new Dictionary<string, IntExpr> { ["damage"] = new IntExpr.Const(5), ["hits"] = new IntExpr.Const(1), ["arrows"] = new IntExpr.Const(1) },
+                new Dictionary<string, SsaValue>(), new Dictionary<string, string>(),
+                TargetArgs: new Dictionary<string, TargetExpr> { ["target"] = new TargetExpr.SelectedEnemy(new("%target", SsaType.Actor)) })));
+        var scInst = new MockCardInstance(shootCard, ZoneId.Hand);
+        c.Player.Hand.Add(scInst);
+        var enemyHpBefore = enemy.Hp;
+        s35Interp.PlayCard(c, scInst, enemy);
+        Assert(whInst.CurrentZone == ZoneId.Hand, $"arrow_shot must return WhistlingArrows from Discard to Hand (got {whInst.CurrentZone}).");
+        Assert(enemyHpBefore - enemy.Hp > 5, $"enemy_impaled must trigger ExplosiveArrows extra damage (dealt {enemyHpBefore - enemy.Hp}).");
+
+        // Dislodging arrow triggers first_arrow_dislodged (Yah! grants Energy) once per turn
+        var dislodgeCard = new SsaCard(
+            new CardShell("Test/Dislodge", "松脱", "Dislodge", 0, CardType.Skill, TargetMode.SingleEnemy, CardRarity.Common, [], []),
+            SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+            SsaRegion.FromOps(new CustomOp("sts2", "dislodge_arrows",
+                new Dictionary<string, IntExpr>(), new Dictionary<string, SsaValue>(), new Dictionary<string, string>(),
+                TargetArgs: new Dictionary<string, TargetExpr> { ["target"] = new TargetExpr.SelectedEnemy(new("%target", SsaType.Actor)) })));
+        var dlInst = new MockCardInstance(dislodgeCard, ZoneId.Hand);
+        c.Player.Hand.Add(dlInst);
+        var eBeforeYah = c.Player.GetResource("energy");
+        s35Interp.PlayCard(c, dlInst, enemy);
+        Assert(c.Player.GetResource("energy") > eBeforeYah,
+            $"first_arrow_dislodged must trigger Yah! Energy gain ({eBeforeYah} -> {c.Player.GetResource("energy")}).");
+
+        // Melody gained fires ONLY on first Cho play per turn (SongPath listens to melody_cho_gained), NOT on 2nd Cho play
+        var choDummy = new SsaCard(
+            new CardShell("Test/Cho1", "啾1", "Cho1", 0, CardType.Skill, TargetMode.Other, CardRarity.Common, [], ["cho"]),
+            SsaCard.DefaultEnvironment(TargetMode.Other), SsaRegion.FromOps());
+        var w1 = new MockCardInstance(choDummy, ZoneId.Hand);
+        var w2 = new MockCardInstance(choDummy, ZoneId.Hand);
+        c.Player.Hand.AddRange([w1, w2]);
+        c.Player.Actor.Block = 0;
+        s35Interp.PlayCard(c, w1);
+        var blkAfter1 = c.Player.Actor.Block;
+        s35Interp.PlayCard(c, w2);
+        var blkAfter2 = c.Player.Actor.Block;
+        Assert(blkAfter1 == 4 && blkAfter2 == blkAfter1,
+            $"melody_cho_gained/melody_gained must fire only on first Cho this turn (after1={blkAfter1}, after2={blkAfter2}).");
+    }
+
+    // 35.6 Pinpoint dynamic cost, BeatIntoShape prior_attack_hits_target, GoForTheEyes target_intends_attack, EchoingSlash repeat_area_on_kill
+    {
+        var c = new MockCombatState();
+        c.Player.Resources["energy"] = 10;
+        var e1 = new MockActor("E1", 50, 50) { IntendsToAttack = true };
+        var e2 = new MockActor("E2", 50, 50) { IntendsToAttack = false };
+        c.Enemies.AddRange([e1, e2]);
+
+        // Pinpoint cost decreases per skill played
+        var pinpoint = VanillaCatalogRegistry.Silent.First(x => x.Shell.Id.EndsWith("/Pinpoint", StringComparison.Ordinal));
+        var ppInst = new MockCardInstance(pinpoint, ZoneId.Hand);
+        var defInst = new MockCardInstance(VanillaCatalogRegistry.Ironclad.First(x => x.Shell.Id.EndsWith("/DefendIronclad", StringComparison.Ordinal)), ZoneId.Hand);
+        c.Player.Hand.AddRange([ppInst, defInst]);
+        var basePpCost = s35Interp.GetDynamicEnergyCost(c, ppInst);
+        s35Interp.PlayCard(c, defInst);
+        var reducedPpCost = s35Interp.GetDynamicEnergyCost(c, ppInst);
+        Assert(reducedPpCost == Math.Max(0, basePpCost - 1),
+            $"Pinpoint cost must drop by 1 after playing a Skill ({basePpCost} -> {reducedPpCost}).");
+
+        // GoForTheEyes applies Weak ONLY when target intends to attack
+        var gfte = VanillaCatalogRegistry.Defect.First(x => x.Shell.Id.EndsWith("/GoForTheEyes", StringComparison.Ordinal));
+        var g1 = new MockCardInstance(gfte, ZoneId.Hand);
+        var g2 = new MockCardInstance(gfte, ZoneId.Hand);
+        c.Player.Hand.AddRange([g1, g2]);
+        s35Interp.PlayCard(c, g1, e1);
+        s35Interp.PlayCard(c, g2, e2);
+        Assert(e1.Powers.GetValueOrDefault("weak") > 0 && e2.Powers.GetValueOrDefault("weak") == 0,
+            $"GoForTheEyes must apply Weak only when IntendsToAttack=true (e1={e1.Powers.GetValueOrDefault("weak")}, e2={e2.Powers.GetValueOrDefault("weak")}).");
+
+        // BeatIntoShape uses prior_attack_hits_target (e1 already took 1 attack hit from GoForTheEyes!)
+        var bis = VanillaCatalogRegistry.Regent.First(x => x.Shell.Id.EndsWith("/BeatIntoShape", StringComparison.Ordinal));
+        var bisInst = new MockCardInstance(bis, ZoneId.Hand);
+        c.Player.Hand.Add(bisInst);
+        var forgeBefore = c.Player.GetResource("forge");
+        s35Interp.PlayCard(c, bisInst, e1);
+        var forgeGained = c.Player.GetResource("forge") - forgeBefore;
+        Assert(forgeGained == 10, $"BeatIntoShape with 1 prior Attack hit must Forge 5 + 5 = 10, got {forgeGained}.");
+
+        // EchoingSlash repeats AoE when an enemy is killed
+        var cEcho = new MockCombatState();
+        cEcho.Player.Resources["energy"] = 5;
+        var weakEnemy = new MockActor("Weak", 8, 8);
+        var tankEnemy = new MockActor("Tank", 50, 50);
+        cEcho.Enemies.AddRange([weakEnemy, tankEnemy]);
+        var echo = VanillaCatalogRegistry.Silent.First(x => x.Shell.Id.EndsWith("/EchoingSlash", StringComparison.Ordinal));
+        var echoInst = new MockCardInstance(echo, ZoneId.Hand);
+        cEcho.Player.Hand.Add(echoInst);
+        s35Interp.PlayCard(cEcho, echoInst);
+        Assert(!weakEnemy.IsAlive && tankEnemy.Hp == 30,
+            $"EchoingSlash (10 dmg AoE + repeat on kill) must hit Tank twice (50 -> 30), got Tank HP={tankEnemy.Hp}.");
+    }
+
+    // 35.7 PrettyPrinter display consistency fixes
+    {
+        // shoot_arrow live preview formats modified damage
+        var shootOp = new CustomOp("sts2", "shoot_arrow",
+            new Dictionary<string, IntExpr> { ["damage"] = new IntExpr.Const(6), ["hits"] = new IntExpr.Const(1), ["arrows"] = new IntExpr.Const(1) },
+            new Dictionary<string, SsaValue>(), new Dictionary<string, string>(),
+            TargetArgs: new Dictionary<string, TargetExpr> { ["target"] = new TargetExpr.SelectedEnemy(new("%target", SsaType.Actor)) });
+        var shootCard = new SsaCard(
+            new CardShell("Test/ShootPrev", "箭", "Arrow", 1, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], ["shoot"]),
+            SsaCard.DefaultEnvironment(TargetMode.SingleEnemy), SsaRegion.FromOps(shootOp));
+        var previewMap = new SsaCardPreviewMap(
+            new Dictionary<SsaOp, SsaOpPreview>(ReferenceEqualityComparer.Instance) { [shootOp] = new(6, 12) },
+            inCombat: true, highlightCombatDiff: true);
+        var renderedShoot = s35Printer.RenderChinese(shootCard, highlightKeywords: true, previewMap: previewMap);
+        Assert(renderedShoot.Contains("[green]12[/green]", StringComparison.Ordinal),
+            $"shoot_arrow preview must display boosted damage [green]12[/green], got: {renderedShoot}");
+
+        // TurnCardMultiplierOp ThisTurn + Block + negative percent
+        var tcmCard = new SsaCard(
+            new CardShell("Test/Tcm", "Tcm", "Tcm", 1, CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
+            SsaCard.DefaultEnvironment(TargetMode.Other),
+            SsaRegion.FromOps(new TurnCardMultiplierOp(CombatStatKind.Block, "skill", new IntExpr.Const(-25), new IntExpr.Const(1), EventLifetime.ThisTurn)));
+        var tcmZh = s35Printer.RenderChinese(tcmCard);
+        var tcmEn = s35Printer.RenderEnglish(tcmCard);
+        Assert(tcmZh.Contains("本回合", StringComparison.Ordinal) && tcmZh.Contains("获得的格挡降低25%", StringComparison.Ordinal),
+            $"TurnCardMultiplierOp ZH mismatch: {tcmZh}");
+        Assert(tcmEn.Contains("this turn", StringComparison.Ordinal) && tcmEn.Contains("-25% Block", StringComparison.Ordinal),
+            $"TurnCardMultiplierOp EN mismatch: {tcmEn}");
+
+        // FormatScaleBasis divisor > 1 for Osty counters
+        var ostyScaleCard = new SsaCard(
+            new CardShell("Test/OstyScale", "OstyScale", "OstyScale", 1, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], []),
+            SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
+            SsaRegion.FromOps(
+                new QueryCounterOp("other_osty_attack_cards_owned", new("%cnt", SsaType.Int)),
+                new RatioScaleOp(new("%cnt", SsaType.Int), 1, 2, new("%bonus", SsaType.Int)),
+                new AddIntOp(new IntExpr.Const(6), new IntExpr.Var(new("%bonus", SsaType.Int)), new("%tot", SsaType.Int)),
+                new DealDamageOp(new TargetExpr.SelectedEnemy(new("%target", SsaType.Actor)), new IntExpr.Var(new("%tot", SsaType.Int)), new IntExpr.Const(1), DamageProps.Powered)));
+        var ostyScaleZh = s35Printer.RenderChinese(ostyScaleCard);
+        var ostyScaleEn = s35Printer.RenderEnglish(ostyScaleCard);
+        Assert(ostyScaleZh.Contains("每有2张别的奥斯提攻击牌", StringComparison.Ordinal) && ostyScaleEn.Contains("every 2 other Osty Attack cards", StringComparison.Ordinal),
+            $"FormatScaleBasis Osty divisor mismatch: ZH='{ostyScaleZh}' EN='{ostyScaleEn}'");
+
+        // defect_signal_boost Amount > 1
+        var sb2 = new SsaCard(
+            new CardShell("Test/SB2", "SB2", "SB2", 1, CardType.Skill, TargetMode.Other, CardRarity.Rare, [], []),
+            SsaCard.DefaultEnvironment(TargetMode.Other),
+            SsaRegion.FromOps(new ApplyRuleOp("defect_signal_boost", new IntExpr.Const(2))));
+        Assert(s35Printer.RenderChinese(sb2).Contains("下2张能力牌", StringComparison.Ordinal)
+            && s35Printer.RenderEnglish(sb2).Contains("next 2 Powers", StringComparison.Ordinal),
+            $"defect_signal_boost(2) must render count 2: ZH='{s35Printer.RenderChinese(sb2)}' EN='{s35Printer.RenderEnglish(sb2)}'");
+
+        // Consistent Sovereign Blade English naming
+        var sbAll = new SsaCard(
+            new CardShell("Test/SBAll", "SBAll", "SBAll", 1, CardType.Power, TargetMode.Other, CardRarity.Rare, [], []),
+            SsaCard.DefaultEnvironment(TargetMode.Other),
+            SsaRegion.FromOps(new ApplyRuleOp("regent_sovereign_blade_all")));
+        Assert(s35Printer.RenderEnglish(sbAll).Contains("Sovereign Blade", StringComparison.Ordinal)
+            && !s35Printer.RenderEnglish(sbAll).Contains("King's Sword", StringComparison.Ordinal),
+            $"regent_sovereign_blade_all must use 'Sovereign Blade': {s35Printer.RenderEnglish(sbAll)}");
+
+        // FreeChaos SsaSlotMutator must never mutate tokens to non-STS2 Watcher 'miracle'
+        var fillOp = new SsaOp[]
+        {
+            new QueryStatOp(new TargetExpr.PlayerSelf(), "hand_space", new("%hs", SsaType.Int)),
+            new InstantiateTokenOp("shiv", null, false, new IntExpr.Var(new("%hs", SsaType.Int)), new("%b", SsaType.CardBag)),
+            new MoveCardsOp(new("%b", SsaType.CardBag), ZoneId.Hand)
+        };
+        var mutRng = new Random(12345);
+        for (var i = 0; i < 200; i++)
+        {
+            var mutated = SsaCorpusClauseBank.MutateClauseSlots(fillOp, CardType.Skill, 1.8, mutRng, registry, scopeCharacterId: null);
+            var tk = mutated.OfType<InstantiateTokenOp>().First();
+            Assert(tk.TokenId != "miracle", "FreeChaos SsaSlotMutator must never mutate tokens into Watcher-only 'miracle'.");
+        }
+    }
+
+    // 35.8 Static Mod-layer hook coverage audit (ensures no registered Event/Rule/VanillaOp/Stat/Counter/Power/Token goes unhooked)
+    {
+        var defaultReg = SsaExtensionRegistry.CreateWithBuiltIns();
+        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var modDir = Path.Combine(repoRoot, "src", "StaticSingleAnthony.Mod");
+        if (Directory.Exists(modDir))
+        {
+            var execSrc = File.ReadAllText(Path.Combine(modDir, "SsaSts2Executor.cs"));
+            var powerSrc = File.ReadAllText(Path.Combine(modDir, "SsaEventPower.cs"));
+            var cardSrc = File.ReadAllText(Path.Combine(modDir, "SsaCardModel.cs"));
+
+            foreach (var evId in defaultReg.Events.Keys)
+            {
+                if (!evId.StartsWith("self_", StringComparison.Ordinal))
+                    Assert(powerSrc.Contains($"\"{evId}\"", StringComparison.Ordinal), $"Event '{evId}' must be wired in SsaEventPower.cs.");
+                Assert(cardSrc.Contains($"\"{evId}\"", StringComparison.Ordinal), $"Event '{evId}' must be wired in SsaCardModel.cs.");
+            }
+            foreach (var ruleId in defaultReg.Rules.Keys)
+            {
+                Assert(execSrc.Contains($"\"{ruleId}\"", StringComparison.Ordinal) || powerSrc.Contains($"\"{ruleId}\"", StringComparison.Ordinal),
+                    $"Rule '{ruleId}' must be handled in SsaSts2Executor.cs or SsaEventPower.cs.");
+            }
+            foreach (var statId in defaultReg.Stats.Keys)
+            {
+                Assert(execSrc.Contains($"\"{statId}\"", StringComparison.Ordinal), $"Stat '{statId}' must be handled in SsaSts2Executor.cs.");
+            }
+            foreach (var counterId in defaultReg.Counters.Keys)
+            {
+                Assert(execSrc.Contains($"\"{counterId}\"", StringComparison.Ordinal), $"Counter '{counterId}' must be handled in SsaSts2Executor.cs.");
+            }
+            foreach (var powerId in defaultReg.Powers.Keys)
+            {
+                Assert(execSrc.Contains($"\"{powerId}\"", StringComparison.Ordinal), $"Power '{powerId}' must be handled in SsaSts2Executor.cs.");
+            }
+            foreach (var tokenId in defaultReg.Tokens.Keys)
+            {
+                Assert(execSrc.Contains($"\"{tokenId}\"", StringComparison.Ordinal) && cardSrc.Contains($"\"{tokenId}\"", StringComparison.Ordinal),
+                    $"Token '{tokenId}' must be mapped in SsaSts2Executor.cs and SsaCardModel.cs.");
+            }
+            static IEnumerable<CustomOp> CollectCustomOps(SsaRegion r)
+            {
+                foreach (var op in r.Operations)
+                {
+                    if (op is CustomOp cu) yield return cu;
+                    foreach (var (_, ch) in op.ChildRegions())
+                        foreach (var nested in CollectCustomOps(ch))
+                            yield return nested;
+                }
+            }
+            var usedAtomicIds = VanillaCatalogRegistry.AllEntries
+                .Select(e => e.Card)
+                .SelectMany(c => CollectCustomOps(c.Prelude).Concat(CollectCustomOps(c.Body)).Concat(CollectCustomOps(c.Passives)))
+                .Where(cu => cu.Namespace == "sts2" && cu.Opcode is "vanilla_op" or "vanilla_dmg_op")
+                .Select(cu => cu.SymbolArgs.GetValueOrDefault("id", ""))
+                .Where(id => !string.IsNullOrEmpty(id))
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            foreach (var vid in usedAtomicIds)
+            {
+                Assert(execSrc.Contains($"case \"{vid}\":", StringComparison.Ordinal),
+                    $"Vanilla atomic op '{vid}' used in catalog must have a case in SsaSts2Executor.ExecuteVanillaAtomicOpAsync.");
+            }
+        }
+    }
+
+    Console.WriteLine("[Section 35] Hook completeness & display-vs-runtime audit passed.");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 
 if (args.Contains("--dump-pool"))
