@@ -40,6 +40,7 @@ public sealed partial class SsaCorpusClauseBank
 
         foreach (var card in cards)
         {
+            if (card.Shell.ExcludeFromSynthesis) continue;
             bank.CorpusModel.Ingest(card);
             bank.CollectNumericSamples(card.Body);
             bank.CollectNumericSamples(card.Passives);
@@ -110,6 +111,9 @@ public sealed partial class SsaCorpusClauseBank
         {
             bank.BodyClauses.RemoveAll(c => !IsClauseAllowedForCharacter(c.Ops, strictCharacterId, registry));
             bank.PassiveClauses.RemoveAll(c => !IsClauseAllowedForCharacter(c.Ops, strictCharacterId, registry));
+            bank.CustomRegionContainers.RemoveAll(c => !IsClauseAllowedForCharacter([c.TemplateOp], strictCharacterId, registry));
+            bank.EventContainers.RemoveAll(c => !SsaExtensionRegistry.IsAllowedForCharacter(
+                registry.Events.GetValueOrDefault(c.EventId)?.AllowedCharacters, strictCharacterId));
 
             // Seed closed token-production clauses for character-exclusive registered tokens (e.g. 3rd-party mod tokens without referenceCards)
             foreach (var tok in registry.GetAllowedTokens(strictCharacterId).Where(t => t.AllowedCharacters is { Count: > 0 }))

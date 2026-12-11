@@ -580,13 +580,13 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
             case ModifyPowerOp mp:
                 if (!registry.Powers.TryGetValue(mp.PowerId, out var pd))
                     return 1;
-                if (!pd.DiminishingDuration && (VanillaExtensionDefinitions.IsOngoingPowerBuff(pd) || pd.IsDebuff))
+                if (!pd.DiminishingDuration && pd.IsPersistent)
                     return 2;
                 return 1;
 
             case GainResourceOp gr when IsPersistentResource(gr.ResourceId):
             case SpendResourceOp sr when IsPersistentResource(sr.ResourceId):
-            case ApplyRuleOp { RuleId: not "keep_block_next_turn" }:
+            case ApplyRuleOp ar when registry.Rules.GetValueOrDefault(ar.RuleId)?.IsPersistent == true:
             case ModifyCardCostRuleOp { Lifetime: EventLifetime.Combat }:
             case DamageMultiplierRuleOp { Lifetime: EventLifetime.Combat }:
             case TurnCardMultiplierOp { Lifetime: EventLifetime.Combat }:
@@ -610,21 +610,22 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
 
     private bool HasOrder2NegativeOps(SsaRegion region) =>
         region.Operations.Any(op =>
-            (op is ModifyPowerOp mp && registry.Powers.TryGetValue(mp.PowerId, out var pd) && !pd.DiminishingDuration && pd.IsDebuff)
+            (op is ModifyPowerOp mp && registry.Powers.TryGetValue(mp.PowerId, out var pd) && !pd.DiminishingDuration && pd.IsPersistent && pd.IsDebuff)
             || (op is SpendResourceOp sr && IsPersistentResource(sr.ResourceId))
             || op.ChildRegions().Any(c => HasOrder2NegativeOps(c.Region)));
 
     private bool IsPersistentResource(string resourceId) =>
         registry.Resources.TryGetValue(resourceId, out var rd) && rd.IsPersistentSlot;
 
-    public bool IsPersistentCombatOp(SsaOp op) => op switch
+    public bool IsPersistentCombatOp(SsaOp op) => IsPersistentCombatOp(op, registry);
+
+    internal static bool IsPersistentCombatOp(SsaOp op, SsaExtensionRegistry registry) => op switch
     {
         ModifyPowerOp mp => mp.Target is TargetExpr.PlayerSelf
             && registry.Powers.TryGetValue(mp.PowerId, out var pd)
-            && !pd.DiminishingDuration
-            && VanillaExtensionDefinitions.IsOngoingPowerBuff(pd),
-        GainResourceOp gr => IsPersistentResource(gr.ResourceId),
-        ApplyRuleOp ar => ar.RuleId != "keep_block_next_turn",
+            && pd.IsOngoingBuff,
+        GainResourceOp gr => registry.Resources.GetValueOrDefault(gr.ResourceId)?.IsPersistentSlot == true,
+        ApplyRuleOp ar => registry.Rules.GetValueOrDefault(ar.RuleId)?.IsPersistent == true,
         OnEventOp ev => ev.Lifetime == EventLifetime.Combat,
         ModifyCardCostRuleOp mr => mr.Lifetime == EventLifetime.Combat,
         DamageMultiplierRuleOp dr => dr.Lifetime == EventLifetime.Combat,
@@ -1037,6 +1038,9 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 return times * baseVal;
             }
 
+            case AutoPlayFromDrawOp fromDraw:
+                return EvalInt(fromDraw.Count, env) * 900.0;
+
             case AutoPlayOp au:
                 return BagCount(au.CardOrBag, env) * 900.0;
 
@@ -1192,10 +1196,10 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                     return effectiveCadence * EvaluateRegionWithEnv(enPayload, bodyEnv);
                 }
 
-                if (SsaEventTriggerComposer.TryMatchNextNTurnsGuard(ev, evalRegion, out var nextTurns, out var ntPayload))
+                if (SsaEventTriggerComposer.TryMatchNextNTriggersGuard(ev, evalRegion, out var triggerLimit, out var limitedPayload))
                 {
-                    var effectiveCadence = Math.Min(cadence, nextTurns);
-                    return effectiveCadence * EvaluateRegionWithEnv(ntPayload, bodyEnv);
+                    var effectiveCadence = Math.Min(cadence * predProb, triggerLimit);
+                    return effectiveCadence * EvaluateRegionWithEnv(limitedPayload, bodyEnv);
                 }
 
                 foreach (var slot in slots)
@@ -1349,6 +1353,8 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
         ZoneId.Discard or ZoneId.Draw => ExpectedPileSize,
         ZoneId.Exhaust => 2.5,
         ZoneId.AllCombatPiles => ExpectedHandSize + ExpectedPileSize * 2.0,
+        ZoneId.OutsideExhaust => ZoneExpectedSize(ZoneId.AllCombatPiles) + ZoneExpectedSize(ZoneId.Play),
+        ZoneId.OutsideHand => ExpectedPileSize * 2.0 + ZoneExpectedSize(ZoneId.Exhaust),
         _ => 1.0
     };
 

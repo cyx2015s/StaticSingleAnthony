@@ -78,10 +78,11 @@ internal static class SsaNativeDescriptionController
         internal readonly Dictionary<string, string> Values = new(StringComparer.Ordinal);
     }
 
-    private readonly record struct TemplateKey(string CardId, bool Upgraded, bool Preview, bool Chinese);
+    private readonly record struct TemplateKey(string CardId, int Level, bool Preview, bool Chinese);
 
     private static readonly ConditionalWeakTable<LocTable, OriginalEntries> Originals = new();
     private static readonly Dictionary<TemplateKey, string> RenderedCache = new();
+    private static readonly Dictionary<(string Id, int Level), Dictionary<string, decimal>> BaselineValues = new();
     private static readonly object Sync = new();
     [ThreadStatic] private static int _upgradePreviewDepth;
 
@@ -108,33 +109,36 @@ internal static class SsaNativeDescriptionController
         }
 
         var preview = IsUpgradePreview;
-        var upgraded = preview || card.IsUpgraded;
-        var chinese = LocManager.Instance.Language is "zhs" or "zht";
-        var ssaCard = entry.Card;
+        // STS2 normally passes an already-upgraded mutable copy to the preview renderer.
+        var level = preview && card.MaxUpgradeLevel > 0 ? Math.Max(1, card.CurrentUpgradeLevel) : card.CurrentUpgradeLevel;
+        var language = LocManager.Instance.Language;
+        var chinese = language is "zhs" or "zht";
         var template = original;
-        if (!SuppressRewriteForAudit && SsaModSettings.RewriteVanillaCardDescriptions
-            && (!upgraded || VanillaCatalogRegistry.TryGetReviewedUpgrade(entry.Card, out ssaCard)))
+        if (!SuppressRewriteForAudit && SsaModSettings.RewriteVanillaCardDescriptions && (chinese || language == "eng")
+            && VanillaCatalogRegistry.TryGetAtUpgradeLevel(entry.Card, level, out var ssaCard))
         {
-            var cacheKey = new TemplateKey(entry.CardId, upgraded, preview, chinese);
+            var cacheKey = new TemplateKey(entry.CardId, level, preview, chinese);
             lock (Sync)
             {
-                if (RenderedCache.TryGetValue(cacheKey, out var cached))
-                    template = cached;
-                else
+                try
                 {
-                    try
+                    if (!NeedsNativeValues(card, original))
                     {
-                        template = SsaRunManager.FormatDescription(
-                            ssaCard,
-                            chinese,
-                            baseCardForUpgradeDiff: preview ? entry.Card : null,
-                            highlightChanges: preview);
-                        RenderedCache[cacheKey] = template;
+                        if (RenderedCache.TryGetValue(cacheKey, out var cached))
+                            template = cached;
+                        else
+                        {
+                            var prior = preview && level > 0 && VanillaCatalogRegistry.TryGetAtUpgradeLevel(entry.Card, level - 1, out var previousLevel)
+                                ? previousLevel : null;
+                            template = SsaRunManager.FormatDescription(ssaCard, chinese,
+                                baseCardForUpgradeDiff: prior, highlightChanges: prior is not null);
+                            if (level <= 1) RenderedCache[cacheKey] = template;
+                        }
                     }
-                    catch (Exception ex)
-                    {
-                        Log.Warn($"[StaticSingleAnthony] Failed to render SSA rewrite for {entry.CardId}: {ex.Message}");
-                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn($"[StaticSingleAnthony] Failed to render SSA rewrite for {entry.CardId}: {ex.Message}");
                 }
             }
         }
@@ -144,6 +148,30 @@ internal static class SsaNativeDescriptionController
 
         table.MergeWith(new Dictionary<string, string>(StringComparer.Ordinal) { [key] = template });
         return () => table.MergeWith(new Dictionary<string, string>(StringComparer.Ordinal) { [key] = previous });
+    }
+
+    private static bool NeedsNativeValues(CardModel card, string template)
+    {
+        if (!card.IsMutable || card.RunState is null) return false;
+        // Targeting, combat-only clauses and native previews depend on the instance and the current board.
+        if (card.CombatState is not null && (template.Contains("{InCombat", StringComparison.Ordinal)
+            || template.Contains("{OnTable", StringComparison.Ordinal) || template.Contains("{IsTargeting", StringComparison.Ordinal)
+            || template.Contains("{IsOstyAlive", StringComparison.Ordinal))) return true;
+        if (card.DynamicVars.Values.Any(value => value.PreviewValue != value.BaseValue || value.EnchantedValue != value.BaseValue))
+            return true;
+        if (card.DynamicVars.Count == 0 || card.CurrentUpgradeLevel > 1) return false;
+        var key = (card.Id.Entry, card.CurrentUpgradeLevel);
+        if (!BaselineValues.TryGetValue(key, out var baseline))
+        {
+            var model = card.CanonicalInstance;
+            if (card.IsUpgraded)
+            {
+                model = model.ToMutable();
+                model.UpgradeInternal();
+            }
+            BaselineValues[key] = baseline = model.DynamicVars.ToDictionary(item => item.Key, item => item.Value.BaseValue);
+        }
+        return card.DynamicVars.Any(item => !baseline.TryGetValue(item.Key, out var expected) || item.Value.BaseValue != expected);
     }
 
 }

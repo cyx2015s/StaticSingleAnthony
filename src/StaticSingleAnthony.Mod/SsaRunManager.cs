@@ -90,8 +90,7 @@ public static class SsaRunManager
                 ReferenceCards: VanillaIroncladReference,
                 CustomCardSlotTypes: SsaCardRegistry.IroncladTypes,
                 CustomSsaCardPoolType: typeof(SsaIroncladCardPool),
-                LibraryFilterResolver: lib => GetLibraryFilter(lib, "_ironcladFilter"),
-                ReferenceUpgradePairs: IroncladCatalog.BuildReviewedUpgradePairs(VanillaIroncladReference)));
+                LibraryFilterResolver: lib => GetLibraryFilter(lib, "_ironcladFilter")));
 
             RegisterInternal(new SsaCharacterRegistration(
                 CharacterPoolProfile.Silent,
@@ -193,6 +192,8 @@ public static class SsaRunManager
         lock (Sync)
         {
             RegisterInternal(registration);
+            if (registration.ReferenceCards is { } references)
+                Registry.RegisterReferenceCatalog(registration.Profile.CharacterId, references);
             _defaultsInitialized = false;
         }
         SsaPoolPatches.PatchCharacterTypeIfInitialized(registration.CharacterType);
@@ -630,18 +631,12 @@ public static class SsaRunManager
             ? CharacterFrequencyConfig.Default with { FreedomMode = FreedomMode, StrictAllowlists = false }
             : (profile.Frequency ?? CharacterFrequencyConfig.Default) with { FreedomMode = FreedomMode };
         var synth = new SsaSynthesizer(Registry, CostModel, seed, profile.CharacterId, freq);
-        IReadOnlyList<SsaCard>? effectiveRefs = FreedomMode == SynthesisFreedomMode.FreeChaos
-            ? Hosts.Values
-                .SelectMany(h => h.Registration.ReferenceCards ?? [])
-                .DistinctBy(c => c.Shell.Id)
-                .ToArray() switch { { Length: > 0 } allRefs => allRefs, _ => null }
-            : host.Registration.ReferenceCards;
         var upgradePairs = FreedomMode == SynthesisFreedomMode.FreeChaos
             ? Hosts.Values.SelectMany(h => h.Registration.ReferenceUpgradePairs ?? []).ToArray()
             : (host.Registration.ReferenceUpgradePairs?.ToArray() ?? []);
         if (upgradePairs.Length > 0)
             synth.WithReferenceUpgradePairs(upgradePairs);
-        var report = synth.GenerateCharacterPool(profile with { Frequency = freq }, effectiveRefs, balanced: true);
+        var report = synth.GenerateCharacterPool(profile with { Frequency = freq }, balanced: true);
         var cap = Math.Min(host.SlotTypes.Count, report.Entries.Count);
         var slots = new SsaCard[cap];
         var upgradedSlots = new SsaCard?[cap];
@@ -656,11 +651,7 @@ public static class SsaRunManager
             RuntimePortraitSources.Value,
             randomPortraits: SsaModSettings.RandomPortraits);
 
-        var nameReference = VanillaCatalogRegistry.AllEntries
-            .Select(e => e.Card)
-            .Concat(Hosts.Values.SelectMany(h => h.Registration.ReferenceCards ?? []))
-            .DistinctBy(c => c.Shell.Id)
-            .ToArray();
+        var nameReference = Registry.AllReferenceCards;
         var usedZh = new HashSet<string>(StringComparer.Ordinal);
         var usedEn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 

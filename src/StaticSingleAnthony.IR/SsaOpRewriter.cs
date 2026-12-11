@@ -77,7 +77,11 @@ public abstract class SsaOpRewriter
             DealtResult = d.DealtResult is null ? null : MapValue(d.DealtResult),
             FatalCountResult = d.FatalCountResult is null ? null : MapValue(d.FatalCountResult)
         },
-        GainBlockOp g => g with { Target = MapTarget(g.Target), Amount = MapInt(g.Amount) },
+        GainBlockOp g => g with
+        {
+            Target = MapTarget(g.Target), Amount = MapInt(g.Amount),
+            GainedResult = g.GainedResult is null ? null : MapValue(g.GainedResult)
+        },
         DrawCardsOp d => d with { Count = MapInt(d.Count), DrawnResult = d.DrawnResult is null ? null : MapValue(d.DrawnResult) },
         DrawUntilOp d => d with { DrawnResult = d.DrawnResult is null ? null : MapValue(d.DrawnResult) },
         DiscardCardsOp d => d with { Cards = MapValue(d.Cards), DiscardedResult = d.DiscardedResult is null ? null : MapValue(d.DiscardedResult) },
@@ -101,11 +105,12 @@ public abstract class SsaOpRewriter
         ChannelOrbOp c => c with { Count = MapInt(c.Count) },
         EvokeOrbOp e => e with { Times = MapInt(e.Times) },
         TriggerOrbPassiveOp t => t with { Times = MapInt(t.Times), Target = t.Target is null ? null : MapTarget(t.Target) },
+        AutoPlayFromDrawOp a => a with { Count = MapInt(a.Count) },
         AutoPlayOp a => a with { CardOrBag = MapValue(a.CardOrBag), Target = a.Target is null ? null : MapTarget(a.Target) },
         ReplayCardOp r => r with { CardOrBag = MapValue(r.CardOrBag), ExtraTimes = MapInt(r.ExtraTimes) },
         ApplyRuleOp a => a with { Amount = a.Amount is null ? null : MapInt(a.Amount) },
         ConditionalCostModOp c => c with { Condition = MapValue(c.Condition), Amount = MapInt(c.Amount) },
-        ModifyCardCostRuleOp m => m with { NewCost = MapInt(m.NewCost) },
+        ModifyCardCostRuleOp m => m with { NewCost = MapInt(m.NewCost), MaxCount = m.MaxCount is null ? null : MapInt(m.MaxCount) },
         DamageMultiplierRuleOp d => d with { PercentDelta = MapInt(d.PercentDelta) },
         TurnActionLimitOp t => t with { MaxRemaining = MapInt(t.MaxRemaining) },
         TurnCardMultiplierOp t => t with { PercentDelta = MapInt(t.PercentDelta), MaxCardsPerTurn = MapInt(t.MaxCardsPerTurn) },
@@ -121,7 +126,12 @@ public abstract class SsaOpRewriter
         },
         RepeatOp r => r with { Times = MapInt(r.Times), Body = RewriteRegion(r.Body) },
         ForEachOp f => f with { Items = MapValue(f.Items), Body = RewriteRegion(f.Body) },
-        OnEventOp e => e with { Body = RewriteRegion(e.Body) },
+        OnEventOp e => e with
+        {
+            Body = RewriteRegion(e.Body),
+            StateSlots = e.StateSlots?.Select(slot => slot.InitialInt is null
+                ? slot : slot with { InitialInt = MapInt(slot.InitialInt) }).ToArray()
+        },
         CallSnippetOp s => s with
         {
             IntArgs = s.IntArgs.ToDictionary(kv => kv.Key, kv => MapInt(kv.Value), StringComparer.Ordinal),
@@ -206,7 +216,7 @@ public static class SsaOpInspector
         OnEventOp? existing, IReadOnlyDictionary<string, object?> existingCaptures,
         OnEventOp incoming, IReadOnlyDictionary<string, object?> incomingCaptures, bool armedByPlay)
     {
-        if (!ReferenceEquals(existing, incoming) || incoming.Algebra != PowerAlgebraKind.AdditiveGroup
+        if (existing is null || incoming.Algebra != PowerAlgebraKind.AdditiveGroup
             || incoming.RequiredSelfZone is not null || incoming.ExcludedSelfZone is not null
             || incoming.StateSlots is not { Count: > 0 } slots
             || slots.Any(slot => slot.ResetAtTurnEnd || slot.Name == "uses_left"))
@@ -216,12 +226,26 @@ public static class SsaOpInspector
             or "melody_wah_gained" or "melody_cho_gained" or "melody_ki_gained" or "melody_gained" or "all_melodies_collected")
             return false;
 
+        if (!ReferenceEquals(existing, incoming))
+        {
+            // The base and upgraded definitions may grant different amounts to the same
+            // finite listener. Only combine them when their behavior and slot layout agree.
+            if (incoming.ExcludeArmingPlay
+                || existing.StateSlots is not [var oldSlot] || slots is not [var newSlot]
+                || oldSlot with { InitialInt = newSlot.InitialInt } != newSlot
+                || existing with { Body = incoming.Body, StateSlots = slots } != incoming
+                || !IncludesRemoval(incoming.Body)
+                || SsaCanonicalizer.RegionSignature(existing.Body) != SsaCanonicalizer.RegionSignature(incoming.Body))
+                return false;
+        }
         return ReadsState(incoming.Body) && CollectFreeVarRefs(incoming)
             .Where(name => name is not ("%player" or "%all_enemies"))
             .All(name => Equals(existingCaptures.GetValueOrDefault(name), incomingCaptures.GetValueOrDefault(name)));
 
         static bool ReadsState(SsaRegion region) => region.Operations.Any(op =>
             op is ReadStateOp || op.ChildRegions().Any(child => ReadsState(child.Region)));
+        static bool IncludesRemoval(SsaRegion region) => region.Operations.Any(op =>
+            op is RemoveSelfPowerOp || op.ChildRegions().Any(child => IncludesRemoval(child.Region)));
     }
 
     public static bool ReferencesValue(SsaRegion region, string valueName) =>
@@ -260,7 +284,7 @@ public static class SsaOpInspector
         ReplayCardOp r => [r.ExtraTimes],
         ApplyRuleOp { Amount: { } amt } => [amt],
         ConditionalCostModOp c => [c.Amount],
-        ModifyCardCostRuleOp m => [m.NewCost],
+        ModifyCardCostRuleOp m => m.MaxCount is null ? [m.NewCost] : [m.NewCost, m.MaxCount],
         DamageMultiplierRuleOp d => [d.PercentDelta],
         TurnActionLimitOp t => [t.MaxRemaining],
         TurnCardMultiplierOp t => [t.PercentDelta, t.MaxCardsPerTurn],

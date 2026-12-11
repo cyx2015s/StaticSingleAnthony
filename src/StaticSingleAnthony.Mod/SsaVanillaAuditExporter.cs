@@ -1,5 +1,8 @@
+using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using Godot;
+using MegaCrit.Sts2.Core.Debug;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Localization;
@@ -11,6 +14,7 @@ using StaticSingleAnthony.IR;
 using IRCardKeyword = StaticSingleAnthony.IR.CardKeyword;
 using IRCardType = StaticSingleAnthony.IR.CardType;
 using StsCardKeyword = MegaCrit.Sts2.Core.Entities.Cards.CardKeyword;
+using StsCardRarity = MegaCrit.Sts2.Core.Entities.Cards.CardRarity;
 
 namespace StaticSingleAnthony.Mod;
 
@@ -133,63 +137,83 @@ public static class SsaVanillaAuditExporter
         try
         {
             var chinese = LocManager.Instance?.Language is "zhs" or "zht";
-            var entries = VanillaCatalogRegistry.AllEntries;
-            var byClassName = ModelDb.AllCards
+            var entries = VanillaCatalogRegistry.RewardAndStarterEntries;
+            var characters = ModelDb.AllCharacters.Where(c => c.GetType().Assembly == typeof(CharacterModel).Assembly).ToArray();
+            var starters = characters.SelectMany(c => c.StartingDeck).Select(c => c.Id).ToHashSet();
+            starters.Add(ModelDb.Card<MegaCrit.Sts2.Core.Models.Cards.AscendersBane>().Id);
+            var nativeCards = ModelDb.AllCards
                 .Where(card => card.GetType().Assembly == typeof(CardModel).Assembly)
-                .ToDictionary(card => card.GetType().Name, StringComparer.Ordinal);
+                .Where(card => starters.Contains(card.Id) || ((!card.Pool.IsColorless || card.Pool is MegaCrit.Sts2.Core.Models.CardPools.ColorlessCardPool)
+                    && card.Rarity is StsCardRarity.Common or StsCardRarity.Uncommon or StsCardRarity.Rare))
+                .OrderBy(card => card.Id.Entry, StringComparer.Ordinal)
+                .ToArray();
+            var matchedIds = new HashSet<string>(StringComparer.Ordinal);
             var sb = new StringBuilder();
-            var matched = 0;
             var reviewed = 0;
+            var missingUpgrades = 0;
+            var nativeOnly = 0;
             var baseShellDiffs = 0;
             var reviewedUpgradeShellDiffs = 0;
-            var candidates = 0;
-            var candidateShellDiffs = 0;
+            var upgradeLimitDiffs = 0;
             var errors = 0;
             var wasSuppressed = SsaNativeDescriptionController.SuppressRewriteForAudit;
             SsaNativeDescriptionController.SuppressRewriteForAudit = true;
             try
             {
-                foreach (var entry in entries)
+                foreach (var canonical in nativeCards)
                 {
-                    var ssaBase = entry.Card;
-                    var clsName = entry.CardId switch { "VoidCard" => "Void", "EchoFormCard" => "EchoForm", _ => entry.CardId };
-                    sb.AppendLine($"## {ssaBase.Shell.Id} | {ssaBase.Shell.ChineseTitle} ({ssaBase.Shell.EnglishTitle})");
-                    if (!byClassName.TryGetValue(clsName, out var canonical))
-                    {
-                        sb.AppendLine("  Missing native counterpart.");
-                        continue;
-                    }
-                    matched++;
                     try
                     {
-                        var vBase = (CardModel)canonical.ToMutable();
-                        var vUpg = (CardModel)canonical.ToMutable();
-                        vUpg.UpgradeInternal();
-                        var baseDiff = WritePair(vBase, ssaBase, ssaBase, "Base", chinese, sb);
-                        if (baseDiff)
-                            baseShellDiffs++;
-                        if (VanillaCatalogRegistry.TryGetReviewedUpgrade(ssaBase, out var ssaUpgrade))
+                        // Resolve the same model entry as the live description patch. This also
+                        // picks up newly added native cards even if no one has registered SSA yet.
+                        VanillaCatalogRegistry.TryGetByModelEntry(canonical.Id.Entry, out var entry);
+                        var ssaBase = entry?.Card;
+                        var pool = canonical.Pool.GetType().Name;
+                        sb.AppendLine($"## {ssaBase?.Shell.Id ?? canonical.Id.Entry} | {canonical.Title}");
+                        sb.AppendLine($"  Native model={canonical.Id.Entry}, pool={pool}, multiplayer={canonical.MultiplayerConstraint}, target={canonical.TargetType}, maxUpgradeLevel={canonical.MaxUpgradeLevel}, library={canonical.ShouldShowInCardLibrary}");
+                        var model = canonical.ToMutable();
+                        if (entry is not null && entry.MaxUpgradeLevel != canonical.MaxUpgradeLevel)
+                        {
+                            upgradeLimitDiffs++;
+                            sb.AppendLine($"  Upgrade limit mismatch: native={canonical.MaxUpgradeLevel}, SSA={entry.MaxUpgradeLevel}.");
+                        }
+                        if (ssaBase is null)
+                        {
+                            nativeOnly++;
+                            sb.AppendLine("  No registered SSA base.");
+                            WriteNative(model, "Base", chinese, sb);
+                        }
+                        else
+                        {
+                            matchedIds.Add(ssaBase.Shell.Id);
+                            if (WritePair(model, ssaBase, ssaBase, "Base", chinese, sb))
+                                baseShellDiffs++;
+                        }
+
+                        if (!model.IsUpgradable)
+                        {
+                            if (ssaBase is not null && VanillaCatalogRegistry.TryGetReviewedUpgrade(ssaBase, out _))
+                            {
+                                reviewedUpgradeShellDiffs++;
+                                sb.AppendLine("  SSA has a reviewed upgrade for a non-upgradable native card.");
+                            }
+                            continue;
+                        }
+
+                        model.UpgradeInternal();
+                        if (ssaBase is not null && VanillaCatalogRegistry.TryGetReviewedUpgrade(ssaBase, out var upgraded))
                         {
                             reviewed++;
-                            if (WritePair(vUpg, ssaUpgrade, ssaBase, "Upg+", chinese, sb))
+                            if (WritePair(model, upgraded, ssaBase, "Upg+", chinese, sb))
                                 reviewedUpgradeShellDiffs++;
                         }
                         else
                         {
-                            sb.AppendLine($"  Vanilla Upg+ ({NativeShell(vUpg, chinese)}): {SingleLine(vUpg.GetDescriptionForPile(PileType.None))}");
-                            var candidate = SsaRunManager.UpgradeRewriter.GenerateCandidates(ssaBase).FirstOrDefault();
-                            if (candidate is null)
+                            WriteNative(model, "Upg+", chinese, sb);
+                            if (ssaBase is not null)
                             {
-                                sb.AppendLine("  No reviewed SSA upgrade and no synthesis candidate.");
-                                continue;
-                            }
-                            candidates++;
-                            var candidateText = FormatSsaAuditText(candidate.UpgradedCard, ssaBase, chinese, highlightChanges: true);
-                            sb.AppendLine($"  SSA candidate ({SsaShell(candidate.UpgradedCard, chinese)}): {candidateText}");
-                            if (ShellDiffers(vUpg, candidate.UpgradedCard))
-                            {
-                                candidateShellDiffs++;
-                                sb.AppendLine("  Candidate shell mismatch.");
+                                missingUpgrades++;
+                                sb.AppendLine("  No registered SSA upgrade.");
                             }
                         }
                     }
@@ -205,7 +229,11 @@ public static class SsaVanillaAuditExporter
                 SsaNativeDescriptionController.SuppressRewriteForAudit = wasSuppressed;
             }
 
-            sb.Insert(0, $"# Native/SSA description audit | Language={LocManager.Instance?.Language} | Catalog={entries.Count} | Native matches={matched} | Base shell differences={baseShellDiffs} | Reviewed upgrades={reviewed} | Reviewed upgrade shell differences={reviewedUpgradeShellDiffs} | Unreviewed synthesis candidates={candidates} | Candidate shell differences={candidateShellDiffs} | Audit errors={errors}\n");
+            var unmatchedEntries = entries.Where(entry => !matchedIds.Contains(entry.Card.Shell.Id)).ToList();
+            foreach (var entry in unmatchedEntries)
+                sb.AppendLine($"## {entry.Card.Shell.Id} | No native counterpart.");
+            var release = ReleaseInfoManager.Instance.ReleaseInfo;
+            sb.Insert(0, $"# Native/SSA description audit | Game={release?.Version} ({release?.Commit}) | Language={LocManager.Instance?.Language} | Native={nativeCards.Length} | Catalog={entries.Count} | Native matches={matchedIds.Count} | Native only={nativeOnly} | Catalog only={unmatchedEntries.Count} | Base shell differences={baseShellDiffs} | Reviewed upgrades={reviewed} | Reviewed upgrade shell differences={reviewedUpgradeShellDiffs} | Upgrade limit differences={upgradeLimitDiffs} | Missing reviewed upgrades={missingUpgrades} | Audit errors={errors}\n");
 
             var outPath = ProjectSettings.GlobalizePath("user://ssa_vanilla_audit.txt");
             File.WriteAllText(outPath, sb.ToString(), Encoding.UTF8);
@@ -219,6 +247,9 @@ public static class SsaVanillaAuditExporter
         }
     }
 
+    private static void WriteNative(CardModel native, string stage, bool chinese, StringBuilder output) =>
+        output.AppendLine($"  Vanilla {stage} ({NativeShell(native, chinese)}): {SingleLine(native.GetDescriptionForPile(PileType.None))}");
+
     private static bool WritePair(CardModel native, SsaCard ssa, SsaCard baseCard, string stage, bool chinese, StringBuilder output)
     {
         var nativeShell = NativeShell(native, chinese);
@@ -227,32 +258,53 @@ public static class SsaVanillaAuditExporter
         var ssaText = FormatSsaAuditText(ssa, baseCard, chinese, highlightChanges: stage == "Upg+");
         output.AppendLine($"  Vanilla {stage} ({nativeShell}): {nativeText}");
         output.AppendLine($"  SSA {stage}     ({ssaShell}): {ssaText}");
+        // Wording, articles and icon markup can express the same quantity differently.
+        // Treat differences as review prompts; only card shells contribute to shell mismatch counts.
+        var nativeNumbers = NumericTokens(nativeText);
+        var ssaNumbers = NumericTokens(ssaText);
+        if (!nativeNumbers.SequenceEqual(ssaNumbers))
+            output.AppendLine($"  Review {stage} numeric text: native=[{string.Join(",", nativeNumbers)}], SSA=[{string.Join(",", ssaNumbers)}]");
         var shellDiff = ShellDiffers(native, ssa);
         if (shellDiff)
             output.AppendLine($"  {stage} shell mismatch.");
         return shellDiff;
     }
 
+    private static string[] NumericTokens(string text)
+    {
+        // The native renderer spells a resource quantity as adjacent sprites.
+        var quantities = Regex.Replace(text,
+            @"(?:(?<icon>\[img\][^\[]+/(?:[a-z_]+_energy_icon|star_icon)\.png\[/img\]))+",
+            match => " " + match.Groups["icon"].Captures.Count.ToString(CultureInfo.InvariantCulture) + " ",
+            RegexOptions.CultureInvariant);
+        var plain = Regex.Replace(quantities, @"\[img\].*?\[/img\]|\[[^\]]*\]", "", RegexOptions.CultureInvariant);
+        return Regex.Matches(plain, @"-?\d+(?:\.\d+)?", RegexOptions.CultureInvariant)
+            .Select(match => match.Value).Order(StringComparer.Ordinal).ToArray();
+    }
+
     private static string FormatSsaAuditText(SsaCard card, SsaCard baseCard, bool chinese, bool highlightChanges) =>
         SingleLine(SsaCardDescriptionFormatter.FormatForSts2(card, SsaRunManager.PrettyPrinter, SsaRunManager.Registry, chinese,
-            baseCardForUpgradeDiff: baseCard, highlightChanges: highlightChanges, formatEnergyIcons: false));
+            includeBuiltInKeywords: true, baseCardForUpgradeDiff: baseCard, highlightChanges: highlightChanges, formatEnergyIcons: false));
 
     private static bool ShellDiffers(CardModel native, SsaCard ssa) => NativeShell(native, false) != SsaShell(ssa, false);
+
+    private static string FormatTags(IEnumerable<string> tags) =>
+        string.Join(",", tags.Order(StringComparer.OrdinalIgnoreCase));
 
     private static string NativeShell(CardModel card, bool chinese)
     {
         var energy = card.EnergyCost.CostsX ? "X" : card.EnergyCost.GetWithModifiers(CostModifiers.None).ToString();
         var stars = card.HasStarCostX ? "X" : card.CurrentStarCost.ToString();
-        var target = card.TargetType == TargetType.AnyEnemy ? "selected enemy" : "no selected enemy";
-        return $"{energy}c, {stars}s, {card.Rarity}, {card.Type}, {target}, kw=[{FormatStsKeywords(card.Keywords, card.Tags, chinese)}]";
+        var target = card.TargetType;
+        return $"{energy}c, {stars}s, {card.Rarity}, {card.Type}, {target}, kw=[{FormatStsKeywords(card.Keywords, card.Tags, chinese)}], tags=[{FormatTags(card.Tags.Select(tag => tag.ToString()))}]";
     }
 
     private static string SsaShell(SsaCard card, bool chinese)
     {
         var energy = card.Shell.HasEnergyCostX ? "X" : card.Shell.Cost.ToString();
         var stars = card.Shell.HasStarCostX ? "X" : card.Shell.StarCost.ToString();
-        var target = card.Shell.Target == TargetMode.SingleEnemy || SsaSts2Executor.UsesSelectedEnemy(card.Body) ? "selected enemy" : "no selected enemy";
-        return $"{energy}c, {stars}s, {card.Shell.Rarity}, {card.Shell.Type}, {target}, kw=[{FormatSsaKeywords(card, chinese)}]";
+        var target = SsaCardModel.ResolveTargetType(card);
+        return $"{energy}c, {stars}s, {card.Shell.Rarity}, {card.Shell.Type}, {target}, kw=[{FormatSsaKeywords(card, chinese)}], tags=[{FormatTags(card.Shell.Tags ?? [])}]";
     }
 
     private static string SingleLine(string text) => text.Replace("\r", "", StringComparison.Ordinal).Replace("\n", " / ", StringComparison.Ordinal);
@@ -273,14 +325,11 @@ public static class SsaVanillaAuditExporter
                 var atk = slotCards.Count(c => c?.Shell.Type == IRCardType.Attack);
                 var skl = slotCards.Count(c => c?.Shell.Type == IRCardType.Skill);
                 var pwr = slotCards.Count(c => c?.Shell.Type == IRCardType.Power);
-                var shootCnt = slotCards.Count(c => c is not null && HasOpcode(c, "shoot_arrow"));
-                var dislodgeCnt = slotCards.Count(c => c is not null && (HasOpcode(c, "dislodge_arrows") || HasEvent(c, "first_arrow_dislodged")));
-                var arrowSlotCnt = slotCards.Count(c => c is not null && HasResource(c, "arrow_slot"));
-
                 sb.AppendLine();
                 sb.AppendLine($"=== {charId} (Total={slotCards.Length}, Atk={atk}, Skl={skl}, Pwr={pwr}, Active={host.IsActiveInRun}) ===");
-                if (string.Equals(charId, "fool", StringComparison.OrdinalIgnoreCase))
-                    sb.AppendLine($"  [Fool Summary] shoot_arrow={shootCnt}, dislodge/first_dislodged={dislodgeCnt}, arrow_slot={arrowSlotCnt}");
+                var usage = slotCards.OfType<SsaCard>().SelectMany(ExtensionIdsInCard)
+                    .GroupBy(id => id, StringComparer.Ordinal).OrderBy(group => group.Key, StringComparer.Ordinal);
+                sb.AppendLine("  Cards using custom operations, events or resource gains: " + string.Join(", ", usage.Select(group => $"{group.Key}={group.Count()}")));
 
                 var count = Math.Min(host.SlotTypes.Count, slotCards.Length);
                 for (var i = 0; i < count; i++)
@@ -317,29 +366,18 @@ public static class SsaVanillaAuditExporter
         }
     }
 
-    private static bool HasOpcode(SsaCard card, string opcode)
+    private static IEnumerable<string> ExtensionIdsInCard(SsaCard card)
     {
-        static bool Walk(SsaRegion region, string opName) => region.Operations.Any(op =>
-            (op is CustomOp cu && string.Equals(cu.Opcode, opName, StringComparison.Ordinal))
-            || op.ChildRegions().Any(r => Walk(r.Region, opName)));
-        return Walk(card.Body, opcode) || Walk(card.Passives, opcode);
+        return new[] { card.Prelude, card.Passives, card.Body }.SelectMany(SsaSts2Executor.EnumerateAllOps)
+            .Select(op => op switch
+            {
+                CustomOp custom => "op/" + custom.Opcode,
+                OnEventOp trigger => "event/" + trigger.EventId,
+                GainResourceOp gain => "gain/" + gain.ResourceId,
+                _ => null
+            }).OfType<string>().Distinct(StringComparer.Ordinal);
     }
 
-    private static bool HasEvent(SsaCard card, string eventId)
-    {
-        static bool Walk(SsaRegion region, string evName) => region.Operations.Any(op =>
-            (op is OnEventOp ev && string.Equals(ev.EventId, evName, StringComparison.Ordinal))
-            || op.ChildRegions().Any(r => Walk(r.Region, evName)));
-        return Walk(card.Body, eventId) || Walk(card.Passives, eventId);
-    }
-
-    private static bool HasResource(SsaCard card, string resId)
-    {
-        static bool Walk(SsaRegion region, string rName) => region.Operations.Any(op =>
-            (op is GainResourceOp gr && string.Equals(gr.ResourceId, rName, StringComparison.Ordinal))
-            || op.ChildRegions().Any(r => Walk(r.Region, rName)));
-        return Walk(card.Body, resId) || Walk(card.Passives, resId);
-    }
 }
 
 

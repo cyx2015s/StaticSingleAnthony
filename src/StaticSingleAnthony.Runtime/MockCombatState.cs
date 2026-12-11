@@ -1,3 +1,4 @@
+using StaticSingleAnthony.Core;
 using StaticSingleAnthony.IR;
 
 namespace StaticSingleAnthony.Runtime;
@@ -19,9 +20,11 @@ public sealed class MockCardInstance
     public ZoneId CurrentZone { get; set; }
     public bool Upgraded { get; set; }
     public int BaseReplayCount { get; set; }
+    public int RunBonusAim { get; internal set; }
     internal List<MockEnergyCostModifier> EnergyCostModifiers { get; } = [];
     internal bool FreeStarsThisTurn { get; set; }
     internal bool FreeStarsThisCombat { get; set; }
+    internal int EnergySpentOnActivePlay { get; set; }
 
     public MockCardInstance(SsaCard definition, ZoneId zone = ZoneId.Hand)
     {
@@ -47,6 +50,7 @@ public sealed class MockActor(string name, int hp, int maxHp)
     public bool IsInvincible { get; set; }
     public bool IntendsToAttack { get; set; } = true;
     public int AttackHitsReceivedThisTurn { get; set; }
+    public int AttackHitsFromOtherPlayersThisTurn { get; set; }
     public bool IsAlive => Hp > 0;
 
     public int ApplyHpDamage(int rawAmount)
@@ -86,6 +90,7 @@ public sealed class MockPlayer
     };
     public List<string> Orbs { get; } = [];
     public List<MockCardInstance> Hand { get; } = [];
+    internal List<MockCardInstance> ActivePlays { get; } = [];
     public List<MockCardInstance> Draw { get; } = [];
     public List<MockCardInstance> Discard { get; } = [];
     public List<MockCardInstance> Exhaust { get; } = [];
@@ -97,6 +102,8 @@ public sealed class MockPlayer
         ZoneId.Discard => Discard,
         ZoneId.Exhaust => Exhaust,
         ZoneId.AllCombatPiles => [.. Draw, .. Hand, .. Discard],
+        ZoneId.OutsideHand => [.. Draw, .. Discard, .. Exhaust, .. ActivePlays.Where(c => c.CurrentZone == ZoneId.Play).Distinct()],
+        ZoneId.OutsideExhaust => [.. Hand, .. Draw, .. Discard, .. ActivePlays.Where(c => c.CurrentZone == ZoneId.Play).Distinct()],
         _ => throw new ArgumentOutOfRangeException(nameof(zone))
     };
 
@@ -232,7 +239,7 @@ public sealed class MockCombatState
     public MockPlayer Player { get; } = new();
     public List<MockActor> Enemies { get; } = [];
     public List<ArmedEventListener> Listeners { get; } = [];
-    internal List<MockCardInstance> PlayingCards { get; } = [];
+    internal List<MockCardInstance> PlayingCards => Player.ActivePlays;
     public HashSet<int> ArmedPassiveInstanceIds { get; } = [];
     public HashSet<string> ActiveRules { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, int> RuleAmounts { get; } = new(StringComparer.Ordinal);
@@ -241,6 +248,7 @@ public sealed class MockCombatState
     public bool PlayerTurnEnded { get; internal set; }
     public List<ActiveCardCostRule> CardCostRules { get; } = [];
     public List<ActiveDamageMultiplierRule> DamageMultiplierRules { get; } = [];
+    internal Dictionary<MockCardInstance, int> NextShotKillAimBonuses { get; } = [];
     public List<ActiveTurnCardMultiplierRule> TurnCardMultiplierRules { get; } = [];
     public int? TurnDrawLimitRemaining { get; set; }
     public int? TurnPlayLimitRemaining { get; set; }
@@ -249,6 +257,11 @@ public sealed class MockCombatState
     public List<string> EventLog { get; } = [];
     public Dictionary<string, Func<MockCardInstance, bool>> PredicateEvaluators { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, Func<MockCombatState, TargetExpr, MockCardInstance?, int>> StatQueries { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, Func<MockActor, int>> ActorStatQueries { get; } = new(StringComparer.Ordinal)
+    {
+        ["chosen_ally_block"] = actor => actor.Block,
+        ["other_player_hits_on_target_this_turn"] = actor => actor.AttackHitsFromOtherPlayersThisTurn
+    };
     public Dictionary<string, Func<MockCombatState, int>> CounterQueries { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, Func<MockCombatState, string, int, IReadOnlyList<MockCardInstance>>> PoolSamplers { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, Func<MockCardInstance, bool>> EventDetectors { get; } = new(StringComparer.Ordinal);
@@ -258,7 +271,15 @@ public sealed class MockCombatState
     public int TurnNumber { get; private set; } = 1;
     public int NextPlayId { get; internal set; } = 1;
     public int CardsExhaustedThisTurn { get; internal set; }
+    public int CardsExhaustedThisCombat { get; private set; }
+
+    internal void RecordCardExhausted()
+    {
+        CardsExhaustedThisTurn++;
+        CardsExhaustedThisCombat++;
+    }
     public int EtherealCardsPlayedCombat { get; internal set; }
+    public int CompletedPlaysThisTurn { get; internal set; }
     public int CardsPlayedThisTurn { get; internal set; }
     public int AttacksPlayedThisTurn { get; internal set; }
     public int SkillsPlayedThisTurn { get; internal set; }
@@ -271,8 +292,9 @@ public sealed class MockCombatState
     public int MelodyWahPlayedThisTurn { get; internal set; }
     public int MelodyChoPlayedThisTurn { get; internal set; }
     public int MelodyKiPlayedThisTurn { get; internal set; }
-    public bool AllMelodiesCollectedThisTurn { get; internal set; }
+    internal HashSet<string> HeldMelodies { get; } = new(StringComparer.Ordinal);
     public int CardsDrawnThisCombat { get; internal set; }
+    public int ExtraCardsDrawnThisTurn { get; internal set; }
     public int CardsDrawnThisTurn { get; internal set; }
     public int CardsPlayedCombat { get; internal set; }
     public int CardsGeneratedCombat { get; internal set; }
@@ -285,6 +307,7 @@ public sealed class MockCombatState
     public Dictionary<string, int> SameCardDamageBoostByCardId { get; } = new(StringComparer.Ordinal);
     public int DoubleDamageNextTurnArmingTurn { get; set; } = -1;
     public List<MockCardInstance> PlayedCardsThisTurn { get; } = [];
+    internal HashSet<int> BlockGrantingPlaysThisTurn { get; } = [];
     public Random CombatRng { get; } = new(42);
 
     public IEnumerable<MockCardInstance> AllDeckZones() =>
@@ -315,6 +338,8 @@ public sealed class MockCombatState
             + (MelodyKiPlayedThisTurn > 0 ? 1 : 0),
         "cards_with_strike_tag_or_name" => AllDeckZones().Concat(Player.Exhaust).Concat(PlayingCards).Distinct().Count(IsStrikeCard),
         "cards_drawn_this_combat" => CardsDrawnThisCombat,
+        "held_melodies" => HeldMelodies.Count,
+        "extra_cards_drawn_this_turn" => ExtraCardsDrawnThisTurn,
         "cards_drawn_this_turn" => CardsDrawnThisTurn,
         "cards_played_combat" => CardsPlayedCombat,
         "cards_generated_combat" => CardsGeneratedCombat,
@@ -335,11 +360,13 @@ public sealed class MockCombatState
     }
 
     private static bool IsStrikeCard(MockCardInstance c) =>
+        c.CurrentCardDefinition.Shell.Tags?.Contains("Strike", StringComparer.OrdinalIgnoreCase) ?? (
         c.CurrentCardDefinition.Shell.Id.Contains("Strike", StringComparison.OrdinalIgnoreCase)
         || c.CurrentCardDefinition.Shell.EnglishTitle.Contains("Strike", StringComparison.OrdinalIgnoreCase)
-        || c.CurrentCardDefinition.Shell.ChineseTitle.Contains("打击", StringComparison.Ordinal);
+        || c.CurrentCardDefinition.Shell.ChineseTitle.Contains("打击", StringComparison.Ordinal));
 
     private static bool HasKeywordTag(MockCardInstance c, string tag) =>
+        c.CurrentCardDefinition.Shell.Tags?.Contains(tag, StringComparer.OrdinalIgnoreCase) == true ||
         c.CurrentCardDefinition.Shell.Id.Contains(tag, StringComparison.OrdinalIgnoreCase)
         || c.CurrentCardDefinition.Shell.CustomKeywords.Any(k => string.Equals(k, tag, StringComparison.OrdinalIgnoreCase));
 
@@ -357,10 +384,14 @@ public sealed class MockCombatState
 
     public MockCombatState()
     {
+        CounterQueries["party_cards_exhausted_this_combat"] = state => state.CardsExhaustedThisCombat;
+        StatQueries["other_card_energy_this_turn"] = (state, _, card) => state.EnergySpentThisTurn - (card?.EnergySpentOnActivePlay ?? 0);
+        CounterQueries["completed_plays_this_turn"] = state => state.CompletedPlaysThisTurn;
         PredicateEvaluators["any"] = _ => true;
         PredicateEvaluators["attack"] = c => c.CurrentCardDefinition.Shell.Type == CardType.Attack;
         PredicateEvaluators["skill"] = c => c.CurrentCardDefinition.Shell.Type == CardType.Skill;
         PredicateEvaluators["power"] = c => c.CurrentCardDefinition.Shell.Type == CardType.Power;
+        PredicateEvaluators["non_ethereal"] = c => !c.CurrentCardDefinition.Shell.Keywords.Contains(CardKeyword.Ethereal);
         PredicateEvaluators["non_attack"] = c => c.CurrentCardDefinition.Shell.Type != CardType.Attack;
         PredicateEvaluators["gains_block"] = c => HasGainBlockOp(c.CurrentCardDefinition.Body);
         PredicateEvaluators["strike"] = IsStrikeCard;
@@ -376,14 +407,8 @@ public sealed class MockCombatState
         PredicateEvaluators["no_replay"] = c => c.BaseReplayCount == 0;
         PredicateEvaluators["sadness"] = c => string.Equals(c.CurrentCardDefinition.Shell.Id, "tok_sadness", StringComparison.Ordinal);
         PredicateEvaluators["shoot"] = c => HasKeywordTag(c, "shoot") || string.Equals(c.CurrentCardDefinition.Shell.Id, "tok_the_shot", StringComparison.Ordinal);
-        PredicateEvaluators["status"] = c =>
-            c.CurrentCardDefinition.Shell.Id is "tok_wound" or "tok_burn" or "tok_dazed" or "tok_void" or "tok_slimed" or "tok_debris" or "tok_sadness"
-            || c.CurrentCardDefinition.Shell.Id.StartsWith("tok_curse_", StringComparison.Ordinal)
-            || HasKeywordTag(c, "status")
-            || HasKeywordTag(c, "curse");
-        PredicateEvaluators["curse"] = c =>
-            c.CurrentCardDefinition.Shell.Id.StartsWith("tok_curse_", StringComparison.Ordinal)
-            || HasKeywordTag(c, "curse");
+        PredicateEvaluators["status"] = c => SsaExtensionRegistry.IsStatusCard(c.CurrentCardDefinition);
+        PredicateEvaluators["curse"] = c => SsaExtensionRegistry.IsCurseCard(c.CurrentCardDefinition);
         PredicateEvaluators["ethereal"] = c => c.CurrentCardDefinition.Shell.Keywords.Contains(CardKeyword.Ethereal);
         PredicateEvaluators["soul"] = c =>
             string.Equals(c.CurrentCardDefinition.Shell.Id, "tok_soul", StringComparison.Ordinal)

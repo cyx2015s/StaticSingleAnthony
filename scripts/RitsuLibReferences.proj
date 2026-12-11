@@ -1,0 +1,78 @@
+<Project>
+  <!-- Evaluate the installed bundle's own references and checks after its variant is known. -->
+  <Import Project="$(RitsuLibProps)" Condition="'$(RitsuLibReferenceTarget)' != ''" />
+
+  <UsingTask TaskName="SelectRitsuLibTarget" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <GameDirectory Required="true" />
+      <BundleProps Required="true" />
+      <SelectedTarget Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Xml.Linq" />
+      <Using Namespace="System.Runtime.Serialization.Json" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        XElement ReadJson(string path)
+        {
+            using (var stream = File.OpenRead(path))
+            using (var reader = JsonReaderWriterFactory.CreateJsonReader(stream, System.Xml.XmlDictionaryReaderQuotas.Max))
+                return XElement.Load(reader);
+        }
+
+        var release = Path.Combine(GameDirectory, "release_info.json");
+        Version host = null;
+        if (File.Exists(release))
+        {
+            var version = (string)ReadJson(release).Element("version");
+            if (!Version.TryParse(version?.TrimStart('v'), out host))
+            {
+                Log.LogError("Invalid game version '{0}' in {1}.", version, release);
+                return false;
+            }
+        }
+
+        var manifest = Path.Combine(Path.GetDirectoryName(BundleProps), "ritsulib-variants.manifest");
+        var bundle = ReadJson(manifest);
+        if ((int?)bundle.Element("schema") != 2)
+        {
+            Log.LogError("Unsupported RitsuLib bundle schema in {0}.", manifest);
+            return false;
+        }
+        var available = new System.Collections.Generic.HashSet<Version>();
+        foreach (var item in bundle.Element("variants").Elements())
+        {
+            var target = (string)item.Element("compatTarget");
+            if (!Version.TryParse(target, out var parsed) || parsed.Build < 0 || parsed.Revision >= 0 || parsed.ToString() != target || !available.Add(parsed))
+            {
+                Log.LogError("Invalid or duplicate compatibility target '{0}' in {1}.", target, manifest);
+                return false;
+            }
+        }
+        var selected = available.Where(v => host == null || v <= host).OrderByDescending(v => v).FirstOrDefault();
+        if (selected == null)
+        {
+            Log.LogError("The installed RitsuLib bundle has no variant compatible with game version {0}.", host);
+            return false;
+        }
+        SelectedTarget = selected.ToString();
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="Resolve" Returns="@(_Resolved)">
+    <SelectRitsuLibTarget Condition="'$(RitsuLibReferenceTarget)' == ''" GameDirectory="$(Sts2GameDir)" BundleProps="$(RitsuLibProps)">
+      <Output TaskParameter="SelectedTarget" PropertyName="_SelectedTarget" />
+    </SelectRitsuLibTarget>
+    <PropertyGroup>
+      <_SelectedTarget Condition="'$(RitsuLibReferenceTarget)' != ''">$(RitsuLibReferenceTarget)</_SelectedTarget>
+    </PropertyGroup>
+    <Message Importance="High" Text="Using RitsuLib reference target $(_SelectedTarget)." />
+    <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="Collect" Properties="RitsuLibReferenceTarget=$(_SelectedTarget)">
+      <Output TaskParameter="TargetOutputs" ItemName="_Resolved" />
+    </MSBuild>
+  </Target>
+
+  <Target Name="Collect" DependsOnTargets="ValidateRitsuLibDirectoryReferences" Returns="@(Reference)" />
+</Project>

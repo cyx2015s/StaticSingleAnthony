@@ -61,17 +61,58 @@ internal static class SsaSts2Executor
     private static readonly Dictionary<string, SsaTokenRuntime> TokenRuntimes = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, SsaPowerRuntime> PowerRuntimes = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, SsaEnchantRuntime> EnchantRuntimes = new(StringComparer.Ordinal);
-    private static readonly Dictionary<string, SsaOrbRuntime> OrbRuntimes = new(StringComparer.Ordinal);
-    private static readonly Dictionary<string, Func<CardModel, bool>> PredicateMatchers = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, SsaOrbRuntime> BuiltInOrbRuntimes = new(StringComparer.Ordinal)
+    {
+        ["lightning"] = SsaOrbRuntime.ForModel<LightningOrb>() with { AcceptsPassiveTarget = true },
+        ["frost"] = SsaOrbRuntime.ForModel<FrostOrb>(),
+        ["dark"] = SsaOrbRuntime.ForModel<DarkOrb>(),
+        ["plasma"] = SsaOrbRuntime.ForModel<PlasmaOrb>(),
+        ["glass"] = SsaOrbRuntime.ForModel<GlassOrb>()
+    };
+    private static readonly Dictionary<string, SsaOrbRuntime> OrbRuntimes = new(BuiltInOrbRuntimes, StringComparer.Ordinal);
+    private static readonly Dictionary<string, Func<CardModel, bool>> PredicateMatchers = new(StringComparer.Ordinal)
+    {
+        ["sovereign_blade"] = card => card is SovereignBlade,
+        ["playable_skill"] = card => card.Type == StsCardType.Skill && !card.Keywords.Contains(StsCardKeyword.Unplayable),
+        ["playable_attack"] = card => card.Type == StsCardType.Attack && !card.Keywords.Contains(StsCardKeyword.Unplayable),
+        ["zero_cost_standard_card"] = card => (card.Type is StsCardType.Attack or StsCardType.Skill or StsCardType.Power)
+            && !card.EnergyCost.CostsX && card.EnergyCost.GetWithModifiers(CostModifiers.All) == 0
+    };
     private static readonly Dictionary<string, Func<IEnumerable<IHoverTip>>> PredicateHoverTipFactories = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, SsaCustomKeywordRuntime> CustomKeywordRuntimes = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly Dictionary<string, Func<Player, ICombatState, int>> CounterQueries = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, Func<Player, ICombatState, int>> CounterQueries = new(StringComparer.Ordinal)
+    {
+        ["party_cards_exhausted_this_combat"] = (_, _) => CombatManager.Instance.History.Entries.OfType<CardExhaustedEntry>().Count(),
+        ["completed_plays_this_turn"] = (owner, combat) => CombatManager.Instance.History.CardPlaysFinished
+            .Count(play => play.HappenedThisTurn(combat) && play.CardPlay.Player == owner)
+    };
     private static readonly Dictionary<string, Func<IEnumerable<IHoverTip>>> CounterHoverTipFactories = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, Func<Creature, bool>> ActorConditionMatchers = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, List<Func<Player, ICombatState, CardModel, int, int>>> ResourceXModifiers = new(StringComparer.Ordinal);
-    private static readonly Dictionary<string, Func<Player, ICombatState, Creature?, CardModel?, int>> StatQueries = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, Func<Player, ICombatState, Creature?, CardModel?, int>> StatQueries = new(StringComparer.Ordinal)
+    {
+        ["chosen_ally_block"] = (_, _, ally, _) => ally?.Block ?? 0,
+        ["other_player_hits_on_target_this_turn"] = (owner, combat, enemy, _) => CombatManager.Instance.History.Entries
+            .OfType<DamageReceivedEntry>().Count(hit => hit.Receiver == enemy && hit.HappenedThisTurn(combat)
+                && hit.Dealer is { } dealer && dealer != owner.Creature && dealer.Side == owner.Creature.Side
+                && hit.Result.Props.IsPoweredAttack()),
+        ["other_card_energy_this_turn"] = (owner, combat, _, card) => EnergySpentOnOtherCards(owner, combat, card)
+    };
     private static readonly Dictionary<string, Func<Player, IReadOnlyList<CardModel>>> PoolProviders = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, SsaRuleRuntime> RuleRuntimes = new(StringComparer.Ordinal);
+
+    private static int EnergySpentOnOtherCards(Player owner, ICombatState combat, CardModel? card)
+    {
+        var history = CombatManager.Instance.History;
+        var spent = history.Entries.OfType<EnergySpentEntry>()
+            .Where(entry => entry.HappenedThisTurn(combat) && entry.Actor.Player == owner)
+            .Sum(entry => entry.Amount);
+        var current = history.CardPlaysStarted.LastOrDefault(entry =>
+            entry.HappenedThisTurn(combat) && entry.CardPlay.Card == card)?.CardPlay;
+        return current is not null && !history.CardPlaysFinished.Any(entry => entry.CardPlay == current)
+            ? spent - current.Resources.EnergySpent
+            : spent;
+    }
 
     public static void RegisterCustomOpExecutor(string ns, string opcode, Func<CustomOp, CustomOpSts2Context, Task> executor) =>
         CustomOpExecutors[$"{ns}:{opcode}"] = executor;
@@ -91,8 +132,17 @@ internal static class SsaSts2Executor
     public static void RegisterEnchantRuntime(string enchantId, SsaEnchantRuntime runtime) =>
         EnchantRuntimes[enchantId] = runtime;
 
-    public static void RegisterOrbRuntime(string orbId, SsaOrbRuntime runtime) =>
+    public static void RegisterOrbRuntime(string orbId, SsaOrbRuntime runtime)
+    {
+        if (BuiltInOrbRuntimes.TryGetValue(orbId, out var defaults))
+            runtime = runtime with
+            {
+                HoverTipFactory = runtime.HoverTipFactory ?? defaults.HoverTipFactory,
+                MatchesOrb = runtime.MatchesOrb ?? defaults.MatchesOrb,
+                AcceptsPassiveTarget = runtime.MatchesOrb is null ? defaults.AcceptsPassiveTarget : runtime.AcceptsPassiveTarget
+            };
         OrbRuntimes[orbId] = runtime;
+    }
 
     public static void RegisterPredicateMatcher(
         string predicateId,
@@ -467,6 +517,7 @@ internal static class SsaSts2Executor
             "shoot" => HasCustomTag(card, CardTag.Shoot, "shoot") || card is TheShot,
             "status" => card.Type == StsCardType.Status || card is Sadness,
             "curse" => card.Type == StsCardType.Curse,
+            "non_ethereal" => !card.Keywords.Contains(StsCardKeyword.Ethereal),
             "ethereal" => card.Keywords.Contains(StsCardKeyword.Ethereal),
             "soul" => card is Soul,
             "zero_cost" => card.EnergyCost.GetWithModifiers(useLocalCost ? CostModifiers.Local : CostModifiers.All) == 0 && !card.EnergyCost.CostsX,
@@ -1043,6 +1094,9 @@ internal static class SsaSts2Executor
         {
             switch (op)
             {
+                case QueryStatOp stat:
+                    values[stat.Result.Name] = TryEvaluateReadOnlyQueryStat(owner, combatState, stat, values, out var value) ? value : 0;
+                    break;
                 case QueryPlayFlagOp qpf:
                     values[qpf.Result.Name] = qpf.Flag switch
                     {
@@ -1861,17 +1915,14 @@ internal static class SsaSts2Executor
                         {
                             "rightmost" => orbPcs.OrbQueue.Orbs is { Count: > 0 } ? [orbPcs.OrbQueue.Orbs[^1]] : [],
                             "all" => orbPcs.OrbQueue.Orbs.ToList(),
-                            "lightning" => orbPcs.OrbQueue.Orbs.Where(o => o is LightningOrb).ToList(),
-                            "frost" => orbPcs.OrbQueue.Orbs.Where(o => o is FrostOrb).ToList(),
-                            "dark" => orbPcs.OrbQueue.Orbs.Where(o => o is DarkOrb).ToList(),
-                            "plasma" => orbPcs.OrbQueue.Orbs.Where(o => o is PlasmaOrb).ToList(),
-                            "glass" => orbPcs.OrbQueue.Orbs.Where(o => o is GlassOrb).ToList(),
+                            _ when OrbRuntimes.TryGetValue(trOrb.ScopeId, out var runtime) && runtime.MatchesOrb is { } matches =>
+                                orbPcs.OrbQueue.Orbs.Where(matches).ToList(),
                             _ => []
                         };
                         foreach (var orb in targetOrbs)
                         {
-                            // STS2 Frost/Dark/Plasma/Glass orbs throw InvalidOperationException if passed a non-null target.
-                            var passiveTarget = orb is LightningOrb ? explicitTgt : null;
+                            var passiveTarget = explicitTgt is not null && OrbRuntimes.Values.Any(rt =>
+                                rt.AcceptsPassiveTarget && rt.MatchesOrb?.Invoke(orb) == true) ? explicitTgt : null;
                             for (var k = 0; k < times; k++)
                                 await OrbCmd.Passive(choiceContext, orb, passiveTarget);
                         }
@@ -1879,13 +1930,19 @@ internal static class SsaSts2Executor
                     break;
                 }
 
+                case AutoPlayFromDrawOp fromDraw:
+                    await CardPileCmd.AutoPlayFromDrawPile(choiceContext, owner,
+                        Math.Max(0, EvalStaticInt(fromDraw.Count, values)), CardPilePosition.Top, fromDraw.ForceExhaust);
+                    break;
+
                 case AutoPlayOp au:
                     foreach (var c in AsCardList(values.GetValueOrDefault(au.CardOrBag.Name)))
                     {
                         if (c == sourceCard && c.Pile?.Type == PileType.Play) continue;
-                        var autoTgt = (au.Target is not null
-                            ? ResolveActors(au.Target, owner, combatState, values).FirstOrDefault(e => e.IsAlive)
-                            : null) ?? combatState.HittableEnemies.FirstOrDefault(e => e.IsAlive);
+                        // CardCmd chooses a random legal target when passed null, and consumes
+                        // the target RNG only after checking the played card's own target type.
+                        var autoTgt = au.Target is null or TargetExpr.RandomEnemy || c.TargetType is not (TargetType.AnyEnemy or TargetType.AnyAlly) ? null
+                            : ResolveActors(au.Target, owner, combatState, values).FirstOrDefault(e => e.IsAlive);
                         await CardCmd.AutoPlay(choiceContext, c, autoTgt);
                     }
                     break;
@@ -2469,6 +2526,9 @@ internal static class SsaSts2Executor
 
         switch (id)
         {
+            case "lose_all_melodies":
+                MelodyCmd.LoseAll(owner);
+                break;
             case "end_turn":
                 PlayerCmd.EndTurn(owner, canBackOut: false);
                 break;
@@ -2647,10 +2707,13 @@ internal static class SsaSts2Executor
                     sourceCard.AddRunBonusDamage(amt);
                 break;
             case "fool_show_off_scaling":
+            case "next_shot_kill_grants_run_aim":
                 if (amt > 0)
                 {
                     var showOff = (SsaEventPower)ModelDb.Power<SsaEventPower>().ToMutable();
-                    showOff.ConfigureRule(sourceCard, sourceSsaCard, "__show_off_scaling", amt, EventLifetime.ThisTurn);
+                    var nextShot = id == "next_shot_kill_grants_run_aim";
+                    showOff.ConfigureRule(sourceCard, sourceSsaCard, nextShot ? id : "__show_off_scaling",
+                        amt, nextShot ? EventLifetime.Combat : EventLifetime.ThisTurn);
                     await PowerCmd.Apply(choiceContext, showOff, owner.Creature, amt, owner.Creature, sourceCard);
                 }
                 break;
@@ -2928,28 +2991,9 @@ internal static class SsaSts2Executor
         for (var k = 0; k < count; k++)
         {
             if (OrbRuntimes.TryGetValue(orbId, out var orbRt))
-            {
                 await orbRt.ChannelAsync(choiceContext, owner);
-                continue;
-            }
-            switch (orbId)
-            {
-                case "lightning": await OrbCmd.Channel<LightningOrb>(choiceContext, owner); break;
-                case "frost": await OrbCmd.Channel<FrostOrb>(choiceContext, owner); break;
-                case "dark": await OrbCmd.Channel<DarkOrb>(choiceContext, owner); break;
-                case "plasma": await OrbCmd.Channel<PlasmaOrb>(choiceContext, owner); break;
-                case "glass": await OrbCmd.Channel<GlassOrb>(choiceContext, owner); break;
-                case "random":
-                    switch (owner.RunState.Rng.CombatCardSelection.NextInt(5))
-                    {
-                        case 0: await OrbCmd.Channel<LightningOrb>(choiceContext, owner); break;
-                        case 1: await OrbCmd.Channel<FrostOrb>(choiceContext, owner); break;
-                        case 2: await OrbCmd.Channel<DarkOrb>(choiceContext, owner); break;
-                        case 3: await OrbCmd.Channel<PlasmaOrb>(choiceContext, owner); break;
-                        default: await OrbCmd.Channel<GlassOrb>(choiceContext, owner); break;
-                    }
-                    break;
-            }
+            else if (orbId == "random")
+                await OrbCmd.Channel(choiceContext, OrbModel.GetRandomOrb(owner.RunState.Rng.CombatOrbGeneration).ToMutable(), owner);
         }
     }
 
@@ -2971,10 +3015,15 @@ internal static class SsaSts2Executor
                 return;
             case CardModKind.SetCost:
                 if (lifetime == CardModLifetime.ThisTurn) card.EnergyCost.SetThisTurn(Math.Max(0, amount));
+                else if (lifetime == CardModLifetime.UntilPlayed) card.EnergyCost.SetUntilPlayed(Math.Max(0, amount));
                 else card.EnergyCost.SetThisCombat(Math.Max(0, amount));
                 return;
             case CardModKind.CostDelta:
                 if (lifetime == CardModLifetime.ThisTurn) card.EnergyCost.AddThisTurn(amount);
+                else if (lifetime == CardModLifetime.UntilPlayed)
+                {
+                    if (!card.EnergyCost.CostsX) card.EnergyCost.AddUntilPlayed(amount);
+                }
                 else card.EnergyCost.AddThisCombat(amount);
                 return;
         }
@@ -3193,11 +3242,11 @@ internal static class SsaSts2Executor
                 && values.GetValueOrDefault("%self") is CardModel selfCard
                 && ReferenceEquals(drawPile[0], selfCard) ? 1 : 0;
         if (q.StatId == "has_wah_or_ki")
-            return MelodyCmd.PlayedWahThisTurn(owner) || MelodyCmd.PlayedKiThisTurn(owner) ? 1 : 0;
+            return MelodyCmd.HasWahMelody(owner) || MelodyCmd.HasKiMelody(owner) ? 1 : 0;
         if (q.StatId == "has_cho_or_ki")
-            return MelodyCmd.PlayedChoThisTurn(owner) || MelodyCmd.PlayedKiThisTurn(owner) ? 1 : 0;
+            return MelodyCmd.HasChoMelody(owner) || MelodyCmd.HasKiMelody(owner) ? 1 : 0;
         if (q.StatId == "has_wah_or_cho")
-            return MelodyCmd.PlayedWahThisTurn(owner) || MelodyCmd.PlayedChoThisTurn(owner) ? 1 : 0;
+            return MelodyCmd.HasWahMelody(owner) || MelodyCmd.HasChoMelody(owner) ? 1 : 0;
         if (q.StatId == "event_amount")
             return values.TryGetValue("%ev_amount", out var eva) && eva is int ea ? ea : 0;
         if (q.StatId == "first_play_this_turn")
@@ -3291,8 +3340,8 @@ internal static class SsaSts2Executor
         {
             "cards_exhausted_this_turn" => history.Entries.OfType<CardExhaustedEntry>()
                 .Count(e => e.HappenedThisTurn(combatState) && e.Card.Owner == owner),
-            "ethereal_cards_played_combat" => history.CardPlaysStarted
-                .Count(e => e.CardPlay.Card.Owner == owner && e.CardPlay.Card.Keywords.Contains(StsCardKeyword.Ethereal)),
+            "ethereal_cards_played_combat" => history.CardPlaysFinished
+                .Count(e => e.CardPlay.Player == owner && e.WasEthereal),
             "cards_played_this_turn" => history.CardPlaysStarted
                 .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner),
             "attacks_played_this_turn" => history.CardPlaysStarted
@@ -3311,7 +3360,10 @@ internal static class SsaSts2Executor
                 .Count(e => e.HappenedThisTurn(combatState) && e.Receiver == owner.Creature && e.Result.UnblockedDamage > 0),
             "hp_loss_events_combat" => history.Entries.OfType<DamageReceivedEntry>()
                 .Count(e => e.Receiver == owner.Creature && e.Result.UnblockedDamage > 0),
-            "melodies_played_this_turn" => MelodyCmd.MelodiesThisTurn(owner),
+            "held_melodies" => MelodyCmd.MelodyCount(owner),
+            "melodies_played_this_turn" => history.CardPlaysStarted
+                .Where(e => e.HappenedThisTurn(combatState) && e.CardPlay.Player == owner)
+                .SelectMany(e => e.CardPlay.Card.Tags).Where(tag => tag is CardTag.Wah or CardTag.Cho or CardTag.Ki).Distinct().Count(),
             "melody_wah_played_this_turn" => history.CardPlaysFinished
                 .Count(e => e.HappenedThisTurn(combatState) && e.CardPlay.Card.Owner == owner && e.CardPlay.Card.Tags.Contains(CardTag.Wah)),
             "melody_cho_played_this_turn" => history.CardPlaysFinished
@@ -3322,6 +3374,8 @@ internal static class SsaSts2Executor
                 .Count(c => c.Tags.Contains(CardTag.Strike)) ?? 0,
             "cards_drawn_this_combat" => history.Entries.OfType<CardDrawnEntry>()
                 .Count(e => e.Card.Owner == owner),
+            "extra_cards_drawn_this_turn" => history.Entries.OfType<CardDrawnEntry>()
+                .Count(e => e.HappenedThisTurn(combatState) && e.Actor == owner.Creature && !e.FromHandDraw),
             "cards_drawn_this_turn" => history.Entries.OfType<CardDrawnEntry>()
                 .Count(e => e.HappenedThisTurn(combatState) && e.Card.Owner == owner),
             "cards_played_combat" => history.CardPlaysStarted
@@ -3408,19 +3462,9 @@ internal static class SsaSts2Executor
 
     private static bool HasOrb(Player owner, string orbId)
     {
-        if (OrbRuntimes.TryGetValue(orbId, out var orbRt) && orbRt.HasOrb is not null)
-            return orbRt.HasOrb(owner);
-        var orbs = owner.PlayerCombatState?.OrbQueue.Orbs;
-        if (orbs is null) return false;
-        return orbId switch
-        {
-            "lightning" => orbs.Any(o => o is LightningOrb),
-            "frost" => orbs.Any(o => o is FrostOrb),
-            "dark" => orbs.Any(o => o is DarkOrb),
-            "plasma" => orbs.Any(o => o is PlasmaOrb),
-            "glass" => orbs.Any(o => o is GlassOrb),
-            _ => false
-        };
+        if (!OrbRuntimes.TryGetValue(orbId, out var runtime)) return false;
+        return runtime.HasOrb?.Invoke(owner)
+            ?? (runtime.MatchesOrb is { } matches && owner.PlayerCombatState?.OrbQueue.Orbs.Any(matches) == true);
     }
 
     private static IReadOnlyList<CardModel> ResolvePoolCandidates(Player owner, string poolId)
@@ -3454,6 +3498,8 @@ internal static class SsaSts2Executor
 
     private static IReadOnlyList<CardModel> GetPileCards(Player owner, ZoneId zone) => zone switch
     {
+        ZoneId.OutsideHand => owner.PlayerCombatState!.AllCards.Where(card => card.Pile?.Type != PileType.Hand).ToList(),
+        ZoneId.OutsideExhaust => owner.PlayerCombatState!.AllCards.Where(card => card.Pile?.Type != PileType.Exhaust).ToList(),
         ZoneId.AllCombatPiles =>
             (CardPile.Get(PileType.Draw, owner)?.Cards ?? Array.Empty<CardModel>())
             .Concat(CardPile.Get(PileType.Hand, owner)?.Cards ?? Array.Empty<CardModel>())
@@ -3972,7 +4018,7 @@ internal static class SsaSts2Executor
         if (target is not null)
         {
             var results = CreatureCmd.GetDamageResultsPreview(
-                owner.RunState, combatState, target, num, props, dealer ?? owner.Creature, cardModel);
+                owner.RunState, combatState, target, num, props, dealer ?? owner.Creature, cardModel, DamagePreviewTiming.Immediate);
             num = results.Sum(d => d.TotalDamage + d.OverkillDamage);
         }
         return (int)Math.Max(0m, num);

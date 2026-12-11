@@ -596,6 +596,17 @@ public sealed class SsaUpgradeRewriter(SsaExtensionRegistry registry, SsaCostMod
                         ch with { Count = cc with { Value = cc.Value + 1 } });
                     break;
 
+                case AutoPlayFromDrawOp fromDraw when fromDraw.Count is IntExpr.Var x && x.Value == SsaPrelude.EnergyXValue:
+                {
+                    var plus = new SsaValue($"%x_plus_{i}", SsaType.Int);
+                    var next = region.Operations.ToList();
+                    next[i] = fromDraw with { Count = new IntExpr.Var(plus) };
+                    next.Insert(i, new AddIntOp(fromDraw.Count, new IntExpr.Const(1), plus));
+                    TryAdd("BoostAutoPlayXAdd", "Play X+1 cards from the draw pile",
+                        rebuildCard(region with { Operations = next }), baseScore, candidates);
+                    break;
+                }
+
                 case PeekZoneOp pz:
                     if (pz.Count is IntExpr.Const { Upgradable: true, Value: >= 1 } pzc)
                     {

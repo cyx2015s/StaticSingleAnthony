@@ -47,7 +47,7 @@ public static class SsaPortraitSelector
     }
 
     public static IReadOnlyList<SsaPortraitSource> BuildDefaultSources() =>
-        VanillaCatalogRegistry.AllEntries
+        VanillaCatalogRegistry.SynthesisEntries
             .Select(e => new SsaPortraitSource(
                 e.CharacterId,
                 e.CardId,

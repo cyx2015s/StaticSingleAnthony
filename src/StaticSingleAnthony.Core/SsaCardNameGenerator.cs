@@ -32,7 +32,7 @@ public static class SsaCardNameGenerator
     {
         var entries = BuildReferenceEntries(referenceCards);
         if (entries.Length == 0)
-            entries = BuildReferenceEntries(VanillaCatalogRegistry.AllEntries.Select(e => e.Card).ToArray());
+            entries = BuildReferenceEntries(VanillaCatalogRegistry.SynthesisEntries.Select(e => e.Card).ToArray());
 
         var titlePrefixes = ResolveTitleKeywordPrefixes(generatedCard, registry);
 

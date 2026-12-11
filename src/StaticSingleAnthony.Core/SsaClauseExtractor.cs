@@ -42,23 +42,14 @@ public sealed partial class SsaCorpusClauseBank
     {
         foreach (var op in ops)
         {
-            switch (op)
-            {
-                case InstantiateTokenOp tk when registry.Tokens.TryGetValue(tk.TokenId, out var td)
-                    && !SsaExtensionRegistry.IsAllowedForCharacter(td.AllowedCharacters, charId):
-                    return false;
-                case ModifyPowerOp mp when registry.Powers.TryGetValue(mp.PowerId, out var pd)
-                    && !SsaExtensionRegistry.IsAllowedForCharacter(pd.AllowedCharacters, charId):
-                    return false;
-                case GainResourceOp gr when registry.Resources.TryGetValue(gr.ResourceId, out var rd)
-                    && !SsaExtensionRegistry.IsAllowedForCharacter(rd.AllowedCharacters, charId):
-                    return false;
-                case SpendResourceOp sr when registry.Resources.TryGetValue(sr.ResourceId, out var rd)
-                    && !SsaExtensionRegistry.IsAllowedForCharacter(rd.AllowedCharacters, charId):
-                    return false;
-                case ChannelOrbOp or EvokeOrbOp or TriggerOrbPassiveOp when !registry.GetAllowedOrbs(charId).Any():
-                    return false;
-            }
+            if (!SsaExtensionRegistry.IsAllowedForCharacter(OperationOwners(op, registry), charId))
+                return false;
+            if (op is ChannelOrbOp or EvokeOrbOp or TriggerOrbPassiveOp or HasOrbOp
+                && !registry.GetAllowedOrbs(charId).Any())
+                return false;
+            if (op is SamplePoolOp pool && !SsaExtensionRegistry.IsAllowedForCharacter(
+                    registry.Predicates.GetValueOrDefault(pool.PredicateId)?.AllowedCharacters, charId))
+                return false;
             if (op.ChildRegions().Any(r => !IsClauseAllowedForCharacter(r.Region.Operations, charId, registry)))
                 return false;
         }
@@ -139,7 +130,7 @@ public sealed partial class SsaCorpusClauseBank
             var usesEnergyX = allRefs.Contains(SsaPrelude.EnergyXValue.Name) || clauseOps.Any(o => UsesXParam(o, "energy"));
             var usesStarX = allRefs.Contains(SsaPrelude.StarXValue.Name) || clauseOps.Any(o => UsesXParam(o, "star"));
             var hasImmediateDmg = HasImmediateDamageOps(clauseOps, registry);
-            var isPersistentPwr = clauseOps.Any(op => IsPersistentPowerOp(op, registry));
+            var isPersistentPwr = clauseOps.Any(op => SsaCostModel.IsPersistentCombatOp(op, registry));
             var hasCombatEvent = clauseOps.Any(o => o is OnEventOp { Lifetime: EventLifetime.Combat } ev && !SsaEventTriggerComposer.TryMatchNextNTurnsGuard(ev, ev.Body, out _, out _));
 
             var sig = SsaCanonicalizer.RegionSignature(SsaRegion.FromOps(clauseOps));
@@ -228,21 +219,6 @@ public sealed partial class SsaCorpusClauseBank
         return false;
     }
 
-    private static bool IsPersistentPowerOp(SsaOp op, SsaExtensionRegistry registry) => op switch
-    {
-        ModifyPowerOp mp => mp.Target is TargetExpr.PlayerSelf
-            && registry.Powers.TryGetValue(mp.PowerId, out var pd)
-            && !pd.DiminishingDuration
-            && VanillaExtensionDefinitions.IsOngoingPowerBuff(pd),
-        GainResourceOp gr => registry.Resources.TryGetValue(gr.ResourceId, out var rd) && rd.IsPersistentSlot,
-        ApplyRuleOp ar => ar.RuleId != "keep_block_next_turn",
-        OnEventOp ev => ev.Lifetime == EventLifetime.Combat,
-        ModifyCardCostRuleOp mr => mr.Lifetime == EventLifetime.Combat,
-        DamageMultiplierRuleOp dr => dr.Lifetime == EventLifetime.Combat,
-        TurnCardMultiplierOp tr => tr.Lifetime == EventLifetime.Combat,
-        _ => false
-    };
-
     private static bool CreatesSelfTriggerLoop(string eventId, IReadOnlyList<SsaOp> ops)
     {
         foreach (var op in ops)
@@ -263,7 +239,7 @@ public sealed partial class SsaCorpusClauseBank
                 "status_generated" => op is InstantiateTokenOp,
                 "melody_gained" or "all_melodies_collected" => op is CustomOp or GainResourceOp,
                 "draw_pile_shuffled" => op is DrawCardsOp or DrawUntilOp or MoveCardsOp,
-                "card_played" or "attack_played" or "skill_played" or "power_played" or "soul_played" or "ethereal_played" or "on_card_played" or "on_attack_played" or "on_skill_played" or "on_power_played" => op is AutoPlayOp or ReplayCardOp,
+                "card_played" or "attack_played" or "skill_played" or "power_played" or "soul_played" or "ethereal_played" or "on_card_played" or "on_attack_played" or "on_skill_played" or "on_power_played" => op is AutoPlayOp or AutoPlayFromDrawOp or ReplayCardOp,
                 _ => false
             };
             if (loop) return true;
@@ -318,11 +294,32 @@ public sealed partial class SsaCorpusClauseBank
 
     private static IReadOnlyList<string>? OperationOwners(SsaOp op, SsaExtensionRegistry registry) => op switch
     {
-        CustomOp custom => registry.CustomOps.GetValueOrDefault($"{custom.Namespace}:{custom.Opcode}")?.AllowedCharacters,
+        CustomOp custom => registry.CustomOps.GetValueOrDefault($"{custom.Namespace}:{custom.Opcode}")?.GetAllowedCharacters(custom),
+        CallSnippetOp snippet => registry.Snippets.GetValueOrDefault($"{snippet.Namespace}:{snippet.Opcode}")?.AllowedCharacters,
+        OnEventOp ev => registry.Events.GetValueOrDefault(ev.EventId)?.AllowedCharacters,
+        ApplyRuleOp rule => registry.Rules.GetValueOrDefault(rule.RuleId)?.AllowedCharacters,
+        QueryStatOp stat => registry.Stats.GetValueOrDefault(stat.StatId)?.AllowedCharacters,
+        QueryCounterOp counter => registry.Counters.GetValueOrDefault(counter.CounterId)?.AllowedCharacters,
+        QueryPowerOp power => registry.Powers.GetValueOrDefault(power.PowerId)?.AllowedCharacters,
         ModifyPowerOp power => registry.Powers.GetValueOrDefault(power.PowerId)?.AllowedCharacters,
+        QueryResourceOp resource => registry.Resources.GetValueOrDefault(resource.ResourceId)?.AllowedCharacters,
         GainResourceOp resource => registry.Resources.GetValueOrDefault(resource.ResourceId)?.AllowedCharacters,
         SpendResourceOp resource => registry.Resources.GetValueOrDefault(resource.ResourceId)?.AllowedCharacters,
+        TrySpendResourceOp resource => registry.Resources.GetValueOrDefault(resource.ResourceId)?.AllowedCharacters,
+        SpendAllResourceOp resource => registry.Resources.GetValueOrDefault(resource.ResourceId)?.AllowedCharacters,
+        RequireResourceOp resource => registry.Resources.GetValueOrDefault(resource.ResourceId)?.AllowedCharacters,
         InstantiateTokenOp token => registry.Tokens.GetValueOrDefault(token.TokenId)?.AllowedCharacters,
+        TransformCardsOp token => registry.Tokens.GetValueOrDefault(token.TokenId)?.AllowedCharacters,
+        ChannelOrbOp orb => registry.Orbs.GetValueOrDefault(orb.OrbId)?.AllowedCharacters,
+        HasOrbOp orb => registry.Orbs.GetValueOrDefault(orb.OrbId)?.AllowedCharacters,
+        TriggerOrbPassiveOp orb => registry.Orbs.GetValueOrDefault(orb.ScopeId)?.AllowedCharacters,
+        SamplePoolOp pool => registry.Pools.GetValueOrDefault(pool.PoolId)?.AllowedCharacters,
+        FilterZoneOp pred => registry.Predicates.GetValueOrDefault(pred.PredicateId)?.AllowedCharacters,
+        CheckCardOp pred => registry.Predicates.GetValueOrDefault(pred.PredicateId)?.AllowedCharacters,
+        SelectCardsOp pred => registry.Predicates.GetValueOrDefault(pred.PredicateId)?.AllowedCharacters,
+        SampleZoneOp pred => registry.Predicates.GetValueOrDefault(pred.PredicateId)?.AllowedCharacters,
+        DrawUntilOp pred => registry.Predicates.GetValueOrDefault(pred.PredicateId)?.AllowedCharacters,
+        ModifyCardCostRuleOp pred => registry.Predicates.GetValueOrDefault(pred.PredicateId)?.AllowedCharacters,
         _ => null
     };
 

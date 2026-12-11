@@ -237,22 +237,52 @@ public static class SsaEventTriggerComposer
         out int turns,
         out SsaRegion innerPayload)
     {
+        if (ev.EventId is "turn_start" or "turn_end")
+            return TryMatchNextNTriggersGuard(ev, bodyRegion, out turns, out innerPayload);
         turns = 0;
         innerPayload = bodyRegion;
-        if (ev.StateSlots is not [{ Name: "turns_left", InitialInt: IntExpr.Const { Value: >= 1 } initConst }])
+        return false;
+    }
+
+    internal static bool TryMatchNextNTriggersGuard(
+        OnEventOp ev, SsaRegion bodyRegion, out int count, out SsaRegion innerPayload)
+    {
+        count = 0;
+        innerPayload = bodyRegion;
+        if (ev.StateSlots is not [{ ResetAtTurnEnd: false, InitialInt: IntExpr.Const { Value: >= 1 } initial } slot]
+            || slot.Name == "uses_left")
             return false;
         var ops = bodyRegion.Operations;
         if (ops.Count >= 6
-            && ops[0] is ReadStateOp { SlotName: "turns_left" }
-            && ops[1] is AddIntOp { Right: IntExpr.Const { Value: -1 } }
-            && ops[2] is WriteStateOp { SlotName: "turns_left" }
-            && ops[^2] is CompareIntOp { Op: CompareOp.LessOrEqual, Right: IntExpr.Const { Value: 0 } }
-            && ops[^1] is IfOp { Else: null, Then.Operations: [RemoveSelfPowerOp] })
+            && ops[0] is ReadStateOp read && read.SlotName == slot.Name
+            && ops[1] is AddIntOp { Left: IntExpr.Var previous, Right: IntExpr.Const { Value: -1 } } decrement
+            && previous.Value == read.Result
+            && ops[2] is WriteStateOp { Value: IntExpr.Var updated } write
+            && write.SlotName == slot.Name && updated.Value == decrement.Result
+            && ops[^2] is CompareIntOp { Left: IntExpr.Var remaining, Op: CompareOp.LessOrEqual, Right: IntExpr.Const { Value: 0 } } last
+            && remaining.Value == decrement.Result
+            && ops[^1] is IfOp { Else: null, Result: null, Then.Operations: [RemoveSelfPowerOp] } remove
+            && remove.Condition == last.Result)
         {
-            turns = initConst.Value;
+            count = initial.Value;
             innerPayload = bodyRegion with { Operations = [.. ops.Skip(3).Take(ops.Count - 5)] };
             return true;
         }
         return false;
+    }
+
+    // A card-play-count hook keeps all repeats on the original native play, with its target
+    // and X payment intact. Other payloads still go through the normal event interpreter.
+    public static (string PredicateId, string ChargeSlot)? MatchLimitedCardReplay(OnEventOp listener)
+    {
+        if (listener.EventId != "card_played" || listener.RequiredSelfZone is not null || listener.ExcludedSelfZone is not null
+            || listener.Body.Parameters is not [{ Type: SsaType.CardRef } card]
+            || listener.Body.Operations is not [CheckCardOp check, IfOp { Else: null, Result: null } guard]
+            || check.Card != card || check.Result != guard.Condition
+            || !TryMatchNextNTriggersGuard(listener, guard.Then, out _, out var payoff)
+            || payoff.Operations is not [ReplayCardOp { ExtraTimes: IntExpr.Const { Value: 1 } } replay]
+            || replay.CardOrBag != card)
+            return null;
+        return (check.PredicateId, listener.StateSlots![0].Name);
     }
 }

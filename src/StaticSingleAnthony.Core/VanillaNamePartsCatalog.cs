@@ -10,8 +10,7 @@ public sealed record SsaNameParts(
     string EnglishSuffix);
 
 /// <summary>
-/// Complete reviewed 481-card bilingual title morpheme lexicon (Ironclad 85 + Silent 86 +
-/// Defect 86 + Necrobinder 86 + Regent 86 + Colorless 52), plus open external registration.
+/// Bilingual title parts for the built-in combat card catalogs and registered extensions.
 /// </summary>
 public static class VanillaNamePartsCatalog
 {
@@ -54,7 +53,8 @@ public static class VanillaNamePartsCatalog
             .Concat(Defect())
             .Concat(Necrobinder())
             .Concat(Regent())
-            .Concat(Colorless());
+            .Concat(Colorless())
+            .Concat(Fool());
 
     private static IEnumerable<SsaNameParts> Ironclad() =>
     [
@@ -92,7 +92,7 @@ public static class VanillaNamePartsCatalog
         P("Feed", "狂/宴", "", "Feed", ""),
         P("FeelNoPain", "无惧/疼痛", "Feel No ", "Pain", ""),
         P("FiendFire", "恶魔/之焰", "Fiend ", "Fire", ""),
-        P("FightMe", "与我/一战/！", "Fight ", "Me", ""),
+        P("FightMe", "与我/一战/！", "Fight ", "Me", "!"),
         P("FlameBarrier", "火焰/屏障", "Flame ", "Barrier", ""),
         P("ForgottenRitual", "被/遗忘/的/仪式", "Forgotten ", "Ritual", ""),
         P("Havoc", "破/灭", "", "Havoc", ""),
@@ -111,8 +111,8 @@ public static class VanillaNamePartsCatalog
         P("MoltenFist", "熔融/之拳", "Molten ", "Fist", ""),
         P("NotYet", "时候/未到", "Not ", "Yet", ""),
         P("Offering", "祭/品", "", "Offer", "ing"),
-        P("OneTwoPunch", "连环/拳", "One Two ", "Punch", ""),
-        P("PactsEnd", "契约/终结", "Pact", "s", " End"),
+        P("OneTwoPunch", "连环/拳", "One-Two ", "Punch", ""),
+        P("PactsEnd", "契约/终结", "Pact's ", "End", ""),
         P("PerfectedStrike", "完美/打击", "", "Perfected", " Strike"),
         P("Pillage", "劫/掠", "", "Pill", "age"),
         P("PommelStrike", "剑柄/打击", "Pom", "mel", " Strike"),
@@ -129,12 +129,12 @@ public static class VanillaNamePartsCatalog
         P("Stoke", "添/柴", "", "Stoke", ""),
         P("Stomp", "踩/踏", "", "Stomp", ""),
         P("StoneArmor", "岩石/铠甲", "Stone ", "Armor", ""),
-        P("StrikeIronclad", "打击", "", "Ironclad", " Strike"),
+        P("StrikeIronclad", "打/击", "", "Strike", ""),
         P("SwordBoomerang", "飞剑/回旋/镖", "Sword ", "Boomerang", ""),
         P("Taunt", "挑/衅", "", "Taunt", ""),
         P("TearAsunder", "扯/碎", "Tear ", "Asunder", ""),
         P("Thrash", "痛/殴", "", "Thrash", ""),
-        P("Thunderclap", "闪电/霹雳", "Thunder ", "clap", ""),
+        P("Thunderclap", "闪电/霹雳", "Thunder", "clap", ""),
         P("Tremble", "战/栗", "", "Tremble", ""),
         P("TrueGrit", "坚/毅", "True ", "Grit", ""),
         P("TwinStrike", "双重/打击", "Tw", "in", " Strike"),
@@ -182,7 +182,7 @@ public static class VanillaNamePartsCatalog
         P("FanOfKnives", "刀/扇", "Fan of ", "Knives", ""),
         P("Finisher", "终结/技", "Finish", "er", ""),
         P("Flechettes", "飞/镖", "Fle", "chettes", ""),
-        P("FlickFlack", "翻越/撑击", "Flick ", "Flack", ""),
+        P("FlickFlack", "翻越/撑击", "Flick-", "Flack", ""),
         P("Sidestep", "侧/步", "Side", "step", ""),
         P("Footwork", "灵动/步法", "Foot", "work", ""),
         P("GrandFinale", "华丽/收场", "Grand ", "Finale", ""),
@@ -221,7 +221,7 @@ public static class VanillaNamePartsCatalog
         P("Speedster", "速行/者", "Speed", "ster", ""),
         P("StormOfSteel", "钢铁/风暴", "Storm of ", "Steel", ""),
         P("Strangle", "紧/勒", "Strang", "le", ""),
-        P("StrikeSilent", "打击", "", "Silent", " Strike"),
+        P("StrikeSilent", "打/击", "", "Strike", ""),
         P("SuckerPunch", "突然/一拳", "Sucker ", "Punch", ""),
         P("Suppress", "压/制", "Sup", "press", ""),
         P("Survivor", "生存/者", "Sur", "vivor", ""),
@@ -307,7 +307,7 @@ public static class VanillaNamePartsCatalog
         P("Smokestack", "烟/囱", "Smoke", "stack", ""),
         P("Spinner", "旋转/工艺", "", "Spinn", "er"),
         P("Storm", "雷/暴", "", "Storm", ""),
-        P("StrikeDefect", "打击", "", "Defect", " Strike"),
+        P("StrikeDefect", "打/击", "", "Strike", ""),
         P("Subroutine", "子/程序", "Sub", "routine", ""),
         P("Sunder", "分/离", "", "Sunder", ""),
         P("Supercritical", "超临/界态", "Super", "critical", ""),
@@ -354,7 +354,7 @@ public static class VanillaNamePartsCatalog
         P("DrainPower", "能量/汲取", "Drain ", "Power", ""),
         P("Dredge", "清/淤", "", "Dredge", ""),
         P("Eidolon", "幻/景", "", "Eidol", "on"),
-        P("EndOfDays", "灾厄/降临", "End of ", "Days", ""),
+        P("EndOfDays", "末日/降临", "End of ", "Days", ""),
         P("EnfeeblingTouch", "弱化/之触", "Enfeebling ", "Touch", ""),
         P("Eradicate", "根/除", "E", "radic", "ate"),
         P("Fear", "恐/惧", "", "Fear", ""),
@@ -405,7 +405,7 @@ public static class VanillaNamePartsCatalog
         P("SpiritOfAsh", "灰烬/之灵", "Spirit of ", "Ash", ""),
         P("Spur", "增/生", "", "Spur", ""),
         P("Squeeze", "榨/取", "", "Squeeze", ""),
-        P("StrikeNecrobinder", "打击", "", "Necrobinder", " Strike"),
+        P("StrikeNecrobinder", "打/击", "", "Strike", ""),
         P("TheScythe", "巨/镰", "The ", "Scythe", ""),
         P("TimesUp", "大限/已至", "Time's ", "Up", ""),
         P("Transfigure", "重/构", "Trans", "figure", ""),
@@ -492,7 +492,7 @@ public static class VanillaNamePartsCatalog
         P("SpectrumShift", "光谱/偏移", "Spectrum ", "Shift", ""),
         P("SpoilsOfBattle", "战利/品", "Spoils of ", "Battle", ""),
         P("Stardust", "星/尘", "Star", "dust", ""),
-        P("StrikeRegent", "打击", "", "Regent", " Strike"),
+        P("StrikeRegent", "打/击", "", "Strike", ""),
         P("SummonForth", "征召/上前", "Summon ", "Forth", ""),
         P("Supermassive", "超质/量体", "Super", "massive", ""),
         P("SwordSage", "剑/圣", "Sword ", "Sage", ""),
@@ -523,6 +523,7 @@ public static class VanillaNamePartsCatalog
         P("Finesse", "妙/计", "", "Finesse", ""),
         P("Fisticuffs", "拳/斗", "Fisti", "cuff", "s"),
         P("FlashOfSteel", "亮/剑", "Flash of ", "Steel", ""),
+        P("Fasten", "勒/紧", "", "Fasten", ""),
         P("GoldAxe", "金/斧", "Gold ", "Axe", ""),
         P("HandOfGreed", "贪婪/之手", "Hand of ", "Greed", ""),
         P("HiddenGem", "未掘/宝石", "Hidden ", "Gem", ""),
@@ -532,6 +533,7 @@ public static class VanillaNamePartsCatalog
         P("MasterOfStrategy", "战略/大师", "Master of ", "Strategy", ""),
         P("Mayhem", "乱/战", "", "Mayhem", ""),
         P("MindBlast", "心灵/震慑", "Mind ", "Blast", ""),
+        P("MyShinies", "我的/小钱钱", "My ", "Shinies", ""),
         P("Nostalgia", "怀/旧", "", "Nostalgi", "a"),
         P("Omnislice", "万向/斩", "Omni", "slice", ""),
         P("Panache", "神气/制胜", "", "Panache", ""),
@@ -560,7 +562,10 @@ public static class VanillaNamePartsCatalog
         P("UltimateStrike", "究极/打击", "", "Ultimate", " Strike"),
         P("Volley", "连/射", "", "Volley", ""),
 
-        // Fool (85 cards)
+    ];
+
+    private static IEnumerable<SsaNameParts> Fool() =>
+    [
         P("AllIsWell", "万事/无忧", "All Is ", "Well", ""),
         P("Anguish", "苦/闷", "", "Anguish", ""),
         P("Archery", "箭/术", "", "Archer", "y"),
@@ -637,7 +642,7 @@ public static class VanillaNamePartsCatalog
         P("Vitriol", "刻/薄", "", "Vitriol", ""),
         P("WahBlast", "哇/爆破", "Wah ", "Blast", ""),
         P("WahCho", "哇/啾", "Wah ", "Cho", ""),
-        P("WahChoKi", "哇/啾叽", "Wah Cho ", "Ki", ""),
+        P("WahChoKi", "哇/啾/叽", "Wah Cho ", "Ki", ""),
         P("WahHammer", "哇/战锤", "Wah ", "Hammer", ""),
         P("WahKi", "哇/叽", "Wah ", "Ki", ""),
         P("WahSweep", "哇/横扫", "Wah ", "Sweep", ""),

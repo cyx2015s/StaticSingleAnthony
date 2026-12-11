@@ -19,13 +19,21 @@ public enum CardType
 {
     Attack,
     Skill,
-    Power
+    Power,
+    Curse,
+    Status
 }
 
 public enum TargetMode
 {
     SingleEnemy,
-    Other
+    Other, // Infer from effects for synthesized cards and older snapshots.
+    Self,
+    AllEnemies,
+    RandomEnemy,
+    AnyAlly,
+    AllAllies,
+    None
 }
 
 public enum CardRarity
@@ -34,7 +42,9 @@ public enum CardRarity
     Common,
     Uncommon,
     Rare,
-    Ancient
+    Ancient,
+    Curse,
+    Status
 }
 
 public enum CardKeyword
@@ -55,7 +65,9 @@ public enum ZoneId
     Discard,
     Exhaust,
     Play,
-    AllCombatPiles
+    AllCombatPiles,
+    OutsideHand,
+    OutsideExhaust
 }
 
 public enum DamageProps
@@ -131,7 +143,8 @@ public enum CardModKind
 public enum CardModLifetime
 {
     ThisTurn,
-    Combat
+    Combat,
+    UntilPlayed
 }
 
 public enum PlayFlag
@@ -249,4 +262,11 @@ public sealed record CardShell(
     bool HasEnergyCostX = false,
     IReadOnlyList<PrePlayCostSpec>? PrePlayCosts = null,
     string? PortraitPath = null,
-    string? PortraitSourceId = null);
+    string? PortraitSourceId = null)
+{
+    public IReadOnlyList<string>? Tags { get; init; }
+
+    /// <summary>Native reference with effects outside the generated single-player combat model.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ExcludeFromSynthesis { get; init; }
+}

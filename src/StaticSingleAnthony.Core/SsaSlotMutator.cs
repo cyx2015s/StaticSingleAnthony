@@ -214,19 +214,19 @@ public sealed partial class SsaCorpusClauseBank
                 when sampleBank is not null && registry.Powers.TryGetValue(mp.PowerId, out var origPd)
                 && origPd.AllowInSynthesis
                 && origPd.Algebra == PowerAlgebraKind.AdditiveGroup
-                && origPd.Id is not ("impaled" or "strength_loss_this_turn"):
+                && origPd.AllowAsSlotMutationSource:
             {
                 if (rng.NextDouble() < mutRate)
                 {
                     var isSelf = mp.Target is TargetExpr.PlayerSelf;
-                    var mustBeOngoing = cardType == CardType.Power || VanillaExtensionDefinitions.IsOngoingPowerBuff(origPd);
+                    var mustBeOngoing = cardType == CardType.Power || origPd.IsOngoingBuff;
                     var powers = registry.GetAllowedPowers(scopeCharacterId)
                         .Where(pd => pd.Algebra == PowerAlgebraKind.AdditiveGroup
-                            && pd.Id is not ("impaled" or "strength_loss_this_turn" or "strength_this_turn" or "strength_gain")
+                            && pd.AllowAsSlotMutationTarget
                             && (tracker is null || tracker.PowerSlotWeight(pd) > 0.0)
                             && sampleBank._powerAmountSamples.ContainsKey((pd.Id, mp.Target.GetType(), Math.Sign(powerAmount.Value)))
                             && (isSelf
-                                ? (!pd.IsDebuff && (!mustBeOngoing || (!pd.DiminishingDuration && VanillaExtensionDefinitions.IsOngoingPowerBuff(pd))))
+                                ? (!pd.IsDebuff && (!mustBeOngoing || pd.IsOngoingBuff))
                                 : pd.IsDebuff))
                         .ToArray();
                     if (powers.Length > 1)

@@ -35,7 +35,7 @@ public static class SsaValidator
             if (passiveOp is not (OnEventOp or ConditionalCostModOp
                 or QueryStatOp or QueryResourceOp or QueryPowerOp or QueryCounterOp or QueryPlayFlagOp
                 or HasOrbOp or FilterZoneOp or CountBagOp or CheckCardOp
-                or CompareIntOp or BoolConstOp or BoolCombineOp))
+                or AddIntOp or SubIntOp or RatioScaleOp or CompareIntOp or BoolConstOp or BoolCombineOp))
             {
                 errors.Add($"SsaCard.Passives may only contain OnEventOp listeners or pure ConditionalCostModOp chains, found {passiveOp.GetType().Name}.");
             }
@@ -195,8 +195,8 @@ public static class SsaValidator
             case MoveCardsOp move when move.Cards.Type is not (SsaType.CardRef or SsaType.CardBag):
                 errors.Add($"MoveCardsOp cards must be CardRef or CardBag, got {move.Cards.Type}.");
                 break;
-            case MoveCardsOp move when move.Destination == ZoneId.AllCombatPiles:
-                errors.Add("MoveCardsOp.Destination cannot be ZoneId.AllCombatPiles (read-only union zone).");
+            case MoveCardsOp move when move.Destination is ZoneId.AllCombatPiles or ZoneId.OutsideHand or ZoneId.OutsideExhaust:
+                errors.Add($"MoveCardsOp.Destination cannot be ZoneId.{move.Destination} (read-only union zone).");
                 break;
             case UpgradeCardsOp upg when upg.Cards.Type is not (SsaType.CardRef or SsaType.CardBag):
                 errors.Add($"UpgradeCardsOp cards must be CardRef or CardBag, got {upg.Cards.Type}.");
@@ -206,6 +206,9 @@ public static class SsaValidator
                 break;
             case DiscardCardsOp disc when disc.Cards.Type is not (SsaType.CardRef or SsaType.CardBag):
                 errors.Add($"DiscardCardsOp cards must be CardRef or CardBag, got {disc.Cards.Type}.");
+                break;
+            case AutoPlayFromDrawOp { Count: IntExpr.Const { Value: < 0 } }:
+                errors.Add("AutoPlayFromDrawOp count cannot be negative.");
                 break;
             case AutoPlayOp auto when auto.CardOrBag.Type is not (SsaType.CardRef or SsaType.CardBag):
                 errors.Add($"AutoPlayOp target must be CardRef or CardBag, got {auto.CardOrBag.Type}.");
@@ -257,6 +260,9 @@ public static class SsaValidator
             case ModifyCardOp mc when mc.CardOrBag.Type is not (SsaType.CardRef or SsaType.CardBag):
                 errors.Add($"ModifyCardOp target must be CardRef or CardBag, got {mc.CardOrBag.Type}.");
                 break;
+            case ModifyCardOp { Lifetime: CardModLifetime.UntilPlayed, Kind: not (CardModKind.SetCost or CardModKind.CostDelta) }:
+                errors.Add("UntilPlayed requires a SetCost or CostDelta modifier.");
+                break;
             case ConditionalCostModOp ccm when ccm.Condition.Type != SsaType.Bool:
                 errors.Add($"ConditionalCostModOp condition must be Bool, got {ccm.Condition.Type}.");
                 break;
@@ -270,7 +276,7 @@ public static class SsaValidator
                     errors.Add("DrawUntilOp MaxSafetyLimit must be nonnegative.");
                 break;
 
-            case OnEventOp ev when ev.ExcludedSelfZone is { } excluded && (excluded == ev.RequiredSelfZone || excluded == ZoneId.AllCombatPiles):
+            case OnEventOp ev when ev.ExcludedSelfZone is { } excluded && (excluded == ev.RequiredSelfZone || excluded is ZoneId.AllCombatPiles or ZoneId.OutsideHand or ZoneId.OutsideExhaust):
                 errors.Add("OnEventOp ExcludedSelfZone must name a single pile other than RequiredSelfZone.");
                 break;
             case CustomOp cu when cu.Regions is { Count: > 0 }:

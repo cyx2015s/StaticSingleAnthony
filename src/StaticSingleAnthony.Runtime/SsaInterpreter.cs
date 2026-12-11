@@ -85,7 +85,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             return card => !card.Upgraded;
         if (predicateId == "fixed_energy_cost")
             return card => !SsaPrelude.HasEnergyCostX(card.CurrentCardDefinition.Prelude);
-        if (predicateId is "zero_cost" or "zero_cost_attack" or "non_zero_cost" or "cost_at_least_2")
+        if (predicateId is "zero_cost" or "zero_cost_standard_card" or "zero_cost_attack" or "non_zero_cost" or "cost_at_least_2")
             return card =>
             {
                 var isX = SsaPrelude.HasEnergyCostX(card.CurrentCardDefinition.Prelude);
@@ -93,6 +93,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 return predicateId switch
                 {
                     "zero_cost" => !isX && cost == 0,
+                    "zero_cost_standard_card" => !isX && cost == 0 && !state.PredicateEvaluators["status"](card) && !state.PredicateEvaluators["curse"](card),
                     "zero_cost_attack" => !isX && cost == 0 && card.CurrentCardDefinition.Shell.Type == CardType.Attack,
                     "non_zero_cost" => isX || cost != 0,
                     _ => cost >= 2
@@ -203,14 +204,33 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
     {
         public bool TryQueryStat(TargetExpr target, string statId, Dictionary<string, object?> values, out int value)
         {
+            if (state.StatQueries.TryGetValue(statId, out var query))
+            {
+                var card = target is TargetExpr.BoundCard bound
+                    ? values.GetValueOrDefault(bound.CardVar.Name) as MockCardInstance
+                    : null;
+                if (target is TargetExpr.BoundCard && card is null)
+                {
+                    value = 0;
+                    return false;
+                }
+                value = query(state, target, card);
+                return true;
+            }
+            if (state.ActorStatQueries.TryGetValue(statId, out var actorQuery))
+            {
+                var actor = ResolveActors(target, state, values).FirstOrDefault();
+                value = actor is null ? 0 : actorQuery(actor);
+                return actor is not null;
+            }
             if (statId == "top_of_draw")
             {
                 value = state.Player.Draw.Count > 0 && values.GetValueOrDefault("%self") is MockCardInstance si && ReferenceEquals(state.Player.Draw[0], si) ? 1 : 0;
                 return true;
             }
-            if (statId == "has_wah_or_ki") { value = (state.MelodyWahPlayedThisTurn > 0 || state.MelodyKiPlayedThisTurn > 0) ? 1 : 0; return true; }
-            if (statId == "has_cho_or_ki") { value = (state.MelodyChoPlayedThisTurn > 0 || state.MelodyKiPlayedThisTurn > 0) ? 1 : 0; return true; }
-            if (statId == "has_wah_or_cho") { value = (state.MelodyWahPlayedThisTurn > 0 || state.MelodyChoPlayedThisTurn > 0) ? 1 : 0; return true; }
+            if (statId == "has_wah_or_ki") { value = (state.HeldMelodies.Contains("wah") || state.HeldMelodies.Contains("ki")) ? 1 : 0; return true; }
+            if (statId == "has_cho_or_ki") { value = (state.HeldMelodies.Contains("cho") || state.HeldMelodies.Contains("ki")) ? 1 : 0; return true; }
+            if (statId == "has_wah_or_cho") { value = (state.HeldMelodies.Contains("wah") || state.HeldMelodies.Contains("cho")) ? 1 : 0; return true; }
             if (statId == "hand_space") { value = Math.Max(0, 10 - state.Player.Hand.Count); return true; }
             if (statId == "orb_count") { value = state.Player.Orbs.Count; return true; }
             if (statId == "unique_orb_count") { value = state.Player.Orbs.Distinct(StringComparer.Ordinal).Count(); return true; }
@@ -278,6 +298,10 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         {
             switch (op)
             {
+                case QueryStatOp stat:
+                    var backend = new MockReadOnlyBackend(this, state);
+                    frame.Values[stat.Result.Name] = backend.TryQueryStat(stat.Target, stat.StatId, frame.Values, out var value) ? value : 0;
+                    break;
                 case QueryPlayFlagOp qpf:
                     frame.Values[qpf.Result.Name] = qpf.Flag switch
                     {
@@ -386,7 +410,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         PlayMode mode = PlayMode.Normal,
         PrePlayCommitSnapshot? inheritedPrePlay = null,
         int spentEnergyX = 0,
-        int spentStarX = 0)
+        int spentStarX = 0,
+        bool forceExhaust = false)
     {
         if (_playDepth >= MaximumPlayDepth)
         {
@@ -396,6 +421,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         }
         _playDepth++;
         var playingCount = state.PlayingCards.Count;
+        var previousActivePlayCost = card.EnergySpentOnActivePlay;
         try
         {
         RegisterCard(state, card);
@@ -431,7 +457,9 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
 
         // Capture the costs before consuming one-use rules or executing the card body.
         var playLimitAtStart = state.TurnPlayLimitRemaining;
+        var energyBeforePrelude = state.EnergySpentThisTurn;
         _ = ExecuteRegion(state, card, playPrelude, frame);
+        card.EnergySpentOnActivePlay = state.EnergySpentThisTurn - energyBeforePrelude;
         if (mode != PlayMode.Replay)
         {
             foreach (var rule in state.CardCostRules)
@@ -452,6 +480,25 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         if (replayAttack)
             state.RuleAmounts["ironclad_replay_next_attacks"]--;
 
+        // Record tags at play start. A nested play or a reset during the body can change the held set.
+        var gainedMelodies = new List<string>(3);
+        if (state.PredicateEvaluators["wah"](card))
+        {
+            state.MelodyWahPlayedThisTurn++;
+            if (state.HeldMelodies.Add("wah")) gainedMelodies.Add("wah");
+        }
+        if (state.PredicateEvaluators["cho"](card))
+        {
+            state.MelodyChoPlayedThisTurn++;
+            if (state.HeldMelodies.Add("cho")) gainedMelodies.Add("cho");
+        }
+        if (state.PredicateEvaluators["ki"](card))
+        {
+            state.MelodyKiPlayedThisTurn++;
+            if (state.HeldMelodies.Add("ki")) gainedMelodies.Add("ki");
+        }
+        var completedMelodies = gainedMelodies.Count > 0 && state.HeldMelodies.Count == 3;
+
         // 4. Execute SSA Body
         _ = ExecuteRegion(state, card, def.Body, frame);
 
@@ -463,10 +510,10 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         {
             card.CurrentZone = ZoneId.Play;
         }
-        else if (exhaustForCorruption || def.Shell.Keywords.Contains(CardKeyword.Exhaust))
+        else if (forceExhaust || exhaustForCorruption || def.Shell.Keywords.Contains(CardKeyword.Exhaust))
         {
             state.MoveCard(card, ZoneId.Exhaust);
-            state.CardsExhaustedThisTurn++;
+            state.RecordCardExhausted();
             DispatchEvent(state, "self_exhausted", card, null, playId);
             DispatchEvent(state, "card_exhausted", card, null, playId);
         }
@@ -475,6 +522,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             state.MoveCard(card, ZoneId.Discard);
         }
 
+        state.CompletedPlaysThisTurn++;
         // 6. Track turn play counters & Fool Melody tags + Post-play lifecycle hooks
         if (mode != PlayMode.Replay)
         {
@@ -485,51 +533,13 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             if (def.Shell.Type == CardType.Skill) state.SkillsPlayedThisTurn++;
             if (def.Shell.Keywords.Contains(CardKeyword.Ethereal)) state.EtherealCardsPlayedCombat++;
         }
-        var playedWah = state.PredicateEvaluators["wah"](card);
-        var playedCho = state.PredicateEvaluators["cho"](card);
-        var playedKi = state.PredicateEvaluators["ki"](card);
-        var gainedWah = false;
-        var gainedCho = false;
-        var gainedKi = false;
-        if (playedWah)
+        foreach (var melody in gainedMelodies)
         {
-            gainedWah = state.MelodyWahPlayedThisTurn == 0;
-            state.MelodyWahPlayedThisTurn++;
-            if (gainedWah)
-            {
-                DispatchEvent(state, "melody_wah_gained", card, null, playId);
-                DispatchEvent(state, "melody_gained", card, null, playId);
-            }
+            DispatchEvent(state, $"melody_{melody}_gained", card, null, playId);
+            DispatchEvent(state, "melody_gained", card, null, playId);
         }
-        if (playedCho)
-        {
-            gainedCho = state.MelodyChoPlayedThisTurn == 0;
-            state.MelodyChoPlayedThisTurn++;
-            if (gainedCho)
-            {
-                DispatchEvent(state, "melody_cho_gained", card, null, playId);
-                DispatchEvent(state, "melody_gained", card, null, playId);
-            }
-        }
-        if (playedKi)
-        {
-            gainedKi = state.MelodyKiPlayedThisTurn == 0;
-            state.MelodyKiPlayedThisTurn++;
-            if (gainedKi)
-            {
-                DispatchEvent(state, "melody_ki_gained", card, null, playId);
-                DispatchEvent(state, "melody_gained", card, null, playId);
-            }
-        }
-        if ((gainedWah || gainedCho || gainedKi)
-            && !state.AllMelodiesCollectedThisTurn
-            && state.MelodyWahPlayedThisTurn > 0
-            && state.MelodyChoPlayedThisTurn > 0
-            && state.MelodyKiPlayedThisTurn > 0)
-        {
-            state.AllMelodiesCollectedThisTurn = true;
+        if (completedMelodies)
             DispatchEvent(state, "all_melodies_collected", card, null, playId);
-        }
 
         foreach (var hook in state.PostPlayHooks)
             hook.OnAfterCardPlayed(state, card, mode);
@@ -537,7 +547,9 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         // 7. Fire play-related OnEvent listeners (Replays do not re-arm Replay/Nth counters)
         if (mode != PlayMode.Replay)
         {
-            DispatchPlayEvents(state, card, playId);
+            DispatchPlayEvents(state, playId, new ReplaySource(card, selectedEnemy, commit,
+                Convert.ToInt32(frame.Values.GetValueOrDefault(SsaPrelude.EnergyXValue.Name)),
+                Convert.ToInt32(frame.Values.GetValueOrDefault(SsaPrelude.StarXValue.Name))));
             if (state.PredicateEvaluators["soul"](card))
                 DispatchEvent(state, "soul_played", card, null, playId);
             if (def.Shell.Keywords.Contains(CardKeyword.Ethereal))
@@ -584,6 +596,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         }
         finally
         {
+            card.EnergySpentOnActivePlay = previousActivePlayCost;
             if (state.PlayingCards.Count > playingCount)
                 state.PlayingCards.RemoveAt(playingCount);
             _playDepth--;
@@ -629,7 +642,6 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             state.Player.Actor.Powers["no_block"]--;
         foreach (var enemy in state.Enemies)
         {
-            enemy.Powers["dislike_you"] = 0;
             if (enemy.Powers.GetValueOrDefault("debilitate") > 0)
                 enemy.Powers["debilitate"]--;
         }
@@ -665,6 +677,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         state.VoidFormPlaysRemaining = state.RuleAmounts.GetValueOrDefault("regent_void_form");
         state.CardsExhaustedThisTurn = 0;
         state.CardsPlayedThisTurn = 0;
+        state.CompletedPlaysThisTurn = 0;
         state.AttacksPlayedThisTurn = 0;
         state.SkillsPlayedThisTurn = 0;
         state.EnergySpentThisTurn = 0;
@@ -672,17 +685,22 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         state.OstyAttacksThisTurn = 0;
         state.CardsDiscardedThisTurn = 0;
         state.CardsDrawnThisTurn = 0;
+        state.ExtraCardsDrawnThisTurn = 0;
         state.DoomAppliedThisTurn = false;
         state.StatusDrawnThisTurn = false;
         state.HpLossEventsThisTurn = 0;
         state.MelodyWahPlayedThisTurn = 0;
         state.MelodyChoPlayedThisTurn = 0;
         state.MelodyKiPlayedThisTurn = 0;
-        state.AllMelodiesCollectedThisTurn = false;
+        state.HeldMelodies.Clear();
         state.FirstArrowDislodgedThisTurn = false;
         state.PlayedCardsThisTurn.Clear();
+        state.BlockGrantingPlaysThisTurn.Clear();
         foreach (var enemy in state.Enemies)
+        {
             enemy.AttackHitsReceivedThisTurn = 0;
+            enemy.AttackHitsFromOtherPlayersThisTurn = 0;
+        }
         state.TurnDrawLimitRemaining = state.CombatDrawLimitPerTurn;
         state.TurnPlayLimitRemaining = state.CombatPlayLimitPerTurn;
         state.Listeners.RemoveAll(l => l.Lifetime == EventLifetime.UntilEnemyTurnEnd);
@@ -815,6 +833,12 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                         frame.Values[q.Result.Name] = customStat(state, q.Target, cardInst);
                         break;
                     }
+                    if (state.ActorStatQueries.TryGetValue(q.StatId, out var actorStat))
+                    {
+                        var actor = ResolveActors(q.Target, state, frame).FirstOrDefault();
+                        frame.Values[q.Result.Name] = actor is null ? 0 : actorStat(actor);
+                        break;
+                    }
                     frame.Values[q.Result.Name] = cardInst is not null && q.StatId == "base_damage"
                         ? ExtractBaseDamage(cardInst.CurrentCardDefinition.Body)
                         : q.StatId switch
@@ -838,10 +862,10 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                             "doom_applied_this_turn" => state.DoomAppliedThisTurn ? 1 : 0,
                             "enemies_count" => state.Enemies.Count(e => e.IsAlive),
                             "has_any_arrow" => state.Player.GetResource("arrow") > 0 ? 1 : 0,
-                            "has_wah_or_ki" => (state.MelodyWahPlayedThisTurn > 0 || state.MelodyKiPlayedThisTurn > 0) ? 1 : 0,
+                            "has_wah_or_ki" => (state.HeldMelodies.Contains("wah") || state.HeldMelodies.Contains("ki")) ? 1 : 0,
                             "top_of_draw" => (state.Player.Draw.Count > 0 && frame.Values.GetValueOrDefault("%self") is MockCardInstance selfInst && ReferenceEquals(state.Player.Draw[0], selfInst)) ? 1 : 0,
-                            "has_cho_or_ki" => (state.MelodyChoPlayedThisTurn > 0 || state.MelodyKiPlayedThisTurn > 0) ? 1 : 0,
-                            "has_wah_or_cho" => (state.MelodyWahPlayedThisTurn > 0 || state.MelodyChoPlayedThisTurn > 0) ? 1 : 0,
+                            "has_cho_or_ki" => (state.HeldMelodies.Contains("cho") || state.HeldMelodies.Contains("ki")) ? 1 : 0,
+                            "has_wah_or_cho" => (state.HeldMelodies.Contains("wah") || state.HeldMelodies.Contains("cho")) ? 1 : 0,
                             "event_amount" => frame.Values.TryGetValue("%ev_amount", out var eva) ? Convert.ToInt32(eva) : 0,
                             "target_unique_debuffs" => ResolveActors(q.Target, state, frame).FirstOrDefault() is { } tgtAct
                                 ? tgtAct.Powers.Count(kv => kv.Key is "weak" or "vulnerable" or "poison" or "doom" or "debilitate" && kv.Value > 0)
@@ -1092,15 +1116,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     var created = new List<MockCardInstance>(cnt);
                     for (var k = 0; k < cnt; k++)
                     {
-                        var customKw = td?.Category switch
-                        {
-                            DerivedCardCategory.Status => (IReadOnlyList<string>)["status"],
-                            DerivedCardCategory.Curse => ["curse", "status"],
-                            _ => []
-                        };
-                        var dummy = new SsaCard(new CardShell($"tok_{tk.TokenId}", td?.ChineseName ?? tk.TokenId, td?.EnglishSingular ?? tk.TokenId, 0,
-                                td?.IsAttack == true ? CardType.Attack : CardType.Skill, TargetMode.Other, CardRarity.Common, [], customKw),
-                            SsaCard.DefaultEnvironment(TargetMode.Other), SsaRegion.FromOps());
+                        var dummy = BuildMockToken(tk.TokenId, td);
                         var inst = new MockCardInstance(dummy, ZoneId.Play) { Upgraded = tk.Upgraded };
                         created.Add(inst);
                         DispatchEvent(state, "card_generated", inst, null, frame.PlayId);
@@ -1163,8 +1179,10 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                             frame.Values[b.GainedResult.Name] = 0;
                         break;
                     }
+                    var fastenBonus = sourceCardInst is not null && sourceCardInst.CurrentCardDefinition.Shell.Tags?.Contains("Defend", StringComparer.OrdinalIgnoreCase) == true
+                        ? state.Player.Actor.Powers.GetValueOrDefault("fasten") : 0;
                     double rawBlock = b.Props == DamageProps.Powered
-                        ? Math.Max(0, amt + state.Player.Actor.Powers.GetValueOrDefault("dexterity") + state.Player.Actor.Powers.GetValueOrDefault("dexterity_this_turn"))
+                        ? Math.Max(0, amt + fastenBonus + state.Player.Actor.Powers.GetValueOrDefault("dexterity") + state.Player.Actor.Powers.GetValueOrDefault("dexterity_this_turn"))
                         : Math.Max(0, amt);
                     if (rawBlock > 0 && b.Props != DamageProps.Unpowered && state.ActiveRules.Contains("silent_double_block_this_turn"))
                         rawBlock *= 2.0;
@@ -1181,6 +1199,14 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                                 mult += r.PercentDelta / 100.0;
                         }
                         rawBlock *= Math.Max(0.0, mult);
+                    }
+                    if (rawBlock > 0 && b.Props == DamageProps.Powered && sourceCardInst != null)
+                    {
+                        var previous = state.BlockGrantingPlaysThisTurn.Count;
+                        if (state.BlockGrantingPlaysThisTurn.Contains(frame.PlayId)) previous--;
+                        if (previous < state.Player.Actor.Powers.GetValueOrDefault("unmovable"))
+                            rawBlock *= 2;
+                        state.BlockGrantingPlaysThisTurn.Add(frame.PlayId);
                     }
                     var gained = Math.Max(0, (int)Math.Floor(rawBlock));
                     state.Player.Actor.Block += gained;
@@ -1239,7 +1265,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     foreach (var c in cards)
                     {
                         state.MoveCard(c, ZoneId.Exhaust);
-                        state.CardsExhaustedThisTurn++;
+                        state.RecordCardExhausted();
                         DispatchEvent(state, "self_exhausted", c, null, frame.PlayId);
                         DispatchEvent(state, "card_exhausted", c, null, frame.PlayId);
                     }
@@ -1287,12 +1313,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                         }
                         else
                         {
-                            var tokDef = new SsaCard(
-                                new CardShell($"tok_{tc.TokenId}", td?.ChineseName ?? tc.TokenId, td?.EnglishSingular ?? tc.TokenId, 0,
-                                    td?.IsAttack == true ? CardType.Attack : CardType.Skill, TargetMode.Other, CardRarity.Common, [], []),
-                                SsaCard.DefaultEnvironment(TargetMode.Other),
-                                SsaRegion.FromOps());
-                            c.Definition = tokDef;
+                            c.Definition = BuildMockToken(tc.TokenId, td);
                             c.TurnOverrideDefinition = null;
                         }
                         resultCards.Add(c);
@@ -1314,6 +1335,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 case ModifyPowerOp pw:
                 {
                     var amt = EvalInt(pw.Amount, frame);
+                    if (pw is { PowerId: "aim", Target: TargetExpr.PlayerSelf, Amount: IntExpr.Const })
+                        amt += hostCard.RunBonusAim;
                     foreach (var actor in ResolveActors(pw.Target, state, frame))
                     {
                         if (pw.PowerId == "impaled")
@@ -1451,10 +1474,14 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 case ChannelOrbOp ch:
                 {
                     var cnt = EvalInt(ch.Count, frame);
+                    var randomOrbs = ch.OrbId == "random"
+                        ? registry.Orbs.Values.Where(orb => orb.InRandomOrbPool).ToArray()
+                        : null;
+                    if (randomOrbs is { Length: 0 }) break;
                     for (var k = 0; k < cnt; k++)
                     {
-                        var orbId = ch.OrbId == "random"
-                            ? s_randomOrbIds[state.CombatRng.Next(s_randomOrbIds.Length)]
+                        var orbId = randomOrbs is not null
+                            ? randomOrbs[state.CombatRng.Next(randomOrbs.Length)].Id
                             : ch.OrbId;
                         state.Player.Orbs.Add(orbId);
                         state.OrbsChanneledCombat[orbId] = state.OrbsChanneledCombat.GetValueOrDefault(orbId) + 1;
@@ -1531,14 +1558,62 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     break;
                 }
 
+                case AutoPlayFromDrawOp fromDraw:
+                {
+                    var count = EvalInt(fromDraw.Count, frame);
+                    var reserved = new List<MockCardInstance>();
+                    for (var i = 0; i < count; i++)
+                    {
+                        RefillDrawPileIfEmpty(state, frame.PlayId);
+                        if (state.Player.Draw.Count == 0) break;
+                        var next = state.Player.Draw[0];
+                        state.MoveCard(next, ZoneId.Play);
+                        reserved.Add(next);
+                    }
+                    foreach (var next in reserved)
+                    {
+                        if (!state.Player.Actor.IsAlive) break;
+                        if (!CanPlay(state, next, PlayMode.AutoPlay))
+                        {
+                            state.MoveCard(next, fromDraw.ForceExhaust ? ZoneId.Exhaust : ZoneId.Discard);
+                            if (fromDraw.ForceExhaust)
+                            {
+                                state.RecordCardExhausted();
+                                DispatchEvent(state, "self_exhausted", next, null, frame.PlayId);
+                                DispatchEvent(state, "card_exhausted", next, null, frame.PlayId);
+                            }
+                            continue;
+                        }
+                        var enemies = state.Enemies.Where(enemy => enemy.IsAlive).ToArray();
+                        var target = enemies.Length == 0 ? null : enemies[state.CombatRng.Next(enemies.Length)];
+                        PlayCard(state, next, target, PlayMode.AutoPlay, forceExhaust: fromDraw.ForceExhaust);
+                    }
+                    break;
+                }
+
                 case AutoPlayOp au:
                 {
                     var cards = AsCardList(frame.Values[au.CardOrBag.Name]);
                     foreach (var c in cards)
                     {
-                        var tgt = au.Target is not null
-                            ? ResolveActors(au.Target, state, frame).FirstOrDefault(e => e.IsAlive)
-                            : state.Enemies.FirstOrDefault(e => e.IsAlive);
+                        MockActor? tgt = null;
+                        var definition = c.CurrentCardDefinition;
+                        var needsEnemy = definition.Shell.Target == TargetMode.SingleEnemy
+                            || definition.Shell.Target == TargetMode.Other && definition.Body.Operations.Any(SsaOpInspector.UsesSelectedEnemyTarget);
+                        if (needsEnemy)
+                        {
+                            if (au.Target is TargetExpr.RandomEnemy)
+                            {
+                                var candidates = state.Enemies.Where(enemy => enemy.IsAlive).ToArray();
+                                if (candidates.Length > 0) tgt = candidates[state.CombatRng.Next(candidates.Length)];
+                            }
+                            else
+                            {
+                                tgt = au.Target is null ? state.Enemies.FirstOrDefault(enemy => enemy.IsAlive)
+                                    : ResolveActors(au.Target, state, frame).FirstOrDefault(enemy => enemy.IsAlive);
+                            }
+                            if (tgt is null) continue;
+                        }
                         if (_inFlightAutoPlay.Add(c))
                         {
                             try
@@ -1563,9 +1638,12 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     {
                         for (var k = 0; k < times; k++)
                         {
-                            var tgt = state.Enemies.FirstOrDefault(e => e.IsAlive);
+                            var source = frame.Values.GetValueOrDefault("%__replay_source") as ReplaySource;
+                            if (!ReferenceEquals(c, source?.Card)) source = null;
+                            var tgt = source?.Target is { IsAlive: true } original
+                                ? original : state.Enemies.FirstOrDefault(e => e.IsAlive);
                             if (CanPlay(state, c, PlayMode.Replay))
-                                PlayCard(state, c, tgt, PlayMode.Replay);
+                                PlayCard(state, c, tgt, PlayMode.Replay, source?.Payment, source?.EnergyX ?? 0, source?.StarX ?? 0);
                         }
                     }
                     break;
@@ -1626,9 +1704,19 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                         state.Player.Actor.Powers["quietus"] = 0;
                     }
                     if (impaleTgt.Powers.GetValueOrDefault("dislike_you") is > 0 and var dyPct)
+                    {
                         shotMult *= 1.0 + dyPct / 100.0;
+                        impaleTgt.Powers.Remove("dislike_you");
+                    }
                     var effectiveDmg = Math.Max(0, (int)Math.Floor((dmg + aimBonus) * shotMult));
-                    ExecuteDealDamageHits(state, frame, tgtExpr, effectiveDmg, hits, DamageProps.Powered, sa.Result, null);
+                    var aimBonuses = state.NextShotKillAimBonuses.ToArray();
+                    state.NextShotKillAimBonuses.Clear();
+                    var killed = ExecuteDealDamageHits(state, frame, tgtExpr, effectiveDmg, hits, DamageProps.Powered, sa.Result, null);
+                    if (killed)
+                    {
+                        foreach (var (source, bonus) in aimBonuses)
+                            source.RunBonusAim += bonus;
+                    }
                     DispatchEvent(state, "arrow_shot", hostCard, impaleTgt, frame.PlayId);
                     DispatchEvent(state, "enemy_impaled", hostCard, impaleTgt, frame.PlayId);
 
@@ -1650,10 +1738,13 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     {
                         foreach (var tgt in impaledActors)
                         {
-                            state.Player.AddResource("arrow", tgt.EmbeddedArrows);
-                            tgt.EmbeddedArrows = 0;
+                            while (tgt.EmbeddedArrows > 0)
+                            {
+                                tgt.EmbeddedArrows--;
+                                state.Player.AddResource("arrow", 1);
+                                TriggerArrowDislodged(state, hostCard, tgt, frame.PlayId);
+                            }
                             tgt.Powers["impaled"] = 0;
-                            TriggerArrowDislodged(state, hostCard, tgt, frame.PlayId);
                         }
                         if (da.Regions is not null && da.Regions.TryGetValue("follow_up", out var fu))
                         {
@@ -1733,16 +1824,22 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         return yielded;
     }
 
-    private void DispatchPlayEvents(MockCombatState state, MockCardInstance playedCard, int playId)
+    private sealed record ReplaySource(MockCardInstance Card, MockActor? Target, PrePlayCommitSnapshot Payment, int EnergyX, int StarX);
+
+    private void DispatchPlayEvents(MockCombatState state, int playId, ReplaySource source)
     {
         foreach (var kv in state.EventDetectors)
         {
-            if (kv.Value(playedCard))
-                DispatchEvent(state, kv.Key, playedCard, null, playId);
+            if (kv.Value(source.Card))
+                DispatchEvent(state, kv.Key, source.Card, null, playId, 0, source);
         }
     }
 
-    public void DispatchEvent(MockCombatState state, string eventId, MockCardInstance? eventCard, MockActor? eventActor, int sourcePlayId, int eventAmount = 0)
+    public void DispatchEvent(MockCombatState state, string eventId, MockCardInstance? eventCard, MockActor? eventActor, int sourcePlayId, int eventAmount = 0) =>
+        DispatchEvent(state, eventId, eventCard, eventActor, sourcePlayId, eventAmount, null);
+
+    private void DispatchEvent(MockCombatState state, string eventId, MockCardInstance? eventCard, MockActor? eventActor,
+        int sourcePlayId, int eventAmount, ReplaySource? replaySource)
     {
         if (_triggerDepth >= MaximumTriggerDepth)
             throw new InvalidOperationException("Maximum SSA trigger recursion depth exceeded.");
@@ -1765,6 +1862,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     PlayMode.Normal, -1);
                 frame.Values["%all_enemies"] = state.Enemies.Where(e => e.IsAlive).ToList();
                 frame.Values["%ev_amount"] = eventAmount;
+                frame.Values["%__replay_source"] = replaySource;
                 if (eventCard is not null && listener.Body.Parameters.FirstOrDefault(p => p.Type == SsaType.CardRef) is { } cp)
                     frame.Values[cp.Name] = eventCard;
                 if (eventActor is not null && listener.Body.Parameters.FirstOrDefault(p => p.Type == SsaType.Actor) is { } ap)
@@ -1842,7 +1940,19 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         state.Listeners.Add(listener);
     }
 
-    private List<MockCardInstance> DrawCardsInternal(MockCombatState state, int count, int playId)
+    public IReadOnlyList<MockCardInstance> DrawStartingHand(MockCombatState state, int count) =>
+        DrawCardsInternal(state, count, 0, fromHandDraw: true);
+
+    private void RefillDrawPileIfEmpty(MockCombatState state, int playId)
+    {
+        if (state.Player.Draw.Count != 0 || state.Player.Discard.Count == 0) return;
+        var reshuffle = state.Player.Discard.ToArray();
+        state.CombatRng.Shuffle(reshuffle);
+        foreach (var card in reshuffle) state.MoveCard(card, ZoneId.Draw);
+        DispatchEvent(state, "draw_pile_shuffled", null, null, playId);
+    }
+
+    private List<MockCardInstance> DrawCardsInternal(MockCombatState state, int count, int playId, bool fromHandDraw = false)
     {
         if (state.TurnDrawLimitRemaining is <= 0)
             return [];
@@ -1852,12 +1962,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         {
             if (state.TurnDrawLimitRemaining is <= 0)
                 break;
-            if (state.Player.Draw.Count == 0 && state.Player.Discard.Count > 0)
-            {
-                var reshuffle = state.Player.Discard.ToArray();
-                foreach (var rc in reshuffle) state.MoveCard(rc, ZoneId.Draw);
-                DispatchEvent(state, "draw_pile_shuffled", null, null, playId);
-            }
+            RefillDrawPileIfEmpty(state, playId);
             if (state.Player.Draw.Count == 0) break;
             var top = state.Player.Draw[0];
             RegisterCard(state, top);
@@ -1865,6 +1970,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             drawn.Add(top);
             state.CardsDrawnThisCombat++;
             state.CardsDrawnThisTurn++;
+            if (!fromHandDraw) state.ExtraCardsDrawnThisTurn++;
             if (state.TurnDrawLimitRemaining is > 0)
                 state.TurnDrawLimitRemaining--;
             DispatchEvent(state, "self_drawn", top, null, playId);
@@ -1898,6 +2004,26 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         card.Upgraded = true;
     }
 
+    private static SsaCard BuildMockToken(string id, TokenDescriptor? token)
+    {
+        var type = token?.Category switch
+        {
+            DerivedCardCategory.Status => CardType.Status,
+            DerivedCardCategory.Curse => CardType.Curse,
+            _ => token?.IsAttack == true ? CardType.Attack : CardType.Skill
+        };
+        var rarity = type switch
+        {
+            CardType.Status => CardRarity.Status,
+            CardType.Curse => CardRarity.Curse,
+            _ => CardRarity.Common
+        };
+        string[] tags = type switch { CardType.Status => ["status"], CardType.Curse => ["curse"], _ => [] };
+        var shell = new CardShell($"tok_{id}", token?.ChineseName ?? id, token?.EnglishSingular ?? id, 0,
+            type, TargetMode.Other, rarity, [], tags);
+        return new SsaCard(shell, SsaCard.DefaultEnvironment(shell.Target), SsaRegion.FromOps());
+    }
+
     private static void ApplyCardModification(
         MockCardInstance card,
         CardModKind kind,
@@ -1912,10 +2038,11 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         switch (kind)
         {
             case CardModKind.CostDelta:
-                card.EnergyCostModifiers.Add(new(amount, Absolute: false, lifetime));
+                if (lifetime != CardModLifetime.UntilPlayed || !SsaPrelude.HasEnergyCostX(card.CurrentCardDefinition.Prelude))
+                    card.EnergyCostModifiers.Add(new(amount, Absolute: false, lifetime, ExpiresOnPlay: lifetime == CardModLifetime.UntilPlayed));
                 return;
             case CardModKind.SetCost:
-                card.EnergyCostModifiers.Add(new(Math.Max(0, amount), Absolute: true, lifetime));
+                card.EnergyCostModifiers.Add(new(Math.Max(0, amount), Absolute: true, lifetime, ExpiresOnPlay: lifetime == CardModLifetime.UntilPlayed));
                 return;
             case CardModKind.MakeFree:
                 card.EnergyCostModifiers.Add(new(0, Absolute: true, lifetime, ExpiresOnPlay: lifetime == CardModLifetime.ThisTurn));
@@ -1971,7 +2098,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             card.Definition = updated;
     }
 
-    private void ExecuteDealDamageHits(
+    private bool ExecuteDealDamageHits(
         MockCombatState state,
         SsaRuntimeFrame frame,
         TargetExpr targetExpr,
@@ -1984,6 +2111,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         var sourceCardInst = frame.Values.GetValueOrDefault("%self") as MockCardInstance;
         var totalDealt = 0;
         var fatalCount = 0;
+        var killedEligibleEnemy = false;
         for (var h = 0; h < hits; h++)
         {
             var targets = ResolveActors(targetExpr, state, frame);
@@ -1995,6 +2123,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 enemy.Block -= blocked;
                 var hpDmg = dmg - blocked;
                 var actual = enemy.ApplyHpDamage(hpDmg);
+                if (!enemy.IsAlive && enemy != state.Player.Actor && enemy.Powers.GetValueOrDefault("illusion") == 0)
+                    killedEligibleEnemy = true;
                 totalDealt += actual;
                 if (props == DamageProps.Powered)
                     enemy.AttackHitsReceivedThisTurn++;
@@ -2033,6 +2163,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         if (fatalResult is not null)
             frame.Values[fatalResult.Name] = fatalCount;
         frame.Values["%__last_deal_damage_fatal"] = fatalCount;
+        return killedEligibleEnemy;
     }
 
     private void TriggerArrowDislodged(MockCombatState state, MockCardInstance? sourceCard, MockActor target, int playId)
@@ -2043,6 +2174,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             if (bonusEnergy > 0)
                 state.Player.AddResource("energy", bonusEnergy);
         }
+        DispatchEvent(state, "arrow_dislodged", sourceCard, target, playId);
         if (!state.FirstArrowDislodgedThisTurn)
         {
             state.FirstArrowDislodgedThisTurn = true;
@@ -2138,19 +2270,21 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         _ => []
     };
 
-    private static readonly string[] s_randomOrbIds = ["lightning", "frost", "dark", "plasma"];
 
-    private static IReadOnlyList<MockActor> ResolveActors(TargetExpr target, MockCombatState state, SsaRuntimeFrame frame) => target switch
+    private static IReadOnlyList<MockActor> ResolveActors(TargetExpr target, MockCombatState state, SsaRuntimeFrame frame) =>
+        ResolveActors(target, state, frame.Values);
+
+    private static IReadOnlyList<MockActor> ResolveActors(TargetExpr target, MockCombatState state, IReadOnlyDictionary<string, object?> values) => target switch
     {
         TargetExpr.PlayerSelf => [state.Player.Actor],
-        TargetExpr.SelectedEnemy se => frame.Values[se.EnemyVar.Name] is MockActor a ? [a] : [],
+        TargetExpr.SelectedEnemy se => values.GetValueOrDefault(se.EnemyVar.Name) is MockActor a ? [a] : [],
         TargetExpr.AllEnemies => state.Enemies.Where(e => e.IsAlive).ToList(),
         TargetExpr.AllOtherEnemies aoe => state.Enemies
-            .Where(e => e.IsAlive && !ReferenceEquals(e, frame.Values.GetValueOrDefault(aoe.ExcludedEnemyVar.Name) as MockActor))
+            .Where(e => e.IsAlive && !ReferenceEquals(e, values.GetValueOrDefault(aoe.ExcludedEnemyVar.Name) as MockActor))
             .ToList(),
         TargetExpr.RandomEnemy => state.Enemies.FirstOrDefault(e => e.IsAlive) is { } r ? [r] : [],
         TargetExpr.LowestHpEnemy => state.Enemies.Where(e => e.IsAlive).OrderBy(e => e.Hp).FirstOrDefault() is { } low ? [low] : [],
-        TargetExpr.BoundActor ba => frame.Values[ba.ActorVar.Name] is MockActor b ? [b] : [],
+        TargetExpr.BoundActor ba => values.GetValueOrDefault(ba.ActorVar.Name) is MockActor b ? [b] : [],
         _ => []
     };
 
@@ -2228,7 +2362,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         }
 
         double outMult = target.Powers.GetValueOrDefault("vulnerable") > 0
-            ? (target.Powers.GetValueOrDefault("debilitate") > 0 ? 2.0 : 1.5)
+            ? (target.Powers.GetValueOrDefault("debilitate") > 0 ? 2.0 : 1.5) + source.Powers.GetValueOrDefault("cruelty") / 100.0
             : 1.0;
         if (sourceCard is not null
             && target.Powers.GetValueOrDefault("impaled") > 0
@@ -2253,6 +2387,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             if (r.Side == DamageSide.Outgoing && MatchesActorCondition(target, r.ActorConditionId))
                 outMult += r.PercentDelta / 100.0;
         }
+        if (sourceCard is not null && target.Powers.GetValueOrDefault("weak") > 0)
+            outMult *= 1.0 + source.Powers.GetValueOrDefault("tracking") / 100.0;
         d *= Math.Max(0.0, outMult);
 
         if (source.Powers.GetValueOrDefault("weak") > 0) d *= 0.75;
@@ -2283,6 +2419,9 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     var p = e.Powers.GetValueOrDefault("poison");
                     if (p > 0) e.ApplyHpDamage(p);
                 }
+                break;
+            case "lose_all_melodies":
+                state.HeldMelodies.Clear();
                 break;
             case "end_turn":
                 state.EndTurnRequested = true;
@@ -2495,6 +2634,10 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             case "fool_if_dislodged_energy":
             case "fool_show_off_scaling":
             case "lose_orb_slots":
+                break;
+            case "next_shot_kill_grants_run_aim":
+                if (amt > 0)
+                    state.NextShotKillAimBonuses[hostCard] = state.NextShotKillAimBonuses.GetValueOrDefault(hostCard) + amt;
                 break;
         }
     }

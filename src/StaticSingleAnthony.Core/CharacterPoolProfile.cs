@@ -29,6 +29,8 @@ public sealed record CharacterPoolProfile(
     CharacterFrequencyConfig? Frequency = null)
 {
     public int TotalCards => Quotas.Sum(q => q.Total);
+    /// <summary>Includes fixed and X Star costs in this character's regular shell plan.</summary>
+    public bool UsesStarCosts { get; init; }
 
     public static CharacterPoolProfile Ironclad { get; } = new("ironclad",
     [
@@ -280,7 +282,7 @@ public sealed record CharacterPoolProfile(
         {
             ["retain"] = 1.8, ["exhaust"] = 0.8, ["ethereal"] = 0.4, ["innate"] = 0.4
         }
-    });
+    }) { UsesStarCosts = true };
 
     public static CharacterPoolProfile Fool { get; } = new("fool",
     [
@@ -407,8 +409,7 @@ public sealed record CharacterPoolProfile(
             charHash = (charHash ^ ch) * 16777619u;
         var rng = new Random(seed ^ unchecked((int)charHash));
         var plan = new List<ShellSpec>(TotalCards);
-        var isRegent = string.Equals(CharacterId, "regent", StringComparison.OrdinalIgnoreCase);
-        var allowStars = isRegent || freedomMode == SynthesisFreedomMode.FreeChaos;
+        var allowStars = UsesStarCosts || freedomMode == SynthesisFreedomMode.FreeChaos;
 
         foreach (var q in Quotas)
         {
@@ -419,21 +420,20 @@ public sealed record CharacterPoolProfile(
 
             while (a > 0 || s > 0 || p > 0)
             {
-                if (a > 0) { plan.Add(BuildSpec(q.Rarity, CardType.Attack, index++, rng, isRegent, allowStars)); a--; }
-                if (s > 0) { plan.Add(BuildSpec(q.Rarity, CardType.Skill,  index++, rng, isRegent, allowStars)); s--; }
-                if (p > 0) { plan.Add(BuildSpec(q.Rarity, CardType.Power,  index++, rng, isRegent, allowStars)); p--; }
+                if (a > 0) { plan.Add(BuildSpec(q.Rarity, CardType.Attack, index++, rng, allowStars)); a--; }
+                if (s > 0) { plan.Add(BuildSpec(q.Rarity, CardType.Skill,  index++, rng, allowStars)); s--; }
+                if (p > 0) { plan.Add(BuildSpec(q.Rarity, CardType.Power,  index++, rng, allowStars)); p--; }
             }
         }
 
         return plan;
     }
 
-    private static ShellSpec BuildSpec(
+    private ShellSpec BuildSpec(
         CardRarity rarity,
         CardType type,
         int index,
         Random rng,
-        bool isRegent,
         bool allowStars)
     {
         if (type != CardType.Power && rarity is CardRarity.Uncommon or CardRarity.Rare && rng.Next(100) < 3)
@@ -449,7 +449,7 @@ public sealed record CharacterPoolProfile(
 
         // Vanilla Regent assigns Star costs to ~30-35% of Attacks/Skills and occasional Powers;
         // FreeChaos shares Star costs across all characters at ~12-16% so Energy and Stars coexist cleanly.
-        var starProb = isRegent
+        var starProb = UsesStarCosts
             ? (type == CardType.Power ? 0.14 : rarity >= CardRarity.Rare ? 0.36 : 0.30)
             : (type == CardType.Power ? 0.08 : rarity >= CardRarity.Rare ? 0.18 : 0.14);
         if (rng.NextDouble() < starProb)

@@ -184,18 +184,19 @@ public sealed class SsaFrequencyTracker
         string? characterId = null,
         CharacterFrequencyConfig? frequencyConfig = null)
     {
-        var entries = new List<SsaCorpusEntry>();
-        foreach (var card in cards)
-        {
-            var tokens = new HashSet<string>(StringComparer.Ordinal);
-            var events = new HashSet<string>(StringComparer.Ordinal);
-            var preds = new HashSet<string>(StringComparer.Ordinal);
-            var pattern = ClassifyCardPattern(card, tokens, events, preds);
-            entries.Add(new SsaCorpusEntry(card.Shell.Id, card.Shell.Rarity, card.Shell.Type, pattern,
-                tokens.ToArray(), events.ToArray(), preds.ToArray()));
-        }
+        var entries = cards.Select(DescribeCard).ToList();
         if (extraCorpus is not null) entries.AddRange(extraCorpus);
         return new SsaFrequencyTracker(entries, registry, characterId, frequencyConfig);
+    }
+
+    private static SsaCorpusEntry DescribeCard(SsaCard card)
+    {
+        var tokens = new HashSet<string>(StringComparer.Ordinal);
+        var events = new HashSet<string>(StringComparer.Ordinal);
+        var preds = new HashSet<string>(StringComparer.Ordinal);
+        var pattern = ClassifyCardPattern(card, tokens, events, preds);
+        return new SsaCorpusEntry(card.Shell.Id, card.Shell.Rarity, card.Shell.Type, pattern,
+            tokens.ToArray(), events.ToArray(), preds.ToArray());
     }
 
     private static SsaPatternKind ClassifyCardPattern(
@@ -207,7 +208,7 @@ public sealed class SsaFrequencyTracker
         var hasEvent = false;
         var hasForEachExhaust = false;
         var hasIf = false;
-        var hasRatioOrRepeat = SsaPrelude.HasEnergyCostX(card.Prelude);
+        var hasRatioOrRepeat = SsaPrelude.HasEnergyCostX(card.Prelude) || SsaPrelude.HasStarCostX(card.Prelude);
 
         void Walk(SsaRegion region)
         {
@@ -245,20 +246,5 @@ public sealed class SsaFrequencyTracker
     }
 
     public static IReadOnlyList<SsaCorpusEntry> BuildDefaultSeedCorpus() =>
-    [
-        new("Ironclad/Bash", CardRarity.Basic, CardType.Attack, SsaPatternKind.Direct, [], [], []),
-        new("Ironclad/BodySlam", CardRarity.Common, CardType.Attack, SsaPatternKind.Direct, [], [], []),
-        new("Ironclad/Anger", CardRarity.Common, CardType.Attack, SsaPatternKind.Direct, [], [], []),
-        new("Silent/Acrobatics", CardRarity.Uncommon, CardType.Skill, SsaPatternKind.Direct, [], [], []),
-        new("Silent/CorrosiveWave", CardRarity.Rare, CardType.Skill, SsaPatternKind.EventTrigger, [], ["card_drawn"], []),
-        new("Ironclad/Rage", CardRarity.Uncommon, CardType.Skill, SsaPatternKind.EventTrigger, [], ["card_played"], ["attack"]),
-        new("Defect/Hailstorm", CardRarity.Uncommon, CardType.Power, SsaPatternKind.EventTrigger, [], ["turn_end"], []),
-        new("Ironclad/Juggling", CardRarity.Uncommon, CardType.Power, SsaPatternKind.EventTrigger, [], ["card_played"], ["attack"]),
-        new("Defect/Tempest", CardRarity.Uncommon, CardType.Skill, SsaPatternKind.RepeatOrRatio, [], [], []),
-        new("Silent/BladeDance", CardRarity.Common, CardType.Skill, SsaPatternKind.Direct, ["shiv"], [], []),
-        new("LexNinja/Comet", CardRarity.Uncommon, CardType.Skill, SsaPatternKind.ResourceIfElse, [], [], []),
-        new("LexNinja/PastGone", CardRarity.Rare, CardType.Skill, SsaPatternKind.ExhaustForEach, [], [], ["any"]),
-        new("LexNinja/LanBladeCutting", CardRarity.Uncommon, CardType.Power, SsaPatternKind.EventTrigger, ["lan_blade"], ["card_played"], ["blade_school"]),
-        new("LexNinja/HeavenCross", CardRarity.Rare, CardType.Skill, SsaPatternKind.EventTrigger, [], ["card_played"], []),
-    ];
+        VanillaCatalogRegistry.SynthesisEntries.Select(entry => DescribeCard(entry.Card)).ToArray();
 }

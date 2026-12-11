@@ -23,6 +23,7 @@ public static partial class SsaCardDescriptionFormatter
 
     private static readonly string[] CoreChineseKeywords =
     [
+        "抽牌堆", "弃牌堆", "消耗牌堆", "手牌",
         "不能被打出", "拨出箭矢", "拔出箭矢",
         "格挡", "消耗", "保留", "虚无", "固有", "奇巧", "永恒",
         "充能", "激发", "重放", "重打", "召唤", "发射", "箭矢", "斩杀", "锻造",
@@ -33,6 +34,7 @@ public static partial class SsaCardDescriptionFormatter
 
     private static readonly string[] CoreEnglishKeywords =
     [
+        "Draw Pile", "Discard Pile", "Exhaust Pile", "Hand",
         "Unplayable",
         "Exhausted", "Exhausts", "Exhaust",
         "Channeled", "Channels", "Channel",
@@ -46,10 +48,10 @@ public static partial class SsaCardDescriptionFormatter
         "Energy", "Stars", "Star"
     ];
 
-    [GeneratedRegex(@"获得(?<open>\[green\])?(?<num>\d+)(?<close>\[/green\])?点(?:\[gold\])?能量(?:\[/gold\])?", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?<verb>获得)(?<open>\[green\])?(?<num>\d+)(?<close>\[/green\])?点(?:\[gold\])?能量(?:\[/gold\])?", RegexOptions.CultureInvariant)]
     private static partial Regex ChineseEnergyRegex();
 
-    [GeneratedRegex(@"Gain (?<open>\[green\])?(?<num>\d+)(?<close>\[/green\])? (?:\[gold\])?Energy(?![A-Za-z0-9_])(?:\[/gold\])?", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?<verb>[Gg]ain )(?<open>\[green\])?(?<num>\d+)(?<close>\[/green\])? (?:\[gold\])?Energy(?![A-Za-z0-9_])(?:\[/gold\])?", RegexOptions.CultureInvariant)]
     private static partial Regex EnglishEnergyRegex();
 
     private const string ProtectedSpanPattern = @"\[(?<style>gold|green|red|purple|img)\].*?\[/\k<style>\]|\[[^\]]+\]|\{[^}]+\}";
@@ -94,15 +96,14 @@ public static partial class SsaCardDescriptionFormatter
 
         if (formatEnergyIcons)
         {
-            text = chinese
-                ? ChineseEnergyRegex().Replace(text, m =>
-                    m.Groups["open"].Success && m.Groups["close"].Success
-                        ? $"获得[green]{{energyPrefix:energyIcons({m.Groups["num"].Value})}}[/green]"
-                        : $"获得{{energyPrefix:energyIcons({m.Groups["num"].Value})}}")
-                : EnglishEnergyRegex().Replace(text, m =>
-                    m.Groups["open"].Success && m.Groups["close"].Success
-                        ? $"Gain [green]{{energyPrefix:energyIcons({m.Groups["num"].Value})}}[/green]"
-                        : $"Gain {{energyPrefix:energyIcons({m.Groups["num"].Value})}}");
+            var energy = chinese ? ChineseEnergyRegex() : EnglishEnergyRegex();
+            text = energy.Replace(text, m =>
+            {
+                var icons = $"{{energyPrefix:energyIcons({m.Groups["num"].Value})}}";
+                if (m.Groups["open"].Success && m.Groups["close"].Success)
+                    icons = $"[green]{icons}[/green]";
+                return m.Groups["verb"].Value + icons;
+            });
         }
 
         return ApplyKeywordHighlights(text, registry, chinese);

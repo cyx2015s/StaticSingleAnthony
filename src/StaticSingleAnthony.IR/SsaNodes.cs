@@ -53,6 +53,7 @@ public sealed record SsaRegion(
 [JsonDerivedType(typeof(ChannelOrbOp), "channel_orb")]
 [JsonDerivedType(typeof(EvokeOrbOp), "evoke_orb")]
 [JsonDerivedType(typeof(TriggerOrbPassiveOp), "trigger_orb_passive")]
+[JsonDerivedType(typeof(AutoPlayFromDrawOp), "auto_play_from_draw")]
 [JsonDerivedType(typeof(AutoPlayOp), "auto_play")]
 [JsonDerivedType(typeof(ApplyRuleOp), "apply_rule")]
 [JsonDerivedType(typeof(ModifyCardCostRuleOp), "modify_card_cost_rule")]
@@ -442,6 +443,12 @@ public sealed record TriggerOrbPassiveOp(string ScopeId, IntExpr Times, TargetEx
     }
 }
 
+/// <summary>Reserve the top cards from the draw pile, reshuffling as needed, then automatically play them in order.</summary>
+public sealed record AutoPlayFromDrawOp(IntExpr Count, bool ForceExhaust = false) : SsaOp
+{
+    public override IEnumerable<SsaValue> ReferencedValues() => Ref(Count);
+}
+
 public sealed record AutoPlayOp(SsaValue CardOrBag, TargetExpr? Target = null) : SsaOp
 {
     public override IEnumerable<SsaValue> ReferencedValues()
@@ -736,7 +743,7 @@ public sealed record SsaCard(
             new("%all_enemies", SsaType.EnemyGroup),
             new("%self", SsaType.CardRef)
         };
-        if (target == TargetMode.SingleEnemy) list.Add(new("%target", SsaType.Actor));
+        if (target is TargetMode.SingleEnemy or TargetMode.AnyAlly) list.Add(new("%target", SsaType.Actor));
         // NOTE: Prelude binds %x_energy and %x_star via SpendAllResourceOp/IfOp, so omit them from EnvParameters
         // to preserve strict SSA single-assignment when combined with SsaPrelude.FromShell(shell).
         if (prePlayCosts is not null)

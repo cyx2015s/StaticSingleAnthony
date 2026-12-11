@@ -186,6 +186,7 @@ public static class SsaSemanticMatcher
         MoveCardsOp mv => ($"move:{mv.ExplicitSource}->{mv.Destination}", "move", 680),
         UpgradeCardsOp => ("upgrade", "upgrade", 650),
         CloneCardOp => ("clone", "clone", 670),
+        AutoPlayFromDrawOp => ("auto_play_from_draw", "play", 860),
         AutoPlayOp => ("auto_play", "play", 860),
         ReplayCardOp => ("replay", "play", 840),
         ModifyCardOp mc => ($"mod_card:{mc.Kind}:{mc.Lifetime}", "modify_card", 540),

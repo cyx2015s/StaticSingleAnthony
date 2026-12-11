@@ -74,7 +74,18 @@ public sealed record SsaEnchantRuntime(
 public sealed record SsaOrbRuntime(
     Func<PlayerChoiceContext, Player, Task> ChannelAsync,
     Func<Player, bool>? HasOrb = null,
-    Func<IHoverTip>? HoverTipFactory = null);
+    Func<IHoverTip>? HoverTipFactory = null)
+{
+    /// <summary>Matches an individual orb for type-specific passive effects and queries.</summary>
+    public Func<OrbModel, bool>? MatchesOrb { get; init; }
+    public bool AcceptsPassiveTarget { get; init; }
+
+    internal static SsaOrbRuntime ForModel<TOrb>() where TOrb : OrbModel =>
+        new((context, owner) => OrbCmd.Channel<TOrb>(context, owner),
+            owner => owner.PlayerCombatState?.OrbQueue.Orbs.Any(orb => orb is TOrb) == true,
+            () => MegaCrit.Sts2.Core.HoverTips.HoverTipFactory.FromOrb<TOrb>())
+        { MatchesOrb = orb => orb is TOrb };
+}
 
 /// <summary>Runtime STS2 mapping for a custom keyword tag, keyword flag, hover tip, and card predicate.</summary>
 public sealed record SsaCustomKeywordRuntime(
@@ -257,13 +268,7 @@ public static class SsaCharacterModApi
     public static void RegisterOrb<TOrb>(
         string orbId,
         OrbDescriptor? descriptor = null) where TOrb : OrbModel =>
-        RegisterOrbRuntime(
-            orbId,
-            new SsaOrbRuntime(
-                (choiceContext, owner) => OrbCmd.Channel<TOrb>(choiceContext, owner),
-                owner => owner.PlayerCombatState?.OrbQueue.Orbs.Any(o => o is TOrb) == true,
-                () => HoverTipFactory.FromOrb<TOrb>()),
-            descriptor);
+        RegisterOrbRuntime(orbId, SsaOrbRuntime.ForModel<TOrb>(), descriptor);
 
     /// <summary>Registers a live STS2 card predicate matcher (and optional hover-tip factory) for a predicate id.</summary>
     public static void RegisterPredicateMatcher(

@@ -16,6 +16,10 @@ public static class SsaModBootstrap
         _initialized = true;
 
         SsaModSettings.EnsureLoaded();
+        SsaCharacterModApi.RegisterPower<MegaCrit.Sts2.Core.Models.Powers.CrueltyPower>("cruelty");
+        SsaCharacterModApi.RegisterPower<MegaCrit.Sts2.Core.Models.Powers.TrackingPower>("tracking");
+        SsaCharacterModApi.RegisterPower<MegaCrit.Sts2.Core.Models.Powers.UnmovablePower>("unmovable");
+        SsaCharacterModApi.RegisterPower<MegaCrit.Sts2.Core.Models.Powers.FastenPower>("fasten");
         SsaRunManager.InitializeDefaults();
         SsaRitsuLibSettingsBridge.TryRegister();
 

@@ -16,6 +16,16 @@ internal static class VanillaCatalogBuilder
     internal static IntExpr V(SsaValue val) => new IntExpr.Var(val);
     internal static SsaValue Val(string name, SsaType type) => new(name, type);
 
+    internal static SsaRegion CostLessPerCount(string counterId)
+    {
+        var count = Val("%discount_count", SsaType.Int);
+        var hasDiscount = Val("%has_discount", SsaType.Bool);
+        var delta = Val("%cost_delta", SsaType.Int);
+        return SsaRegion.FromOps(new QueryCounterOp(counterId, count),
+            new CompareIntOp(V(count), CompareOp.GreaterThan, C(0, false), hasDiscount),
+            new SubIntOp(C(0, false), V(count), delta), new ConditionalCostModOp(hasDiscount, V(delta)));
+    }
+
     internal static SsaCard MakeCard(
         string characterPrefix,
         string id,
@@ -47,7 +57,7 @@ internal static class VanillaCatalogBuilder
             StarCost: starCost,
             HasStarCostX: hasStarCostX,
             HasEnergyCostX: hasCostX,
-            PortraitSourceId: id);
+            PortraitSourceId: id) { Tags = VanillaCardTags.For(id) };
         var env = SsaCard.DefaultEnvironment(target, hasCostX, hasStarCostX);
         var tgtExpr = target == TargetMode.SingleEnemy
             ? (TargetExpr)new TargetExpr.SelectedEnemy(env.First(v => v.Name == "%target"))
@@ -75,8 +85,18 @@ internal static class VanillaCatalogBuilder
     internal static SsaCard MakePower(
         string prefix, string id, string zh, string en, int cost, CardRarity rarity,
         Func<SsaRegion> buildBody, CardKeyword[]? keywords = null, int starCost = -1, bool hasStarCostX = false) =>
-        MakeCard(prefix, id, zh, en, cost, CardType.Power, rarity, TargetMode.Other, _ => buildBody(),
+        MakeCard(prefix, id, zh, en, cost, CardType.Power, rarity, TargetMode.Self, _ => buildBody(),
             keywords, starCost: starCost, hasStarCostX: hasStarCostX);
+
+    internal static SsaRegion TransformInto(bool upgraded, string tokenId, SsaValue selected, params SsaOp[] selection)
+    {
+        if (!upgraded)
+            return SsaRegion.FromOps([.. selection, new TransformCardsOp(selected, tokenId)]);
+
+        var transformed = Val("%transformed", SsaType.CardBag);
+        return SsaRegion.FromOps([.. selection, new TransformCardsOp(selected, tokenId, transformed),
+            new UpgradeCardsOp(transformed)]);
+    }
 
     internal static OnEventOp GuardCardEvent(
         string eventId,

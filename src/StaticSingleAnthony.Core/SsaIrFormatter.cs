@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text;
 using StaticSingleAnthony.IR;
 
 namespace StaticSingleAnthony.Core;
@@ -110,6 +109,11 @@ public static class SsaIrFormatter
 
                 default:
                     lines.Add($"{indent}{FormatSingleOp(op)}");
+                    foreach (var (name, child) in op.ChildRegions())
+                    {
+                        lines.Add($"{indent}  {name}:");
+                        AppendRegionLines(child, indent + "    ", lines);
+                    }
                     break;
             }
         }
@@ -117,7 +121,8 @@ public static class SsaIrFormatter
 
     private static string FormatSingleOp(SsaOp op)
     {
-        var prefix = op.Output is { } o ? $"{o.Name} = " : "";
+        var outputs = string.Join(", ", op.DefinedValues().Select(v => v.Name));
+        var prefix = outputs.Length == 0 ? "" : $"{outputs} = ";
         return op switch
         {
             QueryStatOp qs => $"{prefix}QueryStat({FmtTarget(qs.Target)}, {qs.StatId})",
@@ -133,8 +138,8 @@ public static class SsaIrFormatter
             SelectCardsOp sc => $"{prefix}Select({sc.Zone}, {sc.Mode} {FmtInt(sc.Count)}, {sc.PredicateId})",
             SampleZoneOp sz => $"{prefix}SampleZone({sz.Zone}, {FmtInt(sz.Count)}, {sz.PredicateId})",
             PeekZoneOp pz => $"{prefix}Peek({pz.Zone}.{pz.Edge}, {FmtInt(pz.Count)})",
-            SamplePoolOp sp => $"{prefix}SamplePool({sp.PoolId}, {FmtInt(sp.Count)}, {sp.PredicateId})",
-            SelectFromBagOp sfb => $"{prefix}SelectFrom({sfb.SourceBag.Name}, {FmtInt(sfb.Count)})",
+            SamplePoolOp sp => $"{prefix}SamplePool({sp.PoolId}, {FmtInt(sp.Count)}, {sp.PredicateId}{(sp.Upgraded ? ", upgraded" : "")})",
+            SelectFromBagOp sfb => $"{prefix}SelectFrom({sfb.SourceBag.Name}, {(sfb.CanSkip ? "up to " : "")}{FmtInt(sfb.Count)})",
             InstantiateTokenOp tk => $"{prefix}Token({tk.TokenId}{(tk.Upgraded ? "+" : "")}{(tk.EnchantId is not null ? $"@{tk.EnchantId}" : "")}, {FmtInt(tk.Count)})",
             CloneCardOp cl => $"{prefix}Clone({cl.SourceCardOrBag.Name}, {FmtInt(cl.Copies)})",
             CheckCardOp chk => $"{prefix}CheckCard({chk.Card.Name}, {chk.PredicateId})",
@@ -147,17 +152,20 @@ public static class SsaIrFormatter
             ExhaustCardsOp ex => $"{prefix}Exhaust({ex.Cards.Name})",
             MoveCardsOp mv => $"Move({mv.Cards.Name} -> {mv.Destination}{(mv.DestinationPosition is not null ? $".{mv.DestinationPosition}" : "")})",
             UpgradeCardsOp up => $"Upgrade({up.Cards.Name})",
-            TransformCardsOp tr => $"{prefix}Transform({tr.Cards.Name} -> {tr.TokenId})",
+            TransformCardsOp tr => $"{prefix}Transform({tr.Cards.Name} -> {tr.TargetCardOrBag?.Name ?? tr.TokenId})",
             ModifyCardOp mc => $"ModCard({mc.CardOrBag.Name}, {mc.Kind}={FmtInt(mc.Amount)}, {mc.Lifetime})",
             ConditionalCostModOp ccm => $"CondCostMod({ccm.Condition.Name}, {(ccm.SetAbsolute ? "set" : "delta")}={FmtInt(ccm.Amount)})",
             ModifyPowerOp mp => $"ModPower({FmtTarget(mp.Target)}, {mp.PowerId}, {FmtInt(mp.Amount)})",
             GainResourceOp gr => $"GainRes({gr.ResourceId}, {FmtInt(gr.Amount)})",
             SpendResourceOp sr => $"{prefix}SpendRes({sr.ResourceId}, {FmtInt(sr.Amount)})",
+            SpendAllResourceOp all => $"{prefix}SpendAll({all.ResourceId})",
+            RequireResourceOp req => $"{prefix}CanSpend({req.ResourceId}, {FmtInt(req.Amount)})",
             TrySpendResourceOp tsr => $"{prefix}TrySpend({tsr.ResourceId}, {FmtInt(tsr.Amount)})",
             ChannelOrbOp ch => $"Channel({ch.OrbId}, {FmtInt(ch.Count)})",
             EvokeOrbOp ev => $"Evoke({ev.ScopeId}, {FmtInt(ev.Times)})",
-            TriggerOrbPassiveOp trp => $"OrbPassive({trp.ScopeId}, {FmtInt(trp.Times)})",
-            AutoPlayOp au => $"AutoPlay({au.CardOrBag.Name})",
+            TriggerOrbPassiveOp trp => $"OrbPassive({trp.ScopeId}, {FmtInt(trp.Times)}{TargetArgument(trp.Target)})",
+            AutoPlayFromDrawOp draw => $"AutoPlayFromDraw({FmtInt(draw.Count)}{(draw.ForceExhaust ? ", Exhaust" : "")})",
+            AutoPlayOp au => $"AutoPlay({au.CardOrBag.Name}{TargetArgument(au.Target)})",
             ReplayCardOp rp => $"Replay({rp.CardOrBag.Name}, +{FmtInt(rp.ExtraTimes)})",
             ApplyRuleOp ar => $"Rule({ar.RuleId}{(ar.Amount is not null ? $", {FmtInt(ar.Amount)}" : "")})",
             ModifyCardCostRuleOp mcr => $"CostRule({mcr.PredicateId}={FmtInt(mcr.NewCost)}, {mcr.Lifetime}{(mcr.MaxCount is not null ? $", n={FmtInt(mcr.MaxCount)}" : "")})",
@@ -168,23 +176,30 @@ public static class SsaIrFormatter
             WriteStateOp ws => $"WriteState({ws.SlotName}, {FmtInt(ws.Value)})",
             RemoveSelfPowerOp => "RemoveSelfPower()",
             RequireGateOp rg => $"Require({rg.Condition.Name})",
+            QueryPlayFlagOp flag => $"{prefix}PlayFlag({flag.Flag})",
+            BoolConstOp constant => $"{prefix}{(constant.Value ? "true" : "false")}",
+            YieldOp yield => $"Yield({yield.Value.Name})",
             BoolCombineOp bc => $"{prefix}Bool({bc.Kind}, {bc.Left.Name}{(bc.Right is not null ? $", {bc.Right.Name}" : "")})",
-            CallSnippetOp cs => $"{prefix}Snippet({cs.Namespace}:{cs.Opcode})",
-            CustomOp cu => FormatCustomOp(prefix, cu),
+            CallSnippetOp cs => $"{prefix}{cs.Namespace}:{cs.Opcode}({Arguments(cs.SymbolArgs, cs.IntArgs, cs.ValueArgs)})",
+            CustomOp cu => $"{prefix}{cu.Namespace}:{cu.Opcode}({Arguments(cu.SymbolArgs, cu.IntArgs, cu.ValueArgs, cu.TargetArgs)})",
             _ => $"{prefix}{op.GetType().Name}"
         };
     }
 
-    private static string FormatCustomOp(string prefix, CustomOp cu)
+    private static string Arguments(
+        IReadOnlyDictionary<string, string> symbols,
+        IReadOnlyDictionary<string, IntExpr> ints,
+        IReadOnlyDictionary<string, SsaValue> values,
+        IReadOnlyDictionary<string, TargetExpr>? targets = null)
     {
-        var sb = new StringBuilder();
-        sb.Append(prefix).Append(cu.Namespace).Append(':').Append(cu.Opcode).Append('(');
-        var parts = new List<string>();
-        foreach (var kv in cu.SymbolArgs) parts.Add($"{kv.Key}={kv.Value}");
-        foreach (var kv in cu.IntArgs) parts.Add($"{kv.Key}={FmtInt(kv.Value)}");
-        sb.Append(string.Join(", ", parts)).Append(')');
-        return sb.ToString();
+        var parts = symbols.Select(p => $"{p.Key}={p.Value}")
+            .Concat(ints.Select(p => $"{p.Key}={FmtInt(p.Value)}"))
+            .Concat(values.Select(p => $"{p.Key}={p.Value.Name}"));
+        if (targets is not null) parts = parts.Concat(targets.Select(p => $"{p.Key}={FmtTarget(p.Value)}"));
+        return string.Join(", ", parts);
     }
+
+    private static string TargetArgument(TargetExpr? target) => target is null ? "" : $", target={FmtTarget(target)}";
 
     private static string FmtInt(IntExpr? expr) => expr switch
     {
@@ -198,7 +213,7 @@ public static class SsaIrFormatter
     private static string FmtTarget(TargetExpr tgt) => tgt switch
     {
         TargetExpr.PlayerSelf => "Self",
-        TargetExpr.SelectedEnemy => "%target",
+        TargetExpr.SelectedEnemy enemy => enemy.EnemyVar.Name,
         TargetExpr.RandomEnemy => "RandomEnemy",
         TargetExpr.LowestHpEnemy => "LowestHp",
         TargetExpr.AllEnemies => "AllEnemies",

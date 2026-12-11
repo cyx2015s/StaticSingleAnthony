@@ -81,36 +81,37 @@ public sealed class SsaSynthesizer(
 
     private SsaUpgradeDiffModel BuildDefaultUpgradeDiff(IEnumerable<SsaCard> cards)
     {
-        var model = SsaUpgradeDiffModel.LearnFromCorpus(cards, _upgrader);
-        if (_supplementUpgradePairs is { Count: > 0 })
-            model.IngestPairs(_supplementUpgradePairs);
+        var reviewed = new Dictionary<string, (SsaCard Base, SsaCard Upgraded)>(StringComparer.Ordinal);
+        foreach (var pair in _supplementUpgradePairs ?? [])
+            reviewed[pair.Base.Shell.Id] = pair;
+        var unreviewed = new List<SsaCard>();
+        foreach (var card in cards)
+        {
+            if (reviewed.ContainsKey(card.Shell.Id)) continue;
+            if (VanillaCatalogRegistry.TryGetReviewedUpgrade(card, out var upgraded))
+                reviewed.Add(card.Shell.Id, (card, upgraded));
+            else
+                unreviewed.Add(card);
+        }
+        var model = SsaUpgradeDiffModel.LearnFromCorpus(unreviewed, _upgrader);
+        model.IngestPairs(reviewed.Values);
         return model;
     }
     private double _activeTemperature = 1.0;
     private string? _overrideCharacterId;
     private string? EffectiveCharacterId => _overrideCharacterId ?? characterId;
 
-    private static readonly Lazy<IReadOnlyList<SsaCard>> AllVanillaCardsCache = new(() =>
-        IroncladCatalog.BuildAll()
-            .Concat(SilentCatalog.BuildAll())
-            .Concat(DefectCatalog.BuildAll())
-            .Concat(NecrobinderCatalog.BuildAll())
-            .Concat(RegentCatalog.BuildAll())
-            .Concat(FoolCatalog.BuildAll())
-            .Concat(ColorlessCatalog.BuildAll())
-            .ToArray());
-
-    private static IReadOnlyList<SsaCard> GetVanillaCatalogForCharacter(string? charId) => charId?.ToLowerInvariant() switch
+    private IReadOnlyList<SsaCard> GetReferenceCards(SynthesisFreedomMode mode, out string? strictCharacterId)
     {
-        "ironclad" => IroncladCatalog.BuildAll(),
-        "silent" => SilentCatalog.BuildAll(),
-        "defect" => DefectCatalog.BuildAll(),
-        "necrobinder" => NecrobinderCatalog.BuildAll(),
-        "regent" => RegentCatalog.BuildAll(),
-        "fool" => FoolCatalog.BuildAll(),
-        "colorless" => ColorlessCatalog.BuildAll(),
-        _ => AllVanillaCardsCache.Value
-    };
+        strictCharacterId = null;
+        if (mode == SynthesisFreedomMode.FreeChaos || EffectiveCharacterId is not { } id)
+            return registry.AllReferenceCards is { Count: > 0 } all ? all : VanillaCatalogRegistry.SynthesisEntries.Select(e => e.Card).ToArray();
+        if (registry.TryGetReferenceCatalog(id, out var local)) return local;
+        if (VanillaCatalogRegistry.GetByCharacter(id) is { Count: > 0 } native) return native;
+        strictCharacterId = id;
+        // A character without a corpus uses the neutral/allowed subset of the base game.
+        return VanillaCatalogRegistry.SynthesisEntries.Select(entry => entry.Card).ToArray();
+    }
 
     /// <summary>
     /// Pure 100% corpus-driven pool synthesis: extracts closed Def-Use SSA clauses & event containers
@@ -125,7 +126,7 @@ public sealed class SsaSynthesizer(
         bool balanced = true,
         SynthesisFreedomMode freedomMode = SynthesisFreedomMode.FreeChaos)
     {
-        var refList = corpusCards as IReadOnlyList<SsaCard> ?? corpusCards.ToArray();
+        var refList = corpusCards.Where(card => !card.Shell.ExcludeFromSynthesis).ToArray();
         var cfg = CharacterFrequencyConfig.Default with
         {
             FreedomMode = freedomMode,
@@ -133,22 +134,8 @@ public sealed class SsaSynthesizer(
             SamplingTemperature = temperature,
             UseCorpusClauseSynthesis = true
         };
-        _activeClauseBank = SsaCorpusClauseBank.BuildFrom(refList, registry);
-        _activeCorpus = _activeClauseBank.CorpusModel;
-        _activeUpgradeDiff = _externalUpgradeDiff ?? BuildDefaultUpgradeDiff(refList);
-        _activeTemperature = Math.Clamp(temperature, 0.25, 3.0);
-        try
-        {
-            return GeneratePoolWithTracker(shellPlan,
-                SsaFrequencyTracker.FromSsaCards(refList, registry, characterId: characterId, frequencyConfig: cfg),
-                balanced);
-        }
-        finally
-        {
-            _activeClauseBank = null;
-            _activeCorpus = null;
-            _activeUpgradeDiff = null;
-        }
+        var tracker = SsaFrequencyTracker.FromSsaCards(refList, registry, characterId: EffectiveCharacterId, frequencyConfig: cfg);
+        return GenerateWithReferences(shellPlan, tracker, balanced, refList, temperature: Math.Clamp(temperature, 0.25, 3.0));
     }
     private readonly HashSet<string> _seenSignatures = new(StringComparer.Ordinal);
     private readonly SsaBudgetEnvelope _budget = new(costModel);
@@ -159,13 +146,13 @@ public sealed class SsaSynthesizer(
 
     public SsaCard SynthesizeValidCard(CardType cardType, CardRarity rarity, int cost)
     {
-        var tracker = new SsaFrequencyTracker(SsaFrequencyTracker.BuildDefaultSeedCorpus(), registry, characterId, frequency);
+        var corpusCards = GetReferenceCards(frequency?.FreedomMode ?? SynthesisFreedomMode.VanillaCurated, out var strictCharacterId);
+        var tracker = SsaFrequencyTracker.FromSsaCards(corpusCards, registry, characterId: EffectiveCharacterId, frequencyConfig: frequency);
         var ownsBank = _activeClauseBank is null;
         if (ownsBank)
         {
             var isChaos = tracker.FreedomMode == SynthesisFreedomMode.FreeChaos;
-            var corpusCards = isChaos ? AllVanillaCardsCache.Value : GetVanillaCatalogForCharacter(characterId);
-            _activeClauseBank = SsaCorpusClauseBank.BuildFrom(corpusCards, registry);
+            _activeClauseBank = SsaCorpusClauseBank.BuildFrom(corpusCards, registry, strictCharacterId);
             _activeCorpus = _activeClauseBank.CorpusModel;
             _activeUpgradeDiff = _externalUpgradeDiff ?? BuildDefaultUpgradeDiff(corpusCards);
             _activeTemperature = (frequency?.SamplingTemperature is > 0.0) ? frequency.SamplingTemperature : (isChaos ? 1.45 : 0.65);
@@ -221,10 +208,15 @@ public sealed class SsaSynthesizer(
         IReadOnlyList<ShellSpec> shellPlan,
         IReadOnlyList<SsaCorpusEntry>? corpus = null,
         bool balanced = true,
-        CharacterFrequencyConfig? frequencyConfig = null) =>
-        GeneratePoolWithTracker(shellPlan,
-            new SsaFrequencyTracker(corpus ?? SsaFrequencyTracker.BuildDefaultSeedCorpus(), registry, characterId, frequencyConfig ?? frequency),
-            balanced);
+        CharacterFrequencyConfig? frequencyConfig = null)
+    {
+        var cfg = frequencyConfig ?? frequency;
+        var references = GetReferenceCards(cfg?.FreedomMode ?? SynthesisFreedomMode.VanillaCurated, out var strictCharacterId);
+        var tracker = corpus is null
+            ? SsaFrequencyTracker.FromSsaCards(references, registry, characterId: EffectiveCharacterId, frequencyConfig: cfg)
+            : new SsaFrequencyTracker(corpus, registry, EffectiveCharacterId, cfg);
+        return GenerateWithReferences(shellPlan, tracker, balanced, references, strictCharacterId);
+    }
 
     public GeneratedPoolReport GeneratePoolFromCards(
         IReadOnlyList<(CardRarity Rarity, CardType Type, int Cost)> shellPlan,
@@ -239,23 +231,34 @@ public sealed class SsaSynthesizer(
         bool balanced = true,
         CharacterFrequencyConfig? frequencyConfig = null)
     {
-        var refList = referenceCards as IReadOnlyList<SsaCard> ?? referenceCards.ToArray();
+        var refList = referenceCards.Where(card => !card.Shell.ExcludeFromSynthesis).ToArray();
         var cfg = frequencyConfig ?? frequency;
         var isChaos = (cfg?.FreedomMode ?? SynthesisFreedomMode.VanillaCurated) == SynthesisFreedomMode.FreeChaos;
-        var bankSource = isChaos ? AllVanillaCardsCache.Value.Concat(refList) : refList;
+        var bankSource = isChaos
+            ? refList.Concat(GetReferenceCards(SynthesisFreedomMode.FreeChaos, out _)).DistinctBy(c => c.Shell.Id, StringComparer.Ordinal)
+            : refList;
         var bankCards = bankSource as IReadOnlyList<SsaCard> ?? bankSource.ToArray();
-        _activeClauseBank = SsaCorpusClauseBank.BuildFrom(bankCards, registry);
-        _activeCorpus = _activeClauseBank.CorpusModel;
-        _activeUpgradeDiff = _externalUpgradeDiff ?? BuildDefaultUpgradeDiff(bankCards);
-        _activeTemperature = (cfg?.SamplingTemperature is > 0.0) ? cfg.SamplingTemperature : (isChaos ? 1.45 : 0.65);
+        var tracker = SsaFrequencyTracker.FromSsaCards(refList, registry, characterId: EffectiveCharacterId, frequencyConfig: cfg);
+        return GenerateWithReferences(shellPlan, tracker, balanced, bankCards);
+    }
+
+    private GeneratedPoolReport GenerateWithReferences(IReadOnlyList<ShellSpec> shellPlan, SsaFrequencyTracker tracker,
+        bool balanced, IReadOnlyList<SsaCard> references, string? strictCharacterId = null, double? temperature = null)
+    {
+        var isChaos = tracker.FreedomMode == SynthesisFreedomMode.FreeChaos;
         try
         {
-            return GeneratePoolWithTracker(shellPlan,
-                SsaFrequencyTracker.FromSsaCards(refList, registry, characterId: characterId, frequencyConfig: cfg),
-                balanced);
+            _activeClauseBank = SsaCorpusClauseBank.BuildFrom(references, registry, strictCharacterId);
+            if (isChaos) _activeClauseBank.PreferredCharacterId = EffectiveCharacterId;
+            _activeCorpus = _activeClauseBank.CorpusModel;
+            _activeUpgradeDiff = _externalUpgradeDiff ?? BuildDefaultUpgradeDiff(references);
+            _activeTemperature = temperature ?? (tracker.Config.SamplingTemperature > 0
+                ? tracker.Config.SamplingTemperature : isChaos ? 1.45 : 0.65);
+            return GeneratePoolWithTracker(shellPlan, tracker, balanced);
         }
         finally
         {
+            _activeCoherence = null;
             _activeClauseBank = null;
             _activeCorpus = null;
             _activeUpgradeDiff = null;
@@ -273,22 +276,6 @@ public sealed class SsaSynthesizer(
         var variety = new PoolVarietyState();
         var coherence = new PoolCoherenceState(registry);
         _activeCoherence = coherence;
-        var ownsClauseBank = false;
-        if (_activeClauseBank is null)
-        {
-            var isChaos = tracker.FreedomMode == SynthesisFreedomMode.FreeChaos;
-            var effChar = EffectiveCharacterId;
-            var isKnownVanilla = effChar?.ToLowerInvariant() is "ironclad" or "silent" or "defect" or "necrobinder" or "regent" or "fool" or "colorless";
-            var corpusSource = isChaos ? AllVanillaCardsCache.Value : GetVanillaCatalogForCharacter(effChar);
-            var strictChar = (!isChaos && !isKnownVanilla && effChar is not null) ? effChar : null;
-            _activeClauseBank = SsaCorpusClauseBank.BuildFrom(corpusSource, registry, strictCharacterId: strictChar);
-            _activeCorpus ??= _activeClauseBank.CorpusModel;
-            _activeUpgradeDiff ??= _externalUpgradeDiff ?? BuildDefaultUpgradeDiff(corpusSource);
-            _activeTemperature = (frequency?.SamplingTemperature is > 0.0) ? frequency.SamplingTemperature : (isChaos ? 1.45 : 0.65);
-            ownsClauseBank = true;
-        }
-        if (tracker.FreedomMode == SynthesisFreedomMode.FreeChaos)
-            _activeClauseBank.PreferredCharacterId = EffectiveCharacterId;
         var inBudget = 0;
 
         foreach (var spec in shellPlan)
@@ -327,14 +314,6 @@ public sealed class SsaSynthesizer(
                 }
             }
         }
-        _activeCoherence = null;
-        if (ownsClauseBank)
-        {
-            _activeClauseBank = null;
-            _activeCorpus = null;
-            _activeUpgradeDiff = null;
-        }
-
         return new GeneratedPoolReport(
             entries,
             inBudget,

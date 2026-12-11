@@ -10,7 +10,9 @@
 
 ## 支持的语句与文档说明
 
-- 完整 SSA IR 语句、控制流原语（**明确包含 `IfOp` 条件分支 `if / else` 及 `ResourceIfElse` 生成模式**）、角色频率权重及 `SsaCharacterModApi` 接入指南，请见 [SSA IR 与语句规范](file:///F:/AnthonyLexNinja/StaticSingleAnthony/docs/ssa-ir-and-ops.md)。
+当前版本 **0.2.0** 对应游戏 **v0.115.0**。本版核对 600 张奖励牌和初始牌。单人随机合成使用 568 张参考牌。改动见[更新日志](CHANGELOG.md)。
+
+- 完整 SSA IR 语句、控制流原语（**明确包含 `IfOp` 条件分支 `if / else` 及 `ResourceIfElse` 生成模式**）、角色频率权重及 `SsaCharacterModApi` 接入指南，请见 [SSA IR 与语句规范](docs/ssa-ir-and-ops.md)。
 - 注：原版常规角色卡池预设默认将假想的 `ResourceIfElse` 权重设为 `0.0` 以贴合《杀戮尖塔 2》原版设计；`IfOp` / `ResourceIfElse` 在 IR 与执行器层完整支持，可在第三方 Mod、自定义配置或后续高变化模式中按需启用。
 
 ## 构建、测试与部署

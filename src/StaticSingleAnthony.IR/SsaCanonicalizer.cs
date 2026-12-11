@@ -15,6 +15,8 @@ public static class SsaCanonicalizer
         sb.Append(card.Shell.Type).Append('|').Append(card.Shell.Target).Append('|');
         sb.Append("kw=").Append(string.Join(',', card.Shell.Keywords.OrderBy(k => k))).Append(';');
         sb.Append("ckw=").Append(string.Join(',', card.Shell.CustomKeywords.OrderBy(k => k, StringComparer.Ordinal))).Append(';');
+        if (card.Shell.Tags is { Count: > 0 } tags)
+            sb.Append("tags=").Append(string.Join(',', tags.Order(StringComparer.Ordinal))).Append(';');
         var rename = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var p in card.EnvParameters) rename[p.Name] = p.Name;
         var nextId = 0;
@@ -152,6 +154,9 @@ public static class SsaCanonicalizer
             case TriggerOrbPassiveOp trOrb:
                 sb.Append(trOrb.ScopeId).Append(',').Append(Int(trOrb.Times));
                 if (trOrb.Target is not null) sb.Append(',').Append(Tgt(trOrb.Target));
+                break;
+            case AutoPlayFromDrawOp fromDraw:
+                sb.Append(Int(fromDraw.Count)).Append(',').Append(fromDraw.ForceExhaust);
                 break;
             case AutoPlayOp au:
                 sb.Append(Val(au.CardOrBag));

@@ -7,16 +7,15 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PlatformTarget>AnyCPU</PlatformTarget>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Authors>AnthonyLexNinja</Authors>
     <Product>StaticSingleAnthony</Product>
     <EnableDefaultEmbeddedResourceItems>false</EnableDefaultEmbeddedResourceItems>
     <Sts2GameDir Condition="'$(Sts2GameDir)' == '' and '$(STS2_GAME_DIR)' != ''">$(STS2_GAME_DIR)</Sts2GameDir>
     <Sts2GameDir Condition="'$(Sts2GameDir)' == ''">D:\Steam\steamapps\common\Slay the Spire 2</Sts2GameDir>
     <Sts2LibDir Condition="'$(Sts2LibDir)' == ''">$(Sts2GameDir)\data_sts2_windows_x86_64</Sts2LibDir>
-    <_Sts2ReleaseInfo>$(Sts2GameDir)\release_info.json</_Sts2ReleaseInfo>
-    <_Sts2VersionEntry Condition="'$(RitsuLibReferenceTarget)' == '' and Exists('$(_Sts2ReleaseInfo)')">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(_Sts2ReleaseInfo)')), '\x22version\x22\s*:\s*\x22v?\d+\.\d+\.\d+\x22').Value)</_Sts2VersionEntry>
-    <RitsuLibReferenceTarget Condition="'$(RitsuLibReferenceTarget)' == '' and '$(_Sts2VersionEntry)' != ''">$([System.Text.RegularExpressions.Regex]::Match('$(_Sts2VersionEntry)', '\d+\.\d+\.\d+').Value)</RitsuLibReferenceTarget>
+    <_RitsuLibProps>$(Sts2GameDir)\mods\STS2.RitsuLib\RitsuLib.References.props</_RitsuLibProps>
+    <_RitsuLibProps Condition="!Exists('$(_RitsuLibProps)')">$(Sts2GameDir)\..\..\workshop\content\2868840\3747602295\RitsuLib.References.props</_RitsuLibProps>
   </PropertyGroup>
 
   <Target Name="VerifySts2Runtime" BeforeTargets="ResolveAssemblyReferences">
@@ -24,10 +23,13 @@
            Text="sts2.dll not found under '$(Sts2LibDir)'. Pass -p:Sts2GameDir=&quot;...&quot; or set STS2_GAME_DIR." />
   </Target>
 
-  <Import Project="$(Sts2GameDir)\mods\STS2.RitsuLib\RitsuLib.References.props"
-          Condition="Exists('$(Sts2GameDir)\mods\STS2.RitsuLib\RitsuLib.References.props')" />
-  <Import Project="$(Sts2GameDir)\..\..\workshop\content\2868840\3747602295\RitsuLib.References.props"
-          Condition="!Exists('$(Sts2GameDir)\mods\STS2.RitsuLib\RitsuLib.References.props') and Exists('$(Sts2GameDir)\..\..\workshop\content\2868840\3747602295\RitsuLib.References.props')" />
+  <Target Name="ResolveInstalledRitsuLib" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(_RitsuLibProps)')" Text="RitsuLib reference bundle not found for game directory '$(Sts2GameDir)'." />
+    <MSBuild Projects="../../scripts/RitsuLibReferences.proj" Targets="Resolve"
+             Properties="Sts2GameDir=$(Sts2GameDir);RitsuLibProps=$([MSBuild]::NormalizePath('$(_RitsuLibProps)'));RitsuLibReferenceTarget=$(RitsuLibReferenceTarget)">
+      <Output TaskParameter="TargetOutputs" ItemName="Reference" />
+    </MSBuild>
+  </Target>
 
   <ItemGroup>
     <!-- Self-contained single-DLL compilation matching STS2 ModManager assembly resolution -->
