@@ -32,13 +32,7 @@ public sealed record CharacterPoolProfile(
     /// <summary>Includes fixed and X Star costs in this character's regular shell plan.</summary>
     public bool UsesStarCosts { get; init; }
 
-    public static CharacterPoolProfile Ironclad { get; } = new("ironclad",
-    [
-        new(CardRarity.Common,   AttackCount: 13, SkillCount: 7,  PowerCount: 0),
-        new(CardRarity.Uncommon, AttackCount: 14, SkillCount: 12, PowerCount: 9),
-        new(CardRarity.Rare,     AttackCount: 7,  SkillCount: 9,  PowerCount: 9),
-        new(CardRarity.Ancient,  AttackCount: 1,  SkillCount: 0,  PowerCount: 1)
-    ],
+    public static CharacterPoolProfile Ironclad { get; } = new("ironclad", BuildVanillaQuotas(VanillaCatalogRegistry.Ironclad),
     new CharacterFrequencyConfig
     {
         StrictAllowlists = true,
@@ -86,13 +80,7 @@ public sealed record CharacterPoolProfile(
         }
     });
 
-    public static CharacterPoolProfile Silent { get; } = new("silent",
-    [
-        new(CardRarity.Common,   AttackCount: 9,  SkillCount: 11, PowerCount: 0),
-        new(CardRarity.Uncommon, AttackCount: 11, SkillCount: 17, PowerCount: 7),
-        new(CardRarity.Rare,     AttackCount: 4,  SkillCount: 12, PowerCount: 9),
-        new(CardRarity.Ancient,  AttackCount: 1,  SkillCount: 0,  PowerCount: 1)
-    ],
+    public static CharacterPoolProfile Silent { get; } = new("silent", BuildVanillaQuotas(VanillaCatalogRegistry.Silent),
     new CharacterFrequencyConfig
     {
         StrictAllowlists = true,
@@ -133,13 +121,7 @@ public sealed record CharacterPoolProfile(
         }
     });
 
-    public static CharacterPoolProfile Defect { get; } = new("defect",
-    [
-        new(CardRarity.Common,   AttackCount: 12, SkillCount: 8,  PowerCount: 0),
-        new(CardRarity.Uncommon, AttackCount: 8,  SkillCount: 17, PowerCount: 10),
-        new(CardRarity.Rare,     AttackCount: 8,  SkillCount: 8,  PowerCount: 9),
-        new(CardRarity.Ancient,  AttackCount: 0,  SkillCount: 1,  PowerCount: 1)
-    ],
+    public static CharacterPoolProfile Defect { get; } = new("defect", BuildVanillaQuotas(VanillaCatalogRegistry.Defect),
     new CharacterFrequencyConfig
     {
         StrictAllowlists = true,
@@ -187,13 +169,7 @@ public sealed record CharacterPoolProfile(
         }
     });
 
-    public static CharacterPoolProfile Necrobinder { get; } = new("necrobinder",
-    [
-        new(CardRarity.Common,   AttackCount: 12, SkillCount: 8,  PowerCount: 0),
-        new(CardRarity.Uncommon, AttackCount: 12, SkillCount: 14, PowerCount: 9),
-        new(CardRarity.Rare,     AttackCount: 8,  SkillCount: 9,  PowerCount: 8),
-        new(CardRarity.Ancient,  AttackCount: 1,  SkillCount: 0,  PowerCount: 1)
-    ],
+    public static CharacterPoolProfile Necrobinder { get; } = new("necrobinder", BuildVanillaQuotas(VanillaCatalogRegistry.Necrobinder),
     new CharacterFrequencyConfig
     {
         StrictAllowlists = true,
@@ -234,13 +210,7 @@ public sealed record CharacterPoolProfile(
         }
     });
 
-    public static CharacterPoolProfile Regent { get; } = new("regent",
-    [
-        new(CardRarity.Common,   AttackCount: 9,  SkillCount: 11, PowerCount: 0),
-        new(CardRarity.Uncommon, AttackCount: 11, SkillCount: 16, PowerCount: 8),
-        new(CardRarity.Rare,     AttackCount: 9,  SkillCount: 7,  PowerCount: 9),
-        new(CardRarity.Ancient,  AttackCount: 1,  SkillCount: 0,  PowerCount: 1)
-    ],
+    public static CharacterPoolProfile Regent { get; } = new("regent", BuildVanillaQuotas(VanillaCatalogRegistry.Regent),
     new CharacterFrequencyConfig
     {
         StrictAllowlists = true,
@@ -284,13 +254,7 @@ public sealed record CharacterPoolProfile(
         }
     }) { UsesStarCosts = true };
 
-    public static CharacterPoolProfile Fool { get; } = new("fool",
-    [
-        new(CardRarity.Common,   AttackCount: 12, SkillCount: 8,  PowerCount: 0),
-        new(CardRarity.Uncommon, AttackCount: 14, SkillCount: 13, PowerCount: 8),
-        new(CardRarity.Rare,     AttackCount: 7,  SkillCount: 9,  PowerCount: 9),
-        new(CardRarity.Ancient,  AttackCount: 1,  SkillCount: 0,  PowerCount: 1)
-    ],
+    public static CharacterPoolProfile Fool { get; } = new("fool", BuildVanillaQuotas(VanillaCatalogRegistry.Fool),
     new CharacterFrequencyConfig
     {
         StrictAllowlists = true,
@@ -333,13 +297,7 @@ public sealed record CharacterPoolProfile(
         }
     });
 
-    public static CharacterPoolProfile Colorless { get; } = new("colorless",
-    [
-        new(CardRarity.Common,   AttackCount: 0,  SkillCount: 0,  PowerCount: 0),
-        new(CardRarity.Uncommon, AttackCount: 10, SkillCount: 16, PowerCount: 6),
-        new(CardRarity.Rare,     AttackCount: 5,  SkillCount: 10, PowerCount: 6),
-        new(CardRarity.Ancient,  AttackCount: 0,  SkillCount: 0,  PowerCount: 0)
-    ],
+    public static CharacterPoolProfile Colorless { get; } = new("colorless", BuildVanillaQuotas(VanillaCatalogRegistry.Colorless),
     new CharacterFrequencyConfig
     {
         StrictAllowlists = true,
@@ -396,6 +354,17 @@ public sealed record CharacterPoolProfile(
     public static CharacterPoolProfile ForCharacter(string characterId) =>
         AllBuiltIns.FirstOrDefault(p => string.Equals(p.CharacterId, characterId, StringComparison.OrdinalIgnoreCase))
         ?? throw new KeyNotFoundException($"Unknown character pool profile '{characterId}'.");
+
+    private static IReadOnlyList<RarityTypeQuota> BuildVanillaQuotas(IReadOnlyList<SsaCard> cards)
+    {
+        var byRarity = cards.Where(card => !card.Shell.ExcludeFromSynthesis)
+            .ToLookup(card => card.Shell.Rarity, card => card.Shell.Type);
+        CardRarity[] slotOrder = [CardRarity.Common, CardRarity.Uncommon, CardRarity.Rare, CardRarity.Ancient];
+        return slotOrder.Select(rarity => new RarityTypeQuota(rarity,
+            byRarity[rarity].Count(type => type == CardType.Attack),
+            byRarity[rarity].Count(type => type == CardType.Skill),
+            byRarity[rarity].Count(type => type == CardType.Power))).ToArray();
+    }
 
     public IReadOnlyList<(CardRarity Rarity, CardType Type, int Cost)> BuildShellPlan(int seed) =>
         BuildDetailedShellPlan(seed).Select(s => (s.Rarity, s.Type, s.Cost)).ToArray();

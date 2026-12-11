@@ -465,23 +465,7 @@ public static class SsaRunManager
                     if (host.SlotCards.Take(expectedCount).All(card => card is not null))
                         continue;
 
-                    var restoredBase = host.SlotCards;
-                    var restoredUpgraded = host.SavedUpgradedSlotCards;
-                    GeneratePoolForHost(host, ActiveSeed, activateRun: true);
-                    var generatedBase = host.SlotCards;
-                    var generatedUpgraded = host.SavedUpgradedSlotCards;
-                    var length = Math.Max(generatedBase.Length, Array.FindLastIndex(restoredBase, card => card is not null) + 1);
-                    Array.Resize(ref generatedBase, length);
-                    Array.Resize(ref generatedUpgraded, length);
-                    for (var i = 0; i < Math.Min(restoredBase.Length, length); i++)
-                    {
-                        if (restoredBase[i] is not { } card)
-                            continue;
-                        generatedBase[i] = card;
-                        generatedUpgraded[i] = restoredUpgraded[i];
-                    }
-                    host.SlotCards = generatedBase;
-                    host.SavedUpgradedSlotCards = generatedUpgraded;
+                    GeneratePoolForHost(host, ActiveSeed, activateRun: true, fillMissingOnly: true);
                 }
             }
 
@@ -623,7 +607,7 @@ public static class SsaRunManager
         return Hosts.TryGetValue(characterId, out var host) ? host.SlotCards : [];
     }
 
-    private static void GeneratePoolForHost(RegisteredCharacterHost host, int seed, bool activateRun)
+    private static void GeneratePoolForHost(RegisteredCharacterHost host, int seed, bool activateRun, bool fillMissingOnly = false)
     {
         host.IsActiveInRun = activateRun;
         var profile = host.Registration.Profile;
@@ -637,28 +621,42 @@ public static class SsaRunManager
         if (upgradePairs.Length > 0)
             synth.WithReferenceUpgradePairs(upgradePairs);
         var report = synth.GenerateCharacterPool(profile with { Frequency = freq }, balanced: true);
-        var cap = Math.Min(host.SlotTypes.Count, report.Entries.Count);
-        var slots = new SsaCard[cap];
-        var upgradedSlots = new SsaCard?[cap];
+        var savedSlots = fillMissingOnly ? host.SlotCards : [];
+        var entries = fillMissingOnly ? report.AlignWithSavedSlots(savedSlots) : report.Entries;
+        var cap = Math.Min(host.SlotTypes.Count, entries.Count);
+        var length = Math.Max(cap, Array.FindLastIndex(savedSlots, card => card is not null) + 1);
+        var slots = new SsaCard[length];
+        var upgradedSlots = new SsaCard?[length];
+        if (fillMissingOnly)
+        {
+            Array.Copy(savedSlots, slots, Math.Min(length, savedSlots.Length));
+            Array.Copy(host.SavedUpgradedSlotCards, upgradedSlots, Math.Min(length, host.SavedUpgradedSlotCards.Length));
+        }
         var prefix = profile.CharacterId.Length >= 2 ? profile.CharacterId[..2].ToUpperInvariant() : "EX";
 
         var identityRng = new Random(seed ^ StableCharacterHash(profile.CharacterId));
-        var baseCards = report.Entries.Take(cap).Select(e => e.BaseCard).ToArray();
+        var openSlots = Enumerable.Range(0, cap).Where(index => slots[index] is null).ToArray();
+        var baseCards = openSlots.Select(index => entries[index].BaseCard).ToArray();
+        var kept = savedSlots.OfType<SsaCard>().Select(card => card.Shell).ToArray();
+        var usedPaths = kept.Select(shell => shell.PortraitPath).ToHashSet(StringComparer.Ordinal);
+        var sources = RuntimePortraitSources.Value;
+        var available = sources.Where(source => !usedPaths.Contains(source.DefaultPortraitPath)).ToArray();
         var portraits = SsaPortraitSelector.SelectPoolPortraits(
             profile.CharacterId,
             baseCards,
             identityRng,
-            RuntimePortraitSources.Value,
+            available.Length > 0 ? available : sources,
             randomPortraits: SsaModSettings.RandomPortraits);
 
         var nameReference = Registry.AllReferenceCards;
-        var usedZh = new HashSet<string>(StringComparer.Ordinal);
-        var usedEn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var usedZh = kept.Select(shell => shell.ChineseTitle).ToHashSet(StringComparer.Ordinal);
+        var usedEn = kept.Select(shell => shell.EnglishTitle).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        for (var i = 0; i < cap; i++)
+        for (var offset = 0; offset < openSlots.Length; offset++)
         {
-            var entry = report.Entries[i];
-            var portrait = portraits[i];
+            var i = openSlots[offset];
+            var entry = entries[i];
+            var portrait = portraits[offset];
             var name = SsaCardNameGenerator.Generate(
                 entry.BaseCard,
                 nameReference,

@@ -8,13 +8,13 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.CardPools;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using StaticSingleAnthony.Core;
 using StaticSingleAnthony.IR;
 using IRCardKeyword = StaticSingleAnthony.IR.CardKeyword;
 using IRCardType = StaticSingleAnthony.IR.CardType;
 using StsCardKeyword = MegaCrit.Sts2.Core.Entities.Cards.CardKeyword;
-using StsCardRarity = MegaCrit.Sts2.Core.Entities.Cards.CardRarity;
 
 namespace StaticSingleAnthony.Mod;
 
@@ -29,6 +29,8 @@ namespace StaticSingleAnthony.Mod;
 public static class SsaVanillaAuditExporter
 {
     private static bool _dumped;
+    [field: ThreadStatic]
+    internal static bool IsReadingVanilla { get; private set; }
 
     internal static bool IsAuditRequested()
     {
@@ -137,16 +139,8 @@ public static class SsaVanillaAuditExporter
         try
         {
             var chinese = LocManager.Instance?.Language is "zhs" or "zht";
-            var entries = VanillaCatalogRegistry.RewardAndStarterEntries;
-            var characters = ModelDb.AllCharacters.Where(c => c.GetType().Assembly == typeof(CharacterModel).Assembly).ToArray();
-            var starters = characters.SelectMany(c => c.StartingDeck).Select(c => c.Id).ToHashSet();
-            starters.Add(ModelDb.Card<MegaCrit.Sts2.Core.Models.Cards.AscendersBane>().Id);
-            var nativeCards = ModelDb.AllCards
-                .Where(card => card.GetType().Assembly == typeof(CardModel).Assembly)
-                .Where(card => starters.Contains(card.Id) || ((!card.Pool.IsColorless || card.Pool is MegaCrit.Sts2.Core.Models.CardPools.ColorlessCardPool)
-                    && card.Rarity is StsCardRarity.Common or StsCardRarity.Uncommon or StsCardRarity.Rare))
-                .OrderBy(card => card.Id.Entry, StringComparer.Ordinal)
-                .ToArray();
+            var entries = VanillaCatalogRegistry.AllEntries;
+            CardModel[] nativeCards;
             var matchedIds = new HashSet<string>(StringComparer.Ordinal);
             var sb = new StringBuilder();
             var reviewed = 0;
@@ -156,10 +150,19 @@ public static class SsaVanillaAuditExporter
             var reviewedUpgradeShellDiffs = 0;
             var upgradeLimitDiffs = 0;
             var errors = 0;
-            var wasSuppressed = SsaNativeDescriptionController.SuppressRewriteForAudit;
-            SsaNativeDescriptionController.SuppressRewriteForAudit = true;
+            var wasReadingVanilla = IsReadingVanilla;
+            IsReadingVanilla = true;
             try
             {
+                var nativeAssembly = typeof(CardModel).Assembly;
+                var pools = ModelDb.AllCharacters.Where(character => character.GetType().Assembly == nativeAssembly)
+                    .Select(character => character.CardPool)
+                    .Append(ModelDb.CardPool<ColorlessCardPool>())
+                    .ToHashSet();
+                nativeCards = ModelDb.AllCards
+                    .Where(card => card.GetType().Assembly == nativeAssembly && card.ShouldShowInCardLibrary && pools.Contains(card.Pool))
+                    .OrderBy(card => card.Id.Entry, StringComparer.Ordinal)
+                    .ToArray();
                 foreach (var canonical in nativeCards)
                 {
                     try
@@ -226,7 +229,7 @@ public static class SsaVanillaAuditExporter
             }
             finally
             {
-                SsaNativeDescriptionController.SuppressRewriteForAudit = wasSuppressed;
+                IsReadingVanilla = wasReadingVanilla;
             }
 
             var unmatchedEntries = entries.Where(entry => !matchedIds.Contains(entry.Card.Shell.Id)).ToList();

@@ -36,13 +36,13 @@ public static class VanillaCatalogRegistry
     public static IReadOnlyList<VanillaCardEntry> SynthesisEntries { get; } =
         Pools.SelectMany(pool => pool.Cards.Select(card =>
             new VanillaCardEntry(pool.Id, card.Shell.Id.Split('/')[^1], card))).ToArray();
+    /// <summary>All vanilla cards shown in the character and colorless sections of the card library.</summary>
     public static IReadOnlyList<VanillaCardEntry> AllEntries { get; } =
         [.. SynthesisEntries, .. SupplementalVanillaCatalog.Entries];
 
-    /// <summary>Character and colorless rewards, fixed starting decks, and the Ascension starting curse.</summary>
+    /// <summary>The regular rewards and character starters within the card library.</summary>
     public static IReadOnlyList<VanillaCardEntry> RewardAndStarterEntries { get; } =
-        [.. SynthesisEntries.Where(entry => entry.Card.Shell.Rarity is CardRarity.Basic or CardRarity.Common or CardRarity.Uncommon or CardRarity.Rare),
-         .. SupplementalVanillaCatalog.Entries];
+        AllEntries.Where(entry => entry.Card.Shell.Rarity is CardRarity.Basic or CardRarity.Common or CardRarity.Uncommon or CardRarity.Rare).ToArray();
 
     private static readonly Dictionary<string, VanillaCardEntry> ByCardId =
         AllEntries.ToDictionary(entry => entry.CardId, StringComparer.OrdinalIgnoreCase);

@@ -26,7 +26,32 @@ public sealed record GeneratedPoolReport(
     int UniqueSignaturesCount,
     IReadOnlyDictionary<string, int> TokenProducerCounts,
     IReadOnlyDictionary<SsaPatternKind, int> PatternCounts,
-    PoolCoherenceReport? Coherence = null);
+    PoolCoherenceReport? Coherence = null)
+{
+    /// <summary>Reserve a matching generated frame for each saved slot so holes receive the missing rarity and type.</summary>
+    public IReadOnlyList<SynthesizedPoolEntry> AlignWithSavedSlots(IReadOnlyList<SsaCard?> saved)
+    {
+        var entries = Entries.ToArray();
+        CardShell? SavedShell(int slot) => slot < saved.Count ? saved[slot]?.Shell : null;
+        static bool Matches(CardShell generated, CardShell? original) =>
+            original is not null && generated.Rarity == original.Rarity && generated.Type == original.Type;
+
+        for (var slot = 0; slot < Math.Min(entries.Length, saved.Count); slot++)
+        {
+            if (SavedShell(slot) is not { } original || Matches(entries[slot].BaseCard.Shell, original))
+                continue;
+            for (var other = 0; other < entries.Length; other++)
+            {
+                var candidate = entries[other].BaseCard.Shell;
+                if (!Matches(candidate, original) || Matches(candidate, SavedShell(other)))
+                    continue;
+                (entries[slot], entries[other]) = (entries[other], entries[slot]);
+                break;
+            }
+        }
+        return entries;
+    }
+}
 
 public sealed record SynthesisBlueprint(
     List<SsaOp> Body,

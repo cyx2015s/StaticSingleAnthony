@@ -1267,7 +1267,7 @@ Console.WriteLine("\n=== 8. Exact Singleplayer 6-Character + Colorless Rarity Di
         ["necrobinder"] = 82,
         ["regent"] = 82,
         ["fool"] = 82,
-        ["colorless"] = 53
+        ["colorless"] = 54
     };
 
     Assert(CharacterPoolProfile.AllPlayableCharacters.Count == 6 && CharacterPoolProfile.AllBuiltIns.Count == 7,
@@ -1280,6 +1280,15 @@ Console.WriteLine("\n=== 8. Exact Singleplayer 6-Character + Colorless Rarity Di
         Assert(profile.TotalCards == expectedCount, $"{profile.CharacterId} profile total expected {expectedCount}, got {profile.TotalCards}.");
         var plan = profile.BuildShellPlan(20261124);
         Assert(plan.Count == expectedCount, $"{profile.CharacterId} shell plan count expected {expectedCount}, got {plan.Count}.");
+        var referenceTypes = VanillaCatalogRegistry.GetByCharacter(profile.CharacterId)
+            .Where(card => card.Shell.Rarity != CardRarity.Basic)
+            .Select(card => (card.Shell.Rarity, card.Shell.Type)).Order().ToArray();
+        foreach (var mode in new[] { SynthesisFreedomMode.VanillaCurated, SynthesisFreedomMode.FreeChaos })
+        {
+            var generatedTypes = profile.BuildDetailedShellPlan(20261124, mode).Select(slot => (slot.Rarity, slot.Type)).Order();
+            Assert(generatedTypes.SequenceEqual(referenceTypes),
+                $"{profile.CharacterId} {mode} slots must match the singleplayer reference pool by rarity and type.");
+        }
         Assert(!plan.Any(x => x.Rarity == CardRarity.Common && x.Type == CardType.Power),
             $"{profile.CharacterId} must have zero Power cards at Common rarity.");
     }
@@ -1304,6 +1313,21 @@ Console.WriteLine("\n=== 8. Exact Singleplayer 6-Character + Colorless Rarity Di
         var report = synth.GenerateCharacterPool(profile, refs, balanced: true);
         Assert(report.Entries.Count == profile.TotalCards && report.UniqueSignaturesCount == profile.TotalCards,
             $"{profile.CharacterId} failed {profile.TotalCards}-card pool generation: count={report.Entries.Count}, unique={report.UniqueSignaturesCount}.");
+        if (profile.CharacterId == "colorless")
+        {
+            // v0.2.0 stored 53 slots, with five Rare Attacks. Model IDs refer to these original slot numbers.
+            var legacyProfile = profile with
+            {
+                Quotas = profile.Quotas.Select(q => q.Rarity == CardRarity.Rare ? q with { AttackCount = 5 } : q).ToArray()
+            };
+            var legacyCards = synth.GenerateCharacterPool(legacyProfile).Entries.Select(entry => entry.BaseCard).ToArray();
+            var repair = report.AlignWithSavedSlots(legacyCards);
+            Assert(legacyCards.Length == 53 && legacyCards.Select((c, i) =>
+                    c.Shell.Rarity == repair[i].BaseCard.Shell.Rarity && c.Shell.Type == repair[i].BaseCard.Shell.Type).All(match => match)
+                && repair[53].BaseCard.Shell is { Rarity: CardRarity.Rare, Type: CardType.Attack }
+                && repair[53].UpgradedCard.Shell is { Rarity: CardRarity.Rare, Type: CardType.Attack },
+                "Restoring a v0.2.0 colorless pool must fill slot 53 with the missing Rare Attack.");
+        }
         Assert(report.InBudgetCount >= Math.Max(1, (int)(profile.TotalCards * 0.85)),
             $"{profile.CharacterId} budget pass rate too low: {report.InBudgetCount}/{profile.TotalCards}.");
 
@@ -2677,8 +2701,8 @@ Console.WriteLine("\n=== 8. All Vanilla Catalogs SSA Lowering, Naming & Portrait
     Assert(VanillaCatalogRegistry.Regent.Count == 86, $"Regent expected 86, got {VanillaCatalogRegistry.Regent.Count}.");
     Assert(VanillaCatalogRegistry.Fool.Count == 85, $"Fool expected 85, got {VanillaCatalogRegistry.Fool.Count}.");
     Assert(VanillaCatalogRegistry.Colorless.Count == 54, $"Colorless expected 54, got {VanillaCatalogRegistry.Colorless.Count}.");
-    Assert(VanillaCatalogRegistry.AllEntries.Count == 612 && VanillaCatalogRegistry.SynthesisEntries.Count == 568,
-        "All 612 catalog entries must be indexed, with only 568 in the single-player synthesis corpus.");
+    Assert(VanillaCatalogRegistry.AllEntries.Count == 611 && VanillaCatalogRegistry.SynthesisEntries.Count == 568,
+        "All 611 encyclopedia entries must be indexed, with 568 in the single-player synthesis corpus.");
     Assert(VanillaNamePartsCatalog.Count == 568, $"NameParts expected 568, got {VanillaNamePartsCatalog.Count}.");
 
     var foolById = VanillaCatalogRegistry.Fool.ToDictionary(c => c.Shell.Id.Split('/')[^1], StringComparer.Ordinal);
@@ -2724,17 +2748,14 @@ Console.WriteLine("\n=== 8. All Vanilla Catalogs SSA Lowering, Naming & Portrait
         Assert(portraits.Select(p => p.PortraitPath).Distinct(StringComparer.Ordinal).Count() == portraits.Count,
             $"{profile.CharacterId} portraits must not duplicate within one pool.");
 
-        if (refCards.Any(r => r.Shell.Rarity == CardRarity.Ancient))
-        {
-            var ancientPairs = pCards
-                .Select((c, idx) => (Card: c, Portrait: portraits[idx]))
-                .Where(x => x.Card.Shell.Rarity == CardRarity.Ancient)
-                .ToArray();
-            Assert(ancientPairs.All(x => VanillaCatalogRegistry.TryGetByCardId(x.Portrait.PortraitSourceId, out var src)
-                && src.Card.Shell.Rarity == CardRarity.Ancient
-                && string.Equals(src.CharacterId, profile.CharacterId, StringComparison.OrdinalIgnoreCase)),
-                $"{profile.CharacterId} Ancient cards must keep Ancient-portrait boundary.");
-        }
+        var ancientSlots = pReport.Entries.Select((entry, idx) => (Entry: entry, Portrait: portraits[idx]))
+            .Where(slot => slot.Entry.BaseCard.Shell.Rarity == CardRarity.Ancient).ToArray();
+        var expectedAncients = profile.CharacterId == "colorless" ? 0 : 2;
+        Assert(ancientSlots.Length == expectedAncients
+            && ancientSlots.All(slot => slot.Entry.UpgradedCard.Shell.Rarity == CardRarity.Ancient
+                && VanillaCatalogRegistry.TryGetByCardId(slot.Portrait.PortraitSourceId, out var src)
+                && src.Card.Shell.Rarity == CardRarity.Ancient && src.CharacterId == profile.CharacterId),
+            $"{profile.CharacterId} must generate {expectedAncients} Ancient slots with matching upgrades and Ancient portraits.");
 
         var usedZh = new HashSet<string>(StringComparer.Ordinal);
         var usedEn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

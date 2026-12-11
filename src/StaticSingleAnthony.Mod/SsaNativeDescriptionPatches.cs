@@ -86,7 +86,6 @@ internal static class SsaNativeDescriptionController
     private static readonly object Sync = new();
     [ThreadStatic] private static int _upgradePreviewDepth;
 
-    internal static bool SuppressRewriteForAudit { get; set; }
     internal static bool IsUpgradePreview => _upgradePreviewDepth > 0;
     internal static void EnterUpgradePreview() => _upgradePreviewDepth++;
     internal static void ExitUpgradePreview() => _upgradePreviewDepth = Math.Max(0, _upgradePreviewDepth - 1);
@@ -114,7 +113,7 @@ internal static class SsaNativeDescriptionController
         var language = LocManager.Instance.Language;
         var chinese = language is "zhs" or "zht";
         var template = original;
-        if (!SuppressRewriteForAudit && SsaModSettings.RewriteVanillaCardDescriptions && (chinese || language == "eng")
+        if (!SsaVanillaAuditExporter.IsReadingVanilla && SsaModSettings.RewriteVanillaCardDescriptions && (chinese || language == "eng")
             && VanillaCatalogRegistry.TryGetAtUpgradeLevel(entry.Card, level, out var ssaCard))
         {
             var cacheKey = new TemplateKey(entry.CardId, level, preview, chinese);

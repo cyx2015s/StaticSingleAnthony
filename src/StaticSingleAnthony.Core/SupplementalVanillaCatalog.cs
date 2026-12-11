@@ -28,13 +28,7 @@ internal static partial class SupplementalVanillaCatalog
     static SupplementalVanillaCatalog()
     {
         var frames = Frames();
-        var rewards = frames.Select(frame => new VanillaCardEntry(frame.Pool.ToLowerInvariant(), frame.Id, Build(frame, 0)));
-        // Ascension 5 adds this card to the starting deck after the character deck is populated.
-        var bane = new CardShell("Curse/AscendersBane", "进阶之灾", "Ascender's Bane", -1, CardType.Curse, TargetMode.None,
-            CardRarity.Curse, [CardKeyword.Unplayable, CardKeyword.Ethereal, CardKeyword.Eternal], [])
-            { Tags = [], ExcludeFromSynthesis = true };
-        Entries = [.. rewards, new VanillaCardEntry("curse", "AscendersBane", new SsaCard(bane, SsaCard.DefaultEnvironment(bane.Target), R()))
-            { MaxUpgradeLevel = 0 }];
+        Entries = frames.Select(frame => new VanillaCardEntry(frame.Pool.ToLowerInvariant(), frame.Id, Build(frame, 0))).ToArray();
         FirstUpgrades = frames.ToDictionary(frame => frame.FullId, frame => Build(frame, 1), StringComparer.Ordinal);
     }
 

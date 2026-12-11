@@ -45,7 +45,9 @@
   - 按 ID 细粒度倍率/禁用表：`TokenWeights`、`PowerWeights`、`ResourceWeights`、`OrbWeights`、`EventWeights`、`PredicateWeights`、`KeywordWeights`（任一项设为 `0.0` 即从随机候选中彻底抑制）。
 ### Mod Integration API
 
-`VanillaCatalogRegistry.RewardAndStarterEntries` 包含 v0.115.0 可进入常规卡牌奖励的 577 张牌、六名角色的 22 种初始牌，以及进阶 5 起加入起始牌组的「进阶之灾」。`AllEntries` 还包含原有的 12 张职业先古参考牌。`TryGetByModelEntry` 接受原版模型 ID，`TryGetAtUpgradeLevel(entry.Card, level, out card)` 按等级返回定义。单人合成使用 `SynthesisEntries` 的 568 张参考牌。多人专属奖励牌的 `native_reference` 操作可以表达队友作用域与共享计数，实战由原版卡牌执行。
+`VanillaCatalogRegistry.AllEntries` 与 v0.115.0 原版百科中的角色牌和无色牌对应，共 611 张。六名角色共有 22 张初始牌、511 张奖励牌和 12 张先古牌，商店无色池有 66 张。`TryGetByModelEntry` 接受原版模型 ID，`TryGetAtUpgradeLevel(entry.Card, level, out card)` 可以取出每张牌的基础定义（0）或升级定义（1）。
+
+`SynthesisEntries` 提供单人可用的 568 张参考牌，包含每个角色的两张先古牌。其余 43 张多人专属牌也有 SSA 定义，多人效果的 `native_reference` 操作可以表达队友作用域与共享计数，实战由原版卡牌执行。
 
 在 Core 中可用 `registry.RegisterReferenceCatalog(characterId, cards)` 注册或替换某个角色的合成参考库。宿主接入会从 `SsaCharacterRegistration.ReferenceCards` 完成注册。`CharacterPoolProfile.UsesStarCosts` 控制常规合成时的蓝星费用。`StatDescriptor` 和 `CounterDescriptor` 的 `Scaling` 可提供按数量或分组递增的双语措辞，`PowerDescriptor.IsPersistent` 和 `RuleDescriptor.IsPersistent` 则供估价和分句识别持续效果。
 

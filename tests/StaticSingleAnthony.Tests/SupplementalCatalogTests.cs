@@ -7,15 +7,21 @@ internal static class SupplementalCatalogTests
     {
         var extras = VanillaCatalogRegistry.AllEntries.Where(entry => !entry.IsSynthesisReference).ToArray();
         var corpus = registry.AllReferenceCards.Select(card => card.Shell.Id).ToHashSet(StringComparer.Ordinal);
-        assert(extras.Length == 44 && corpus.SetEquals(VanillaCatalogRegistry.SynthesisEntries.Select(e => e.Card.Shell.Id))
+        assert(extras.Length == 43 && corpus.SetEquals(VanillaCatalogRegistry.SynthesisEntries.Select(e => e.Card.Shell.Id))
             && extras.All(entry => !corpus.Contains(entry.Card.Shell.Id)), "Multiplayer-only rewards must stay outside every built-in synthesis corpus.");
-        var covered = VanillaCatalogRegistry.RewardAndStarterEntries;
-        assert(covered.Count == 600 && covered.Count(e => e.Card.Shell.Rarity == CardRarity.Basic) == 22
-            && covered.Count(e => e.Card.Shell.Rarity is CardRarity.Common or CardRarity.Uncommon or CardRarity.Rare) == 577,
-            "The native reward and starting-deck scope must include 577 reward cards, 22 character starters, and the Ascension curse.");
-        assert(extras.Count(e => e.Card.Shell.Rarity is CardRarity.Uncommon or CardRarity.Rare) == 43
-            && extras.Single(e => e.MaxUpgradeLevel == 0).CardId == "AscendersBane",
-            "All 43 multiplayer rewards upgrade once. The Ascension starter cannot upgrade.");
+        var covered = VanillaCatalogRegistry.AllEntries;
+        var characterCards = covered.Where(entry => entry.CharacterId != "colorless").ToArray();
+        assert(characterCards.Count(e => e.Card.Shell.Rarity == CardRarity.Basic) == 22
+            && characterCards.Count(e => e.Card.Shell.Rarity is CardRarity.Common or CardRarity.Uncommon or CardRarity.Rare) == 511
+            && characterCards.Count(e => e.Card.Shell.Rarity == CardRarity.Ancient) == 12
+            && covered.Count(e => e.CharacterId == "colorless") == 66,
+            "The encyclopedia must cover all character starters, reward and Ancient cards, and the shop colorless pool.");
+        assert(VanillaCatalogRegistry.RewardAndStarterEntries.ToHashSet().SetEquals(covered.Where(e => e.Card.Shell.Rarity != CardRarity.Ancient))
+            && extras.Count(e => e.CharacterId == "colorless") == 12,
+            "The reward and starter subset includes multiplayer rewards from both character and shop pools.");
+        assert(covered.All(e => e.MaxUpgradeLevel == 1 && VanillaCatalogRegistry.TryGetReviewedUpgrade(e.Card, out _))
+            && !VanillaCatalogRegistry.TryGetByModelEntry("ASCENDERS_BANE", out _),
+            "Every encyclopedia entry must have its reviewed upgrade. Ascension curses belong to a separate pool.");
         assert(!registry.GetAllowedCustomOps(null).Any(op => op.Key.StartsWith("native_reference:", StringComparison.Ordinal)),
             "Multiplayer reference effects must stay outside synthesis in FreeChaos too.");
 

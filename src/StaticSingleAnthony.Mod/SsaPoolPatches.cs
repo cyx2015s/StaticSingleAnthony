@@ -74,6 +74,7 @@ internal static class SsaPoolPatches
 
     private static bool ShouldRoutePoolsToSsa =>
         !_isInitializingModelDb
+        && !SsaVanillaAuditExporter.IsReadingVanilla
         && SsaRunManager.IsAnyRunActive
         && !SsaRunManager.IsHistoryViewActive
         && SsaHistoryViewContext.Depth == 0
@@ -197,7 +198,7 @@ internal static class SsaPoolPatches
         [HarmonyPostfix]
         public static void Postfix(ref IEnumerable<CardPoolModel> __result)
         {
-            if (_isInitializingModelDb || SsaHistoryViewContext.Depth > 0 || SsaRunManager.IsHistoryViewActive)
+            if (_isInitializingModelDb || SsaVanillaAuditExporter.IsReadingVanilla || SsaHistoryViewContext.Depth > 0 || SsaRunManager.IsHistoryViewActive)
                 return;
 
             if ((SsaLibraryContext.Depth > 0 && ShouldShowSsaInLibrary) || SsaRunManager.IsAnyRunActive)
@@ -221,7 +222,7 @@ internal static class SsaPoolPatches
         [HarmonyPostfix]
         public static void Postfix(ref IEnumerable<CardModel> __result)
         {
-            if (_isInitializingModelDb || SsaHistoryViewContext.Depth > 0 || SsaRunManager.IsHistoryViewActive)
+            if (_isInitializingModelDb || SsaVanillaAuditExporter.IsReadingVanilla || SsaHistoryViewContext.Depth > 0 || SsaRunManager.IsHistoryViewActive)
                 return;
 
             if (SsaLibraryContext.Depth > 0 && ShouldShowSsaInLibrary)

@@ -101,10 +101,11 @@ internal static class ReferenceRegistryTests
         assert(!interpreter.CanPlay(state, guarded) && interpreter.GetDynamicEnergyCost(state, guarded) == 2,
             "Both read-only stat paths must see the current registered callback.");
 
-        var bane = VanillaCatalogRegistry.AllEntries.Single(entry => entry.CardId == "AscendersBane").Card;
-        assert(bane.Shell.Cost == -1 && !SsaPrelude.HasEnergyCostX(bane.Prelude)
-            && !SsaPrelude.TryMatchFixedEnergyCost(bane.Prelude, out _) && SsaPrelude.GetDisplayEnergyCost(bane) == -1,
-            "The unplayable Ascension starter must keep its native -1 Energy cost without a payment.");
+        var shell = new CardShell("Adapter/Unplayable", "", "", -1, CardType.Skill, TargetMode.None,
+            CardRarity.Common, [CardKeyword.Unplayable], []);
+        var unplayable = new SsaCard(shell, SsaCard.DefaultEnvironment(shell.Target), SsaRegion.FromOps());
+        assert(!SsaPrelude.HasEnergyCostX(unplayable.Prelude) && !SsaPrelude.TryMatchFixedEnergyCost(unplayable.Prelude, out _)
+            && SsaPrelude.GetDisplayEnergyCost(unplayable) == -1, "An unplayable card with no Energy cost must display -1 without a payment.");
     }
 
     private static void TestPowerSlotMutation(SsaExtensionRegistry builtIns, SsaCard reference, Action<bool, string> assert)
