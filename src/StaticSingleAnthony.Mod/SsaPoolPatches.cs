@@ -406,16 +406,33 @@ internal static class SsaPoolPatches
     internal static class RunManagerCanonicalizeSavePatch
     {
         [HarmonyPostfix]
-        public static void Postfix(ref SerializableRun __result) =>
-            SsaSnapshotPersistence.AttachToSave(__result);
+        public static void Postfix(SerializableRun save, SerializableRun __result)
+        {
+            if (!RunManager.Instance.IsInProgress)
+            {
+                SsaSnapshotPersistence.AttachToSave(__result);
+                return;
+            }
+
+            // FromSerializable strips the carrier. A detached save must keep its own snapshot.
+            var id = ModelDb.Modifier<SsaPoolSnapshotModifier>().Id;
+            var carrier = save.Modifiers.LastOrDefault(modifier => modifier.Id == id);
+            if (carrier != null)
+                __result.Modifiers.Add(carrier);
+        }
     }
 
     [HarmonyPatch(typeof(RunState), nameof(RunState.FromSerializable))]
     internal static class RunStateFromSerializablePatch
     {
         [HarmonyPrefix]
-        public static void Prefix(SerializableRun save) =>
-            SsaSnapshotPersistence.PrepareSavedRun(save, "RunState.FromSerializable");
+        public static void Prefix(SerializableRun save)
+        {
+            // Saved-run setup requires an empty RunManager. During play this is a detached
+            // copy, e.g. FullMapPreview cloning a merchant player, and shares the live pool.
+            if (!RunManager.Instance.IsInProgress)
+                SsaSnapshotPersistence.PrepareSavedRun(save, "RunState.FromSerializable");
+        }
 
         [HarmonyPostfix]
         public static void Postfix(RunState __result)

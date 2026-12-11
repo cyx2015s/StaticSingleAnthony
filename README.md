@@ -10,6 +10,8 @@
 
 ## 支持的语句与文档说明
 
+角色 Mod 的接入步骤、注册示例和本项目的维护标准见 [AGENTS.md](AGENTS.md)。
+
 当前版本 **0.2.0** 对应游戏 **v0.115.0**。SSA 收录原版百科中六名角色的初始牌、奖励牌、先古牌和商店无色牌，共 611 张，每张都包含升级版。单人随机合成使用其中的 568 张，包括全部 12 张角色先古牌。[更新日志](CHANGELOG.md)
 
 - 完整 SSA IR 语句、控制流原语（**明确包含 `IfOp` 条件分支 `if / else` 及 `ResourceIfElse` 生成模式**）、角色频率权重及 `SsaCharacterModApi` 接入指南，请见 [SSA IR 与语句规范](docs/ssa-ir-and-ops.md)。
