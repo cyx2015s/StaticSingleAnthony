@@ -81,8 +81,7 @@ public static class DefectCatalog
 
             Pwr("BiasedCognition", "偏差认知", "Biased Cognition", 1, CardRarity.Ancient, () => SsaRegion.FromOps(
                 new ModifyPowerOp(Player, "focus", C(Rank(5, 6))),
-                new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
-                    new ModifyPowerOp(Player, "focus", C(-1))), Algebra: PowerAlgebraKind.AdditiveGroup))),
+                new ModifyPowerOp(Player, "biased_cognition", C(1, false)))),
 
             Skl("BoostAway", "高速脱离", "Boost Away", 0, CardRarity.Common, TargetMode.Self, _ => SsaRegion.FromOps(
                 new GainBlockOp(Player, C(Rank(6, 9)), DamageProps.Powered),

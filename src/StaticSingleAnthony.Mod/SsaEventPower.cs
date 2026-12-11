@@ -975,6 +975,8 @@ public sealed class SsaEventPower : PowerModel
 
     public override async Task AfterDamageGiven(PlayerChoiceContext choiceContext, Creature? dealer, DamageResult result, ValueProp props, Creature target, CardModel? cardSource)
     {
+        if (dealer is not null && (dealer == Owner || dealer.PetOwner?.Creature == Owner) && props.IsPoweredAttack() && result.TotalDamage > 0)
+            await TryFireAsync("owner_or_pet_attack_damage", choiceContext, eventCard: cardSource, eventActor: target, eventAmount: result.TotalDamage);
         if (Owner.Player?.Osty is { } osty && dealer == osty && target != Owner && target != osty && result.TotalDamage > 0)
             await TryFireAsync("osty_hits_enemy", choiceContext, eventCard: cardSource, eventActor: target, eventAmount: result.TotalDamage);
         if (dealer != Owner || target == Owner || !props.IsPoweredAttack()) return;

@@ -79,6 +79,32 @@ public sealed class MockActor(string name, int hp, int maxHp)
 public sealed class MockPlayer
 {
     public MockActor Actor { get; } = new("Player", 80, 80);
+    private MockActor? _osty;
+
+    // Existing simulations may seed current HP directly through Resources["osty_summon"].
+    internal MockActor? Osty
+    {
+        get
+        {
+            var hp = GetResource("osty_summon");
+            if (hp <= 0)
+            {
+                _osty = null;
+                return null;
+            }
+            _osty ??= new MockActor("Osty", hp, hp);
+            _osty.Hp = hp;
+            _osty.MaxHp = Math.Max(_osty.MaxHp, hp);
+            return _osty;
+        }
+    }
+
+    internal void SetOstyHp(int hp, int maxHp)
+    {
+        Resources["osty_summon"] = hp;
+        if (Osty is { } osty)
+            osty.MaxHp = maxHp;
+    }
     public Dictionary<string, int> Resources { get; } = new(StringComparer.Ordinal)
     {
         ["energy"] = 3,
@@ -131,6 +157,10 @@ public sealed class MockPlayer
         }
         switch (id)
         {
+            case "osty_summon":
+                var osty = Osty;
+                SetOstyHp(Math.Max(0, (osty?.Hp ?? 0) + delta), (osty?.MaxHp ?? 0) + Math.Max(0, delta));
+                break;
             case "hp":
                 Actor.Hp = Math.Clamp(Actor.Hp + delta, 0, Actor.MaxHp);
                 break;
@@ -386,6 +416,9 @@ public sealed class MockCombatState
     {
         CounterQueries["party_cards_exhausted_this_combat"] = state => state.CardsExhaustedThisCombat;
         StatQueries["other_card_energy_this_turn"] = (state, _, card) => state.EnergySpentThisTurn - (card?.EnergySpentOnActivePlay ?? 0);
+        StatQueries["osty_alive"] = (state, _, _) => state.Player.Osty is null ? 0 : 1;
+        StatQueries["osty_hp"] = (state, _, _) => state.Player.Osty?.Hp ?? 0;
+        StatQueries["osty_max_hp"] = (state, _, _) => state.Player.Osty?.MaxHp ?? 0;
         CounterQueries["completed_plays_this_turn"] = state => state.CompletedPlaysThisTurn;
         PredicateEvaluators["any"] = _ => true;
         PredicateEvaluators["attack"] = c => c.CurrentCardDefinition.Shell.Type == CardType.Attack;

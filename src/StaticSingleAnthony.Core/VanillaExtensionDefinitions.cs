@@ -336,6 +336,17 @@ internal static class VanillaExtensionDefinitions
         reg.RegisterPool(new("tarot_pool", "塔罗", "Tarot", ["fool"]));
 
         // Native powers with composition rules that depend on combat history or another power.
+        // Preserve the previous combat-listener valuations for recurring stat losses and star gains.
+        reg.RegisterPower(new("biased_cognition", "偏差认知", "Biased Cognition", 1607, IsDebuff: true, AllowedCharacters: ["defect"],
+            SelfGainChineseTemplate: "在你的回合开始时，失去{0}点集中。", SelfGainEnglishTemplate: "At the start of your turn, lose {0} Focus.")
+            { OwnerTurnStartPowerLoss = "focus" });
+        reg.RegisterPower(new("wraith_form", "幽魂形态", "Wraith Form", 1361, IsDebuff: true, AllowedCharacters: ["silent"],
+            SelfGainChineseTemplate: "在你的回合开始时，失去{0}点敏捷。", SelfGainEnglishTemplate: "At the start of your turn, lose {0} Dexterity.")
+            { OwnerTurnStartPowerLoss = "dexterity" });
+        reg.RegisterPower(new("the_sealed_throne", "封印王座", "The Sealed Throne", 4838, AllowedCharacters: ["regent"],
+            SelfGainChineseTemplate: "你每打出一张牌，获得{0}颗蓝星。", SelfGainEnglishTemplate: "Whenever you play a card, gain {0} Star.",
+            PluralSelfGainEnglishTemplate: "Whenever you play a card, gain {0} Stars.")
+            { BeforeCardPlayResourceGain = "star" });
         reg.RegisterPower(new("cruelty", "残酷", "Cruelty", 24, AllowedCharacters: ["ironclad"],
             SelfGainChineseTemplate: "易伤的伤害加成额外增加{0}个百分点。", SelfGainEnglishTemplate: "Vulnerable increases damage by an additional {0} percentage points."));
         reg.RegisterPower(new("tracking", "跟踪", "Tracking", 26, AllowedCharacters: ["silent"],
@@ -391,6 +402,8 @@ internal static class VanillaExtensionDefinitions
             [new("%ev_actor", SsaType.Actor)], ExpectedTriggersPerCombat: 5.0, ExpectedTriggersThisTurn: 1.5, ImplicitTargetIsEventActor: true, AllowInRandomEventSlot: true, AllowedCharacters: ["silent", "necrobinder"]));
         reg.RegisterEvent(new("attack_damages_enemy", "每当你的攻击对一名敌人造成伤害时", "Whenever your Attack deals damage to an enemy",
             [new("%ev_actor", SsaType.Actor)], ExpectedTriggersPerCombat: 6.0, ExpectedTriggersThisTurn: 2.0, ImplicitTargetIsEventActor: true, AllowInRandomEventSlot: true, AllowedCharacters: ["regent"]));
+        reg.RegisterEvent(new("owner_or_pet_attack_damage", "每当你或宠物的攻击造成伤害时", "Whenever an Attack by you or your pet deals damage",
+            [new("%ev_actor", SsaType.Actor)], ExpectedTriggersPerCombat: 6.0, ExpectedTriggersThisTurn: 2.0, ImplicitTargetIsEventActor: true, AllowInRandomEventSlot: true, AllowedCharacters: ["necrobinder"]));
         reg.RegisterEvent(new("card_drawn_during_turn", "每当你在回合进行中抽到一张牌时", "Whenever you draw a card during your turn",
             [new("%ev_card", SsaType.CardRef)], ExpectedTriggersPerCombat: 6.0, ExpectedTriggersThisTurn: 2.0, AllowInRandomEventSlot: true, AllowedCharacters: ["silent"]));
         reg.RegisterEvent(new("lightning_evoked", "每当你激发闪电充能球时", "Whenever you Evoke Lightning",
@@ -423,7 +436,7 @@ internal static class VanillaExtensionDefinitions
             [], ExpectedTriggersPerCombat: 5.0, ExpectedTriggersThisTurn: 1.7, AllowInRandomEventSlot: false, AllowedCharacters: ["regent"]));
         reg.RegisterEvent(new("draw_pile_shuffled", "每当你的抽牌堆洗牌时", "Whenever you shuffle your Draw Pile",
             [], ExpectedTriggersPerCombat: 1.5, ExpectedTriggersThisTurn: 0.5, AllowInRandomEventSlot: true, AllowedCharacters: ["colorless", "silent"]));
-        reg.RegisterEvent(new("melody_gained", "每当你演奏旋律时", "Whenever you gain a Melody",
+        reg.RegisterEvent(new("melody_gained", "每当你获得旋律时", "Whenever you gain a Melody",
             [], ExpectedTriggersPerCombat: 4.5, ExpectedTriggersThisTurn: 1.5, AllowInRandomEventSlot: true, AllowedCharacters: ["fool"]));
         reg.RegisterEvent(new("melody_wah_gained", "每当你获得“哇”旋律时", "Whenever you gain Wah Melody",
             [], ExpectedTriggersPerCombat: 2.0, ExpectedTriggersThisTurn: 0.7, AllowInRandomEventSlot: false, AllowedCharacters: ["fool"]));

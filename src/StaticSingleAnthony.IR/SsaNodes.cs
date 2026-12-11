@@ -432,6 +432,15 @@ public sealed record ChannelOrbOp(string OrbId, IntExpr Count) : SsaOp
 public sealed record EvokeOrbOp(string ScopeId, IntExpr Times) : SsaOp
 {
     public override IEnumerable<SsaValue> ReferencedValues() => Ref(Times);
+
+    /// <summary>The native queue starts at the rightmost orb. Remove each orb on its last evocation.</summary>
+    public IEnumerable<(bool FromQueueTail, bool Dequeue)> GetEvocations(int orbCount, int times)
+    {
+        var selectedCount = ScopeId == "all" ? orbCount : Math.Min(1, orbCount);
+        for (var orb = 0; orb < selectedCount; orb++)
+            for (var repeat = 0; repeat < times; repeat++)
+                yield return (ScopeId == "leftmost", repeat == times - 1);
+    }
 }
 
 public sealed record TriggerOrbPassiveOp(string ScopeId, IntExpr Times, TargetExpr? Target = null) : SsaOp

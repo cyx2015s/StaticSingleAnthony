@@ -329,7 +329,7 @@ public static class NecrobinderCatalog
                 new DealDamageOp(tgt, C(Amount(27, 33)), C(1, false), DamageProps.Powered)), [CardKeyword.Retain]),
 
             Pwr("ReaperForm", "死神形态", "Reaper Form", 3, CardRarity.Rare, () => SsaRegion.FromOps(
-                new OnEventOp("attack_damages_enemy", EventLifetime.Combat, SsaRegion.WithParams([evActor],
+                new OnEventOp("owner_or_pet_attack_damage", EventLifetime.Combat, SsaRegion.WithParams([evActor],
                     new QueryStatOp(Player, "event_amount", st),
                     new ModifyPowerOp(new TargetExpr.BoundActor(evActor), "doom", V(st))),
                     Algebra: PowerAlgebraKind.AdditiveGroup)), kw: upgraded ? [CardKeyword.Retain] : []),

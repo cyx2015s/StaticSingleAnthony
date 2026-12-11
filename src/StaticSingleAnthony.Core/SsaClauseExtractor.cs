@@ -229,7 +229,7 @@ public sealed partial class SsaCorpusClauseBank
                 "card_drawn" or "card_drawn_during_turn" or "ethereal_drawn" or "status_drawn_first" or "on_card_drawn" => op is DrawCardsOp or DrawUntilOp,
                 "card_exhausted" or "on_card_exhausted" => op is ExhaustCardsOp,
                 "card_discarded" or "on_card_discarded" => op is DiscardCardsOp,
-                "attack_damages_enemy" or "attack_unblocked_damage" or "damage_dealt" or "on_damage_dealt" or "on_attack_damage_dealt" => op is DealDamageOp or CustomOp { Opcode: "vanilla_dmg_op" },
+                "attack_damages_enemy" or "attack_unblocked_damage" or "owner_or_pet_attack_damage" or "damage_dealt" or "on_damage_dealt" or "on_attack_damage_dealt" => op is DealDamageOp or CustomOp { Opcode: "vanilla_dmg_op" },
                 "orb_channeled" or "on_orb_channeled" => op is ChannelOrbOp,
                 "orb_evoked" or "lightning_evoked" or "on_orb_evoked" => op is EvokeOrbOp or ChannelOrbOp,
                 "debuff_applied" or "doom_applied" or "power_applied" or "on_power_applied" => op is ModifyPowerOp,

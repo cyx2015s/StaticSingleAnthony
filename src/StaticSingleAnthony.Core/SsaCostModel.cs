@@ -1161,7 +1161,7 @@ public sealed class SsaCostModel(SsaExtensionRegistry registry)
                 var bodyEnv = env.Clone();
                 bodyEnv.IntExpectation["__event_amount"] = ev.EventId switch
                 {
-                    "attack_damages_enemy" or "attack_unblocked_damage" => 8.0,
+                    "attack_damages_enemy" or "attack_unblocked_damage" or "owner_or_pet_attack_damage" => 8.0,
                     "energy_spent" or "star_gained_or_spent" => 1.5,
                     _ => 1.0
                 };

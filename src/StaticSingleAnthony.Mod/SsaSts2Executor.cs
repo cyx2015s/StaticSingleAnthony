@@ -1880,25 +1880,13 @@ internal static class SsaSts2Executor
 
                 case EvokeOrbOp evOrb:
                 {
-                    var times = Math.Max(0, EvalStaticInt(evOrb.Times, values));
-                    if (evOrb.ScopeId == "leftmost")
+                    var orbCount = owner.PlayerCombatState?.OrbQueue.Orbs.Count ?? 0;
+                    foreach (var (fromQueueTail, dequeue) in evOrb.GetEvocations(orbCount, EvalStaticInt(evOrb.Times, values)))
                     {
-                        for (var k = 0; k < times; k++)
-                            await OrbCmd.EvokeNext(choiceContext, owner);
-                    }
-                    else if (evOrb.ScopeId == "all")
-                    {
-                        var orbCount = owner.PlayerCombatState?.OrbQueue.Orbs.Count ?? 0;
-                        for (var r = 0; r < times; r++)
-                        {
-                            for (var k = 0; k < orbCount; k++)
-                                await OrbCmd.EvokeNext(choiceContext, owner, dequeue: r == times - 1);
-                        }
-                    }
-                    else
-                    {
-                        for (var k = 0; k < times; k++)
-                            await OrbCmd.EvokeLast(choiceContext, owner);
+                        if (fromQueueTail)
+                            await OrbCmd.EvokeLast(choiceContext, owner, dequeue);
+                        else
+                            await OrbCmd.EvokeNext(choiceContext, owner, dequeue);
                     }
                     break;
                 }
@@ -1913,7 +1901,7 @@ internal static class SsaSts2Executor
                             : null;
                         IReadOnlyList<OrbModel> targetOrbs = trOrb.ScopeId switch
                         {
-                            "rightmost" => orbPcs.OrbQueue.Orbs is { Count: > 0 } ? [orbPcs.OrbQueue.Orbs[^1]] : [],
+                            "rightmost" => orbPcs.OrbQueue.Orbs is { Count: > 0 } ? [orbPcs.OrbQueue.Orbs[0]] : [],
                             "all" => orbPcs.OrbQueue.Orbs.ToList(),
                             _ when OrbRuntimes.TryGetValue(trOrb.ScopeId, out var runtime) && runtime.MatchesOrb is { } matches =>
                                 orbPcs.OrbQueue.Orbs.Where(matches).ToList(),

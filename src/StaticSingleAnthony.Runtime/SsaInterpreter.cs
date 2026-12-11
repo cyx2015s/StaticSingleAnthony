@@ -234,8 +234,6 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             if (statId == "hand_space") { value = Math.Max(0, 10 - state.Player.Hand.Count); return true; }
             if (statId == "orb_count") { value = state.Player.Orbs.Count; return true; }
             if (statId == "unique_orb_count") { value = state.Player.Orbs.Distinct(StringComparer.Ordinal).Count(); return true; }
-            if (statId == "osty_alive") { value = state.Player.GetResource("osty_summon") > 0 ? 1 : 0; return true; }
-            if (statId is "osty_hp" or "osty_max_hp") { value = state.Player.GetResource("osty_summon"); return true; }
             if (statId == "enemies_count") { value = state.Enemies.Count(e => e.IsAlive); return true; }
             if (target is TargetExpr.PlayerSelf || (target is TargetExpr.BoundActor ba && ba.ActorVar.Name == "%player"))
             {
@@ -474,6 +472,10 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             frame.Values[SsaPrelude.EnergyXValue.Name] = spentEnergyX;
         if (spentStarX > 0 && SsaPrelude.HasStarCostX(def.Prelude))
             frame.Values[SsaPrelude.StarXValue.Name] = spentStarX;
+
+        foreach (var (id, stacks) in state.Player.Actor.Powers.ToArray())
+            if (stacks > 0 && registry.Powers.GetValueOrDefault(id)?.BeforeCardPlayResourceGain is { } resource)
+                GainResource(state, resource, stacks, playId);
 
         var replayAttack = mode != PlayMode.Replay && def.Shell.Type == CardType.Attack
             && state.RuleAmounts.GetValueOrDefault("ironclad_replay_next_attacks") > 0;
@@ -722,7 +724,34 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         }
         state.EventLog.Add($"TurnStart(T{state.TurnNumber})");
         DispatchEvent(state, "before_turn_start", eventCard: null, eventActor: null, sourcePlayId: -1);
+        var player = state.Player.Actor;
+        foreach (var (id, stacks) in player.Powers.ToArray())
+            if (stacks > 0 && registry.Powers.GetValueOrDefault(id)?.OwnerTurnStartPowerLoss is { } power)
+                TryModifyPower(player, power, -stacks);
         DispatchEvent(state, "turn_start", eventCard: null, eventActor: null, sourcePlayId: -1);
+    }
+
+    private bool TryModifyPower(MockActor actor, string powerId, int amount)
+    {
+        var power = registry.Powers.GetValueOrDefault(powerId);
+        var isDebuff = amount > 0 && power?.IsDebuff == true || amount < 0 && power?.NegativeApplicationIsDebuff == true;
+        if (isDebuff && actor.Powers.GetValueOrDefault("artifact") > 0)
+        {
+            actor.Powers["artifact"]--;
+            return false;
+        }
+        actor.Powers[powerId] = actor.Powers.GetValueOrDefault(powerId) + amount;
+        return true;
+    }
+
+    private void GainResource(MockCombatState state, string id, int amount, int playId)
+    {
+        state.Player.AddResource(id, amount);
+        if (id == "star" && amount > 0)
+        {
+            state.StarsGainedThisTurn += amount;
+            DispatchEvent(state, "star_gained", null, state.Player.Actor, playId, amount);
+        }
     }
 
     private PrePlayCommitSnapshot ResolvePrePlayCosts(
@@ -857,8 +886,6 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                             "orb_count" => state.Player.Orbs.Count,
                             "unique_orb_count" => state.Player.Orbs.Distinct(StringComparer.Ordinal).Count(),
                             "all_poison_sum" => state.Enemies.Where(e => e.IsAlive).Sum(e => e.Powers.GetValueOrDefault("poison")),
-                            "osty_alive" => state.Player.GetResource("osty_summon") > 0 ? 1 : 0,
-                            "osty_hp" or "osty_max_hp" => state.Player.GetResource("osty_summon"),
                             "doom_applied_this_turn" => state.DoomAppliedThisTurn ? 1 : 0,
                             "enemies_count" => state.Enemies.Count(e => e.IsAlive),
                             "has_any_arrow" => state.Player.GetResource("arrow") > 0 ? 1 : 0,
@@ -1337,6 +1364,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     var amt = EvalInt(pw.Amount, frame);
                     if (pw is { PowerId: "aim", Target: TargetExpr.PlayerSelf, Amount: IntExpr.Const })
                         amt += hostCard.RunBonusAim;
+                    var modified = new List<MockActor>();
                     foreach (var actor in ResolveActors(pw.Target, state, frame))
                     {
                         if (pw.PowerId == "impaled")
@@ -1349,19 +1377,20 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                             }
                             continue;
                         }
-                        actor.Powers[pw.PowerId] = actor.Powers.GetValueOrDefault(pw.PowerId) + amt;
+                        if (TryModifyPower(actor, pw.PowerId, amt))
+                            modified.Add(actor);
                     }
-                    if (pw.PowerId == "vulnerable" && amt > 0)
+                    if (pw.PowerId == "vulnerable" && amt > 0 && modified.Count > 0)
                         DispatchEvent(state, "vulnerable_applied", null, null, frame.PlayId);
-                    if (pw.PowerId == "doom" && amt > 0)
+                    if (pw.PowerId == "doom" && amt > 0 && modified.Count > 0)
                     {
                         state.DoomAppliedThisTurn = true;
-                        foreach (var actor in ResolveActors(pw.Target, state, frame))
+                        foreach (var actor in modified)
                             DispatchEvent(state, "doom_applied", null, actor, frame.PlayId);
                     }
                     if (pw.PowerId is "weak" or "vulnerable" or "poison" or "doom" && amt > 0)
                     {
-                        foreach (var actor in ResolveActors(pw.Target, state, frame))
+                        foreach (var actor in modified)
                         {
                             if (actor != state.Player.Actor)
                                 DispatchEvent(state, "debuff_applied", null, actor, frame.PlayId);
@@ -1371,16 +1400,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 }
 
                 case GainResourceOp gr:
-                {
-                    var gained = EvalInt(gr.Amount, frame);
-                    state.Player.AddResource(gr.ResourceId, gained);
-                    if (gr.ResourceId == "star" && gained > 0)
-                    {
-                        state.StarsGainedThisTurn += gained;
-                        DispatchEvent(state, "star_gained", null, state.Player.Actor, frame.PlayId, gained);
-                    }
+                    GainResource(state, gr.ResourceId, EvalInt(gr.Amount, frame), frame.PlayId);
                     break;
-                }
 
                 case SpendResourceOp sr:
                 {
@@ -1493,30 +1514,15 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
 
                 case EvokeOrbOp evOrb:
                 {
-                    var times = Math.Max(0, EvalInt(evOrb.Times, frame));
-                    if (evOrb.ScopeId == "all")
+                    var orbs = state.Player.Orbs;
+                    foreach (var (fromQueueTail, dequeue) in evOrb.GetEvocations(orbs.Count, EvalInt(evOrb.Times, frame)))
                     {
-                        var snapshot = state.Player.Orbs.ToList();
-                        state.Player.Orbs.Clear();
-                        foreach (var orb in snapshot)
-                        {
-                            for (var k = 0; k < times; k++)
-                            {
-                                if (orb == "lightning")
-                                    DispatchEvent(state, "lightning_evoked", null, state.Enemies.FirstOrDefault(e => e.IsAlive), frame.PlayId);
-                            }
-                        }
-                    }
-                    else if (state.Player.Orbs.Count > 0 && times > 0)
-                    {
-                        var idx = evOrb.ScopeId == "leftmost" ? 0 : state.Player.Orbs.Count - 1;
-                        var orb = state.Player.Orbs[idx];
-                        state.Player.Orbs.RemoveAt(idx);
-                        for (var k = 0; k < times; k++)
-                        {
-                            if (orb == "lightning")
-                                DispatchEvent(state, "lightning_evoked", null, state.Enemies.FirstOrDefault(e => e.IsAlive), frame.PlayId);
-                        }
+                        if (orbs.Count == 0) break;
+                        var index = fromQueueTail ? orbs.Count - 1 : 0;
+                        var orb = orbs[index];
+                        if (dequeue) orbs.RemoveAt(index);
+                        if (orb == "lightning")
+                            DispatchEvent(state, "lightning_evoked", null, state.Enemies.FirstOrDefault(e => e.IsAlive), frame.PlayId);
                     }
                     break;
                 }
@@ -1529,7 +1535,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                         throw new InvalidOperationException($"{trOrb.ScopeId} orbs cannot target creatures.");
                     IEnumerable<string> orbs = trOrb.ScopeId switch
                     {
-                        "rightmost" => [state.Player.Orbs[^1]],
+                        "rightmost" => [state.Player.Orbs[0]],
                         "all" => state.Player.Orbs,
                         _ => state.Player.Orbs.Where(o => string.Equals(o, trOrb.ScopeId, StringComparison.Ordinal))
                     };
@@ -1676,51 +1682,59 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 case CustomOp { Namespace: "sts2", Opcode: "shoot_arrow" } sa:
                 {
                     var arrows = sa.IntArgs.TryGetValue("arrows", out var aExpr) ? Math.Max(1, EvalInt(aExpr, frame)) : 1;
-                    if (state.Player.GetResource("arrow") < arrows)
-                        break;
-
                     var tgtExpr = sa.TargetArgs is not null && sa.TargetArgs.TryGetValue("target", out var te)
                         ? te
                         : new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor));
-                    var targets = ResolveActors(tgtExpr, state, frame).Where(a => a.IsAlive).ToList();
-                    if (targets.Count == 0)
-                        break;
-
-                    state.Player.AddResource("arrow", -arrows);
-                    var impaleTgt = targets[0];
-                    impaleTgt.EmbeddedArrows += arrows;
-                    if (impaleTgt.Powers.GetValueOrDefault("impaled") == 0)
-                        impaleTgt.Powers["impaled"] = 3;
-
                     var dmg = sa.IntArgs.TryGetValue("damage", out var dExpr) ? EvalInt(dExpr, frame) : 0;
                     var hits = sa.IntArgs.TryGetValue("hits", out var hExpr) ? Math.Max(1, EvalInt(hExpr, frame)) : 1;
-                    var aimMult = GetVanillaOpConstAmount(hostCard.CurrentCardDefinition.Body, "fool_aim_multiplier");
-                    var aimBonus = state.Player.Actor.Powers.GetValueOrDefault("aim") * Math.Max(1, aimMult);
-                    var shotMult = 1.0;
-                    if (state.Player.Actor.Powers.GetValueOrDefault("honing") > 0) shotMult *= 2.0;
-                    if (state.Player.Actor.Powers.GetValueOrDefault("quietus") is > 1 and var qMult)
+                    var totalDealt = 0;
+                    var shotSucceeded = false;
+                    for (var shot = 0; shot < arrows && state.Player.GetResource("arrow") > 0; shot++)
                     {
-                        shotMult *= qMult;
-                        state.Player.Actor.Powers["quietus"] = 0;
-                    }
-                    if (impaleTgt.Powers.GetValueOrDefault("dislike_you") is > 0 and var dyPct)
-                    {
-                        shotMult *= 1.0 + dyPct / 100.0;
-                        impaleTgt.Powers.Remove("dislike_you");
-                    }
-                    var effectiveDmg = Math.Max(0, (int)Math.Floor((dmg + aimBonus) * shotMult));
-                    var aimBonuses = state.NextShotKillAimBonuses.ToArray();
-                    state.NextShotKillAimBonuses.Clear();
-                    var killed = ExecuteDealDamageHits(state, frame, tgtExpr, effectiveDmg, hits, DamageProps.Powered, sa.Result, null);
-                    if (killed)
-                    {
-                        foreach (var (source, bonus) in aimBonuses)
-                            source.RunBonusAim += bonus;
-                    }
-                    DispatchEvent(state, "arrow_shot", hostCard, impaleTgt, frame.PlayId);
-                    DispatchEvent(state, "enemy_impaled", hostCard, impaleTgt, frame.PlayId);
+                        var target = ResolveActors(tgtExpr, state, frame).FirstOrDefault(a => a.IsAlive);
+                        if (target is null) break;
+                        shotSucceeded = true;
+                        state.Player.AddResource("arrow", -1);
+                        DispatchEvent(state, "arrow_shot", hostCard, target, frame.PlayId);
+                        if (!target.IsAlive)
+                        {
+                            state.Player.AddResource("arrow", 1);
+                            continue;
+                        }
 
-                    if (sa.Regions is not null && sa.Regions.TryGetValue("follow_up", out var fu))
+                        var aimMult = GetVanillaOpConstAmount(hostCard.CurrentCardDefinition.Body, "fool_aim_multiplier");
+                        var aimBonus = state.Player.Actor.Powers.GetValueOrDefault("aim") * Math.Max(1, aimMult);
+                        var shotMult = state.Player.Actor.Powers.GetValueOrDefault("honing") > 0 ? 2.0 : 1.0;
+                        if (state.Player.Actor.Powers.GetValueOrDefault("quietus") is > 1 and var qMult)
+                        {
+                            shotMult *= qMult;
+                            state.Player.Actor.Powers["quietus"] = 0;
+                        }
+                        if (target.Powers.GetValueOrDefault("dislike_you") is > 0 and var dyPct)
+                        {
+                            shotMult *= 1.0 + dyPct / 100.0;
+                            target.Powers.Remove("dislike_you");
+                        }
+                        var effectiveDmg = Math.Max(0, (int)Math.Floor((dmg + aimBonus) * shotMult));
+                        var aimBonuses = state.NextShotKillAimBonuses.ToArray();
+                        state.NextShotKillAimBonuses.Clear();
+                        var killed = ExecuteDealDamageHits(state, frame, tgtExpr, effectiveDmg, hits, DamageProps.Powered, sa.Result, null);
+                        if (sa.Result is not null)
+                            totalDealt += (int)frame.Values[sa.Result.Name]!;
+                        if (killed)
+                            foreach (var (source, bonus) in aimBonuses)
+                                source.RunBonusAim += bonus;
+
+                        target.EmbeddedArrows++;
+                        if (target.Powers.GetValueOrDefault("impaled") == 0)
+                            target.Powers["impaled"] = 3;
+                        DispatchEvent(state, "enemy_impaled", hostCard, target, frame.PlayId);
+                        if (!target.IsAlive)
+                            DislodgeAllArrows(state, hostCard, target, frame.PlayId);
+                    }
+                    if (sa.Result is not null)
+                        frame.Values[sa.Result.Name] = totalDealt;
+                    if (shotSucceeded && sa.Regions is not null && sa.Regions.TryGetValue("follow_up", out var fu))
                     {
                         var subFrame = new SsaRuntimeFrame(new Dictionary<string, object?>(frame.Values, StringComparer.Ordinal), frame.Mode, frame.PlayId);
                         ExecuteRegion(state, hostCard, fu, subFrame, activeListener);
@@ -1737,15 +1751,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     if (impaledActors.Count > 0)
                     {
                         foreach (var tgt in impaledActors)
-                        {
-                            while (tgt.EmbeddedArrows > 0)
-                            {
-                                tgt.EmbeddedArrows--;
-                                state.Player.AddResource("arrow", 1);
-                                TriggerArrowDislodged(state, hostCard, tgt, frame.PlayId);
-                            }
-                            tgt.Powers["impaled"] = 0;
-                        }
+                            DislodgeAllArrows(state, hostCard, tgt, frame.PlayId);
                         if (da.Regions is not null && da.Regions.TryGetValue("follow_up", out var fu))
                         {
                             var subFrame = new SsaRuntimeFrame(new Dictionary<string, object?>(frame.Values, StringComparer.Ordinal), frame.Mode, frame.PlayId);
@@ -2106,7 +2112,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         int hits,
         DamageProps props,
         SsaValue? dealtResult,
-        SsaValue? fatalResult)
+        SsaValue? fatalResult,
+        MockActor? osty = null)
     {
         var sourceCardInst = frame.Values.GetValueOrDefault("%self") as MockCardInstance;
         var totalDealt = 0;
@@ -2118,11 +2125,8 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             foreach (var enemy in targets)
             {
                 if (!enemy.IsAlive) continue;
-                var dmg = ComputeDamage(state, state.Player.Actor, enemy, amt, props, sourceCardInst);
-                var blocked = props == DamageProps.Unblockable ? 0 : Math.Min(enemy.Block, dmg);
-                enemy.Block -= blocked;
-                var hpDmg = dmg - blocked;
-                var actual = enemy.ApplyHpDamage(hpDmg);
+                var dmg = ComputeDamage(state, osty ?? state.Player.Actor, enemy, amt, props, sourceCardInst);
+                var (actual, blocked) = ApplyDamage(state, enemy, dmg, props, frame.PlayId);
                 if (!enemy.IsAlive && enemy != state.Player.Actor && enemy.Powers.GetValueOrDefault("illusion") == 0)
                     killedEligibleEnemy = true;
                 totalDealt += actual;
@@ -2133,13 +2137,11 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     var nextImp = enemy.Powers["impaled"] - 1;
                     if (nextImp <= 0)
                     {
+                        enemy.Powers["impaled"] = 3;
                         if (enemy.EmbeddedArrows > 0)
-                        {
-                            enemy.EmbeddedArrows--;
-                            state.Player.AddResource("arrow", 1);
-                            TriggerArrowDislodged(state, sourceCardInst, enemy, frame.PlayId);
-                        }
-                        enemy.Powers["impaled"] = enemy.EmbeddedArrows > 0 ? 3 : 0;
+                            DislodgeArrow(state, sourceCardInst, enemy, frame.PlayId);
+                        if (enemy.EmbeddedArrows == 0)
+                            enemy.Powers.Remove("impaled");
                     }
                     else
                     {
@@ -2148,13 +2150,18 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 }
                 if (!enemy.IsAlive)
                 {
+                    DislodgeAllArrows(state, sourceCardInst, enemy, frame.PlayId);
                     fatalCount++;
                     DispatchEvent(state, "fatal", null, enemy, frame.PlayId);
                     DispatchEvent(state, "creature_dies", null, enemy, frame.PlayId);
                 }
-                if (props == DamageProps.Powered && dmg > 0)
-                    DispatchEvent(state, "attack_damages_enemy", sourceCardInst, enemy, frame.PlayId, dmg);
-                if (props == DamageProps.Powered && actual > 0)
+                if (props == DamageProps.Powered && actual + blocked > 0)
+                {
+                    DispatchEvent(state, "owner_or_pet_attack_damage", sourceCardInst, enemy, frame.PlayId, actual + blocked);
+                    DispatchEvent(state, osty is null ? "attack_damages_enemy" : "osty_hits_enemy",
+                        sourceCardInst, enemy, frame.PlayId, actual + blocked);
+                }
+                if (osty is null && props == DamageProps.Powered && actual > 0)
                     DispatchEvent(state, "attack_unblocked_damage", sourceCardInst, enemy, frame.PlayId, actual);
             }
         }
@@ -2166,8 +2173,16 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
         return killedEligibleEnemy;
     }
 
-    private void TriggerArrowDislodged(MockCombatState state, MockCardInstance? sourceCard, MockActor target, int playId)
+    private void DislodgeAllArrows(MockCombatState state, MockCardInstance? sourceCard, MockActor target, int playId)
     {
+        while (target.EmbeddedArrows > 0)
+            DislodgeArrow(state, sourceCard, target, playId);
+        target.Powers.Remove("impaled");
+    }
+
+    private void DislodgeArrow(MockCombatState state, MockCardInstance? sourceCard, MockActor target, int playId)
+    {
+        target.EmbeddedArrows--;
         if (sourceCard is not null)
         {
             var bonusEnergy = GetVanillaOpConstAmount(sourceCard.CurrentCardDefinition.Body, "fool_if_dislodged_energy");
@@ -2180,6 +2195,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             state.FirstArrowDislodgedThisTurn = true;
             DispatchEvent(state, "first_arrow_dislodged", sourceCard, target, playId);
         }
+        state.Player.AddResource("arrow", 1);
     }
 
     private static bool ContainsVanillaOp(SsaRegion region, string vanillaOpId) =>
@@ -2294,9 +2310,7 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
     public int SimulateEnemyAttackOnPlayer(MockCombatState state, MockActor attacker, int baseDamage)
     {
         var dmg = SimulateEnemyAttackDamage(state, attacker, baseDamage);
-        var blocked = Math.Min(state.Player.Actor.Block, dmg);
-        state.Player.Actor.Block -= blocked;
-        var unblocked = state.Player.Actor.ApplyHpDamage(dmg - blocked);
+        var (unblocked, _) = ApplyDamage(state, state.Player.Actor, dmg, DamageProps.Powered, -1);
         DispatchEvent(state, "attack_received", eventCard: null, eventActor: attacker, sourcePlayId: -1, eventAmount: dmg);
         if (unblocked > 0)
         {
@@ -2305,6 +2319,25 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
             DispatchEvent(state, "owner_hp_lost_during_turn", eventCard: null, eventActor: state.Player.Actor, sourcePlayId: -1, eventAmount: unblocked);
         }
         return unblocked;
+    }
+
+    private (int HpLoss, int Blocked) ApplyDamage(MockCombatState state, MockActor target, int damage, DamageProps props, int playId)
+    {
+        var blocked = props == DamageProps.Unblockable ? 0 : Math.Min(target.Block, damage);
+        target.Block -= blocked;
+        var remaining = damage - blocked;
+        if (remaining > 0 && props == DamageProps.Powered && target == state.Player.Actor && state.Player.Osty is { } osty)
+        {
+            remaining -= osty.ApplyHpDamage(remaining);
+            state.Player.SetOstyHp(osty.Hp, osty.MaxHp);
+            if (!osty.IsAlive)
+            {
+                var overflow = target.ApplyHpDamage(remaining);
+                DispatchEvent(state, "creature_dies", null, osty, playId);
+                return (overflow, blocked);
+            }
+        }
+        return (target.ApplyHpDamage(remaining), blocked);
     }
 
     public int SimulateEnemyAttackDamage(MockCombatState state, MockActor attacker, int baseDamage)
@@ -2442,30 +2475,19 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                 }
                 break;
             case "osty_damage":
-                if (state.Player.GetResource("osty_summon") > 0 && tgt is not null && amt > 0)
-                {
-                    state.OstyAttacksThisTurn++;
-                    var dmg = Math.Max(0, amt + state.RuleAmounts.GetValueOrDefault("necro_calcify"));
-                    tgt.ApplyHpDamage(Math.Max(0, dmg - tgt.Block));
-                    if (dmg > 0)
-                        DispatchEvent(state, "osty_hits_enemy", hostCard, tgt, frame.PlayId, dmg);
-                    DispatchEvent(state, "osty_attacked", hostCard, null, frame.PlayId);
-                }
-                break;
             case "osty_all_damage":
-                if (state.Player.GetResource("osty_summon") > 0 && amt > 0 && aliveEnemies.Count > 0)
+            {
+                var targets = id == "osty_all_damage" ? new TargetExpr.AllEnemies(new("%all_enemies", SsaType.EnemyGroup))
+                    : op.TargetArgs?.GetValueOrDefault("target");
+                if (state.Player.Osty is { } osty && amt > 0 && targets is not null && ResolveActors(targets, state, frame).Any(actor => actor.IsAlive))
                 {
                     state.OstyAttacksThisTurn++;
-                    var dmg = Math.Max(0, amt + state.RuleAmounts.GetValueOrDefault("necro_calcify"));
-                    foreach (var e in aliveEnemies)
-                    {
-                        e.ApplyHpDamage(Math.Max(0, dmg - e.Block));
-                        if (dmg > 0)
-                            DispatchEvent(state, "osty_hits_enemy", hostCard, e, frame.PlayId, dmg);
-                    }
+                    ExecuteDealDamageHits(state, frame, targets, amt + state.RuleAmounts.GetValueOrDefault("necro_calcify"),
+                        1, DamageProps.Powered, null, null, osty);
                     DispatchEvent(state, "osty_attacked", hostCard, null, frame.PlayId);
                 }
                 break;
+            }
             case "double_vuln_weak":
                 if (tgt is not null && amt > 0)
                     tgt.Powers["debilitate"] = tgt.Powers.GetValueOrDefault("debilitate") + amt;
@@ -2529,11 +2551,16 @@ public sealed class SsaInterpreter(SsaExtensionRegistry registry)
                     state.Player.Actor.Powers["block_next_turn"] = state.Player.Actor.Powers.GetValueOrDefault("block_next_turn") + state.Player.Actor.Block;
                 break;
             case "kill_osty":
-                state.Player.Resources["osty_summon"] = 0;
+                if (state.Player.Osty is { } killed)
+                {
+                    killed.Hp = 0;
+                    state.Player.SetOstyHp(0, 0);
+                    DispatchEvent(state, "creature_dies", null, killed, frame.PlayId);
+                }
                 break;
             case "heal_osty":
-                if (state.Player.GetResource("osty_summon") > 0 && amt > 0)
-                    state.Player.AddResource("osty_summon", amt);
+                if (state.Player.Osty is { } injured && amt > 0)
+                    state.Player.SetOstyHp(Math.Min(injured.MaxHp, injured.Hp + amt), injured.MaxHp);
                 break;
             case "apply_doom_self":
                 if (amt > 0)

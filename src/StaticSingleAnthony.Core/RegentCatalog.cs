@@ -437,8 +437,7 @@ public static class RegentCatalog
                 new ModifyPowerOp(Player, "vigor", C(Rank(7, 10))))),
 
             Pwr("TheSealedThrone", "封印王座", "The Sealed Throne", Rank(1, 0), CardRarity.Ancient, () => SsaRegion.FromOps(
-                new OnEventOp("card_played", EventLifetime.Combat, SsaRegion.WithParams([evCard],
-                    new GainResourceOp("star", C(1))), Algebra: PowerAlgebraKind.AdditiveGroup)), starCost: 3),
+                new ModifyPowerOp(Player, "the_sealed_throne", C(1, false))), starCost: 3),
 
             Skl("TheSmith", "铸剑者", "The Smith", 1, CardRarity.Rare, TargetMode.Self, _ => SsaRegion.FromOps(
                 new GainResourceOp("forge", C(Rank(30, 40)))), starCost: 4),

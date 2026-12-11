@@ -20,6 +20,9 @@ public static class SsaModBootstrap
         SsaCharacterModApi.RegisterPower<MegaCrit.Sts2.Core.Models.Powers.TrackingPower>("tracking");
         SsaCharacterModApi.RegisterPower<MegaCrit.Sts2.Core.Models.Powers.UnmovablePower>("unmovable");
         SsaCharacterModApi.RegisterPower<MegaCrit.Sts2.Core.Models.Powers.FastenPower>("fasten");
+        SsaCharacterModApi.RegisterPower<MegaCrit.Sts2.Core.Models.Powers.BiasedCognitionPower>("biased_cognition");
+        SsaCharacterModApi.RegisterPower<MegaCrit.Sts2.Core.Models.Powers.WraithFormPower>("wraith_form");
+        SsaCharacterModApi.RegisterPower<MegaCrit.Sts2.Core.Models.Powers.TheSealedThronePower>("the_sealed_throne");
         SsaRunManager.InitializeDefaults();
         SsaRitsuLibSettingsBridge.TryRegister();
 

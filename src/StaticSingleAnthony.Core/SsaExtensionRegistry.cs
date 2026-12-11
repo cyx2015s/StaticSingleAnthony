@@ -120,6 +120,13 @@ public sealed record PowerDescriptor(
     public bool IsPersistent { get; init; } = true;
     internal bool IsOngoingBuff => IsPersistent && !DiminishingDuration && !IsDebuff;
 
+    /// <summary>Applying a negative amount of this counter counts as a debuff.</summary>
+    public bool NegativeApplicationIsDebuff { get; init; }
+    /// <summary>Power lost once at the start of the owner's side, equal to the current stack count.</summary>
+    public string? OwnerTurnStartPowerLoss { get; init; }
+    /// <summary>Resource granted per stack before each owner card play, including replays.</summary>
+    public string? BeforeCardPlayResourceGain { get; init; }
+
     /// <summary>Allow slot mutation to replace an observed grant of this power.</summary>
     public bool AllowAsSlotMutationSource { get; init; } = true;
     /// <summary>Allow slot mutation to choose this power as a replacement grant.</summary>
@@ -825,7 +832,7 @@ public sealed class SsaExtensionRegistry
         reg.RegisterEnchant(new("sown", "播撒", "Sown", 2.20));
 
         // Built-in Powers (explicitly distinguishing AdditiveGroup vs InstancedStateful)
-        reg.RegisterPower(new("strength", "力量", "Strength", ValuePerStack: 525, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup, ExpectedQueryAmount: 2.5));
+        reg.RegisterPower(new("strength", "力量", "Strength", ValuePerStack: 525, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup, ExpectedQueryAmount: 2.5) { NegativeApplicationIsDebuff = true });
         reg.RegisterPower(new("strength_this_turn", "本回合力量", "Strength this turn", ValuePerStack: 210, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup, AutoHighlightName: false)
             { IsPersistent = false, AllowAsSlotMutationTarget = false });
         reg.RegisterPower(new("strength_gain", "获得力量", "Strength Gain", ValuePerStack: 525, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup, AutoHighlightName: false)
@@ -833,9 +840,9 @@ public sealed class SsaExtensionRegistry
         reg.RegisterPower(new("strength_loss_this_turn", "失去力量", "Strength loss this turn", ValuePerStack: 180, IsDebuff: true, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup, AutoHighlightName: false)
             { IsPersistent = false, AllowAsSlotMutationSource = false, AllowAsSlotMutationTarget = false });
         reg.RegisterPower(new("vigor", "活力", "Vigor", ValuePerStack: 185, ChineseUnit: "点", AllowedCharacters: ["regent", "colorless"], Algebra: PowerAlgebraKind.AdditiveGroup) { IsPersistent = false });
-        reg.RegisterPower(new("dexterity", "敏捷", "Dexterity", ValuePerStack: 525, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("dexterity", "敏捷", "Dexterity", ValuePerStack: 525, ChineseUnit: "点", Algebra: PowerAlgebraKind.AdditiveGroup) { NegativeApplicationIsDebuff = true });
         reg.RegisterPower(new("thorns", "荆棘", "Thorns", ValuePerStack: 420, ChineseUnit: "点", AllowedCharacters: ["silent"], Algebra: PowerAlgebraKind.AdditiveGroup));
-        reg.RegisterPower(new("focus", "集中", "Focus", ValuePerStack: 620, ChineseUnit: "点", AllowedCharacters: ["defect"], Algebra: PowerAlgebraKind.AdditiveGroup));
+        reg.RegisterPower(new("focus", "集中", "Focus", ValuePerStack: 620, ChineseUnit: "点", AllowedCharacters: ["defect"], Algebra: PowerAlgebraKind.AdditiveGroup) { NegativeApplicationIsDebuff = true });
         reg.RegisterPower(new("focus_this_turn", "本回合集中", "Focus this turn", ValuePerStack: 260, ChineseUnit: "点", AllowedCharacters: ["defect"], Algebra: PowerAlgebraKind.AdditiveGroup, AutoHighlightName: false) { IsPersistent = false });
         reg.RegisterPower(new("plating", "覆甲", "Plating", ValuePerStack: 320, ChineseUnit: "层", AllowedCharacters: ["ironclad", "regent", "colorless"], Algebra: PowerAlgebraKind.AdditiveGroup));
         reg.RegisterPower(new("intangible", "无实体", "Intangible", ValuePerStack: 1050, ChineseUnit: "层", AllowedCharacters: ["silent"], Algebra: PowerAlgebraKind.AdditiveGroup) { IsPersistent = false });

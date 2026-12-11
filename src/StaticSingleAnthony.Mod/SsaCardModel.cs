@@ -988,6 +988,8 @@ public abstract class SsaCardModel : CardModel
     public override async Task AfterDamageGiven(PlayerChoiceContext choiceContext, Creature? dealer, DamageResult result, ValueProp props, Creature target, CardModel? cardSource)
     {
         if (Owner is null || CurrentSsaCard.Passives.Operations.Count == 0) return;
+        if (dealer is not null && (dealer == Owner.Creature || dealer.PetOwner == Owner) && props.IsPoweredAttack() && result.TotalDamage > 0)
+            await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "owner_or_pet_attack_damage", choiceContext, eventCard: cardSource, eventActor: target, eventAmount: result.TotalDamage);
         if (Owner.Osty is { } osty && dealer == osty && target != Owner.Creature && target != osty && result.TotalDamage > 0)
             await SsaSts2Executor.ExecutePassivesForEventAsync(this, CurrentSsaCard, "osty_hits_enemy", choiceContext, eventCard: cardSource, eventActor: target, eventAmount: result.TotalDamage);
         if (dealer != Owner.Creature || target == Owner.Creature || !props.IsPoweredAttack()) return;

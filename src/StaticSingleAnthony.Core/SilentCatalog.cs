@@ -408,8 +408,7 @@ public static class SilentCatalog
 
             Pwr("WraithForm", "幽魂形态", "Wraith Form", 3, CardRarity.Ancient, () => SsaRegion.FromOps(
                 new ModifyPowerOp(Player, "intangible", C(upgraded ? 3 : 2)),
-                new OnEventOp("turn_start", EventLifetime.Combat, SsaRegion.FromOps(
-                    new ModifyPowerOp(Player, "dexterity", C(-1, false))), Algebra: PowerAlgebraKind.AdditiveGroup)))
+                new ModifyPowerOp(Player, "wraith_form", C(1, false))))
         ];
     }
 }

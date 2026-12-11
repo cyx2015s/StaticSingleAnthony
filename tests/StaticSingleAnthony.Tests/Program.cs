@@ -36,9 +36,12 @@ void Assert(bool condition, string message)
 }
 
 ReferenceRegistryTests.Run(Assert);
+AncientPowerTests.Run(registry, Assert);
 CardTextRegressionTests.Run(Assert);
 DefectRegentCatalogTests.Run(Assert, registry);
+FoolArrowTests.Run(Assert, registry);
 IroncladSilentCatalogTests.Run(registry, Assert);
+OstyCombatTests.Run(registry, Assert);
 MultiplayerCatalogTests.Run(Assert);
 SupplementalCatalogTests.Run(registry, Assert);
 
@@ -1989,16 +1992,16 @@ Console.WriteLine("\n=== 10. Keyword Multipliers, Sly Template Cost, Fatal 0.18,
 
     var worm = rt106.Enemies[0];
     var wormHpStart = worm.Hp;
-    // Shot #1 (arrows 2 -> 1): deals 6, embeds arrow #1, Impaled 0 -> 3 -> 1st hit reduces to 2, followUp +5 Block
+    // The first hit resolves before the arrow is embedded and starts its three-hit counter.
     interp106.PlayCard(rt106, new MockCardInstance(shootCard), worm);
     Assert(rt106.Player.GetResource("arrow") == 1 && worm.Hp == wormHpStart - 6
-        && worm.EmbeddedArrows == 1 && worm.Powers.GetValueOrDefault("impaled") == 2 && rt106.Player.Actor.Block == 5,
+        && worm.EmbeddedArrows == 1 && worm.Powers.GetValueOrDefault("impaled") == 3 && rt106.Player.Actor.Block == 5,
         $"After shot #1: arrow={rt106.Player.GetResource("arrow")}, hp={worm.Hp}, imp={worm.Powers.GetValueOrDefault("impaled")}, emb={worm.EmbeddedArrows}, blk={rt106.Player.Actor.Block}");
 
-    // Shot #2 (arrows 1 -> 0): non-additive Impaled stays 2 then hit reduces 2 -> 1! EmbeddedArrows=2, +5 Block (10)
+    // The second shot hits the existing arrow. Embedding another arrow preserves the shared counter.
     interp106.PlayCard(rt106, new MockCardInstance(shootCard), worm);
     Assert(rt106.Player.GetResource("arrow") == 0 && worm.Hp == wormHpStart - 12
-        && worm.EmbeddedArrows == 2 && worm.Powers.GetValueOrDefault("impaled") == 1 && rt106.Player.Actor.Block == 10,
+        && worm.EmbeddedArrows == 2 && worm.Powers.GetValueOrDefault("impaled") == 2 && rt106.Player.Actor.Block == 10,
         $"After shot #2: arrow={rt106.Player.GetResource("arrow")}, imp={worm.Powers.GetValueOrDefault("impaled")}, emb={worm.EmbeddedArrows}, blk={rt106.Player.Actor.Block}");
 
     // Shot #3 with 0 arrows: NO damage and NO followUp Block!
@@ -2006,11 +2009,14 @@ Console.WriteLine("\n=== 10. Keyword Multipliers, Sly Template Cost, Fatal 0.18,
     Assert(worm.Hp == wormHpStart - 12 && rt106.Player.Actor.Block == 10,
         $"0-arrow Shoot must deal 0 damage and skip followUp, got hp={worm.Hp}, blk={rt106.Player.Actor.Block}");
 
-    // Plain 1-hit attack reduces Impaled 1 -> 0, refunds 1 arrow, and resets Impaled to 3 because 1 embedded arrow remains!
+    // Two more attack hits dislodge the first arrow and reset the counter for the remaining arrow.
     var pokeCard = new SsaCard(
         new CardShell("t_poke", "轻击", "Poke", 0, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Common, [], []),
         SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
         SsaRegion.FromOps(new DealDamageOp(new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor)), new IntExpr.Const(2), new IntExpr.Const(1), DamageProps.Powered)));
+    interp106.PlayCard(rt106, new MockCardInstance(pokeCard), worm);
+    Assert(rt106.Player.GetResource("arrow") == 0 && worm.EmbeddedArrows == 2 && worm.Powers.GetValueOrDefault("impaled") == 1,
+        "Both arrows must remain embedded until the third powered attack hit.");
     interp106.PlayCard(rt106, new MockCardInstance(pokeCard), worm);
     Assert(rt106.Player.GetResource("arrow") == 1 && worm.EmbeddedArrows == 1 && worm.Powers.GetValueOrDefault("impaled") == 3,
         $"Dislodge #1 must refund 1 arrow & reset Impaled=3: arrow={rt106.Player.GetResource("arrow")}, emb={worm.EmbeddedArrows}, imp={worm.Powers.GetValueOrDefault("impaled")}");
@@ -2095,22 +2101,15 @@ Console.WriteLine("\n=== 10. Keyword Multipliers, Sly Template Cost, Fatal 0.18,
     Assert(rt107.GetCounter("melodies_played_this_turn") == 2,
         $"Distinct melodies played this turn must be 2, got {rt107.GetCounter("melodies_played_this_turn")}.");
 
-    // MelodicShot: Shoot 1 Arrow with 1 + 2 = 3 hits (3 hits dislodge that same arrow!)
-    var melVar = new SsaValue("%mel", SsaType.Int);
-    var mHitsVar = new SsaValue("%mh", SsaType.Int);
-    var melodicShot = new SsaCard(
-        new CardShell("t_mshot", "旋律射击", "Melodic Shot", 0, CardType.Attack, TargetMode.SingleEnemy, CardRarity.Rare, [], ["shoot"]),
-        SsaCard.DefaultEnvironment(TargetMode.SingleEnemy),
-        SsaRegion.FromOps(
-            new QueryCounterOp("melodies_played_this_turn", melVar),
-            new AddIntOp(new IntExpr.Const(1, false), new IntExpr.Var(melVar), mHitsVar),
-            ShootArrowCustomOpHandler.Create(new TargetExpr.SelectedEnemy(new SsaValue("%target", SsaType.Actor)), 5, new IntExpr.Var(mHitsVar))));
+    // Melodic Shot completes all three hits before embedding its arrow.
+    var melodicShot = VanillaCatalogRegistry.Fool.Single(card => card.Shell.Id == "Fool/MelodicShot");
     interp107.PlayCard(rt107, new MockCardInstance(melodicShot), rt107.Enemies[0]);
-    Assert(rt107.Enemies[0].Hp == 68 - 15 && rt107.Player.GetResource("arrow") == 2 && rt107.Enemies[0].Powers.GetValueOrDefault("impaled") == 0,
-        $"3-hit MelodicShot must deal 15 & immediately dislodge its arrow: hp={rt107.Enemies[0].Hp}, arrow={rt107.Player.GetResource("arrow")}, imp={rt107.Enemies[0].Powers.GetValueOrDefault("impaled")}");
+    Assert(rt107.Enemies[0].Hp == 68 - 3 * 12 && rt107.Player.GetResource("arrow") == 1
+        && rt107.Enemies[0].EmbeddedArrows == 1 && rt107.Enemies[0].Powers.GetValueOrDefault("impaled") == 3,
+        $"Melodic Shot must hit three times for 12 before embedding the arrow: hp={rt107.Enemies[0].Hp}, arrow={rt107.Player.GetResource("arrow")}, imp={rt107.Enemies[0].Powers.GetValueOrDefault("impaled")}");
 
-    // Shoot 1 Arrow (1-hit -> target stays Impaled=2), then BowSmack impaled condition triggers, then Wrest dislodges & grants +2 Energy!
-    interp107.PlayCard(rt107, new MockCardInstance(shootCard), rt107.Enemies[0]); // 53 - 6 = 47, arrow=1, impaled=2
+    // The second shot and Bow Smack hit the existing arrow; Wrest then dislodges both arrows.
+    interp107.PlayCard(rt107, new MockCardInstance(shootCard), rt107.Enemies[0]);
     var impQ = new SsaValue("%iq", SsaType.Int);
     var impCond = new SsaValue("%ic", SsaType.Bool);
     var bowSmackCard = new SsaCard(
@@ -2132,8 +2131,9 @@ Console.WriteLine("\n=== 10. Keyword Multipliers, Sly Template Cost, Fatal 0.18,
         SsaRegion.FromOps(DislodgeArrowsCustomOpHandler.Create(new TargetExpr.AllEnemies(new SsaValue("%all_enemies", SsaType.EnemyGroup)),
             SsaRegion.FromOps(new GainResourceOp("energy", new IntExpr.Const(2))))));
     interp107.PlayCard(rt107, new MockCardInstance(wrestCard));
-    Assert(rt107.Player.GetResource("arrow") == 2 && rt107.Enemies[0].Powers.GetValueOrDefault("impaled") == 0 && rt107.Player.GetResource("energy") == eBefore + 3,
-        $"Wrest must dislodge remaining arrow, clear Impaled, and grant +2 Energy: arrow={rt107.Player.GetResource("arrow")}, imp={rt107.Enemies[0].Powers.GetValueOrDefault("impaled")}, en={rt107.Player.GetResource("energy")}");
+    Assert(rt107.Player.GetResource("arrow") == 2 && rt107.Enemies[0].EmbeddedArrows == 0
+        && rt107.Enemies[0].Powers.GetValueOrDefault("impaled") == 0 && rt107.Player.GetResource("energy") == eBefore + 3,
+        $"Wrest must retrieve both arrows, clear Impaled, and grant +2 Energy: arrow={rt107.Player.GetResource("arrow")}, imp={rt107.Enemies[0].Powers.GetValueOrDefault("impaled")}, en={rt107.Player.GetResource("energy")}");
 
     // 10.8 Discard retrieval never widens to All, ReduceCost does not overtake 1-cost Damage, and Star-X runtime works
     var retDiscardVar = new SsaValue("%retd", SsaType.CardBag);
@@ -2383,12 +2383,14 @@ Console.WriteLine("\n=== 10. Keyword Multipliers, Sly Template Cost, Fatal 0.18,
         .ToList();
     Assert(inHandAll.Any(c => c.Passives.Operations.Count > 0),
         "Corpus synthesis must include passive-bearing cards extracted from vanilla catalogs.");
-    Assert(inHandAll.Any(c =>
-            c.Passives.Operations.OfType<OnEventOp>().Any(ev =>
-                ev.RequiredSelfZone is null
-                && ev.Body.Operations.OfType<ModifyCardOp>().Any(m => m.Kind == CardModKind.CostDelta))
-            || c.Body.Operations.OfType<ModifyCardOp>().Any(m => m.CardOrBag.Name == "%self" && m.Kind == CardModKind.CostDelta && m.Lifetime == CardModLifetime.Combat)),
-        "Self-cost-reduction must also occur without being welded to RequiredSelfZone.Hand.");
+    var discountSource = VanillaCatalogRegistry.Silent.Single(card => card.Shell.Id == "Silent/UpMySleeve");
+    var discountPlan = new[] { new ShellSpec(CardRarity.Uncommon, CardType.Skill, 2) };
+    var discounts = Enumerable.Range(0, 24).Select(seed => new SsaSynthesizer(registry, costModel, seed, "silent")
+        .GeneratePoolFromCards(discountPlan, [discountSource], balanced: false).Entries.Single().BaseCard);
+    Assert(discounts.Any(card => card.Body.Operations.OfType<ModifyCardOp>().Any(mod =>
+            mod.CardOrBag.Name == "%self" && mod.Kind == CardModKind.CostDelta
+            && mod.Amount is IntExpr.Const { Value: < 0 } && mod.Lifetime == CardModLifetime.Combat)),
+        "Corpus synthesis must be able to emit Up My Sleeve's permanent self-discount directly in the play body.");
 
     // 2. Runtime execution of in-hand card_exhausted->DamageDelta, turn_end->BlockDelta, and ThisTurn CostDelta expiry
     var ihRt = new MockCombatState { Enemies = { new MockActor("JawWorm", 80, 80) } };
@@ -3290,7 +3292,7 @@ Console.WriteLine("\n=== 9. Generalized Same-Card Scaling/Doubling & Promoted Va
         auditInterp.PlayCard(c4, coil, ce1);
         Assert(ce1.Hp == hpBeforeCoil - 6, $"TeslaCoil must deal 3 + trigger Lightning 3 damage (delta={hpBeforeCoil - ce1.Hp}).");
         auditInterp.PlayCard(c4, dual);
-        Assert(c4.Player.Orbs.Count == 1 && c4.Player.Orbs[0] == "lightning", $"Dualcast must evoke rightmost orb (orbs={c4.Player.Orbs.Count}).");
+        Assert(c4.Player.Orbs.SequenceEqual(["frost"]), $"Dualcast must evoke the first channeled orb (orbs={c4.Player.Orbs.Count}).");
         var ePreDouble = c4.Player.GetResource("energy");
         auditInterp.PlayCard(c4, dbl);
         Assert(c4.Player.GetResource("energy") == (ePreDouble - 1) * 2, $"DoubleEnergy must double remaining energy.");

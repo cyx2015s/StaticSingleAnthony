@@ -51,6 +51,8 @@
 
 在 Core 中可用 `registry.RegisterReferenceCatalog(characterId, cards)` 注册或替换某个角色的合成参考库。宿主接入会从 `SsaCharacterRegistration.ReferenceCards` 完成注册。`CharacterPoolProfile.UsesStarCosts` 控制常规合成时的蓝星费用。`StatDescriptor` 和 `CounterDescriptor` 的 `Scaling` 可提供按数量或分组递增的双语措辞，`PowerDescriptor.IsPersistent` 和 `RuleDescriptor.IsPersistent` 则供估价和分句识别持续效果。
 
+游戏宿主通过 `SsaCharacterModApi.RegisterPower<TPower>(id)` 绑定原生能力。无头模拟器可从同一 ID 的 `PowerDescriptor` 读取触发效果。`OwnerTurnStartPowerLoss` 指定角色回合开始时按层数扣减的能力，`BeforeCardPlayResourceGain` 指定出牌前按层数获得的资源。例如「偏差认知」扣减集中，「封印王座」在牌的效果开始前给予蓝星。
+
 仅用于图鉴或原生流程的卡可以设置 `CardShell.ExcludeFromSynthesis`。即使调用方传入整个图鉴，生成器也会跳过这些牌。对可参与合成的能力，`PowerDescriptor.AllowAsSlotMutationSource` 与 `AllowAsSlotMutationTarget` 分别控制它能否被替换、能否作为替换目标。
 
 第三方角色 Mod 在初始化阶段向 `SsaCharacterModApi.ExtensionRegistry` 注册专属词条和运行时绑定，再调用 `SsaCharacterModApi.RegisterCharacter(...)` 提交角色及参考卡。宿主负责生成和接管卡池，并提供选牌池、图鉴和初始卡组的接入点。 [查看 SsaCharacterModApi 接口](../src/StaticSingleAnthony.Mod/SsaCharacterModApi.cs)

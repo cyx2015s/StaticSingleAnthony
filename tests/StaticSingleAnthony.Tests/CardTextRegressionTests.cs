@@ -17,6 +17,10 @@ internal static class CardTextRegressionTests
 
         SsaCard Body(params SsaOp[] ops) => new(shell, environment, SsaRegion.FromOps(ops));
 
+        var lute = VanillaCatalogRegistry.Fool.Single(card => card.Shell.Id == "Fool/LostLute");
+        assert(printer.RenderChinese(lute).StartsWith("每当你获得旋律时", StringComparison.Ordinal),
+            "Lost Lute must trigger on gaining a Melody.");
+
         foreach (var upgraded in new[] { false, true })
         {
             var dodge = SilentCatalog.BuildAll(upgraded).Single(card => card.Shell.Id == "Silent/DodgeAndRoll");
