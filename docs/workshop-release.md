@@ -1,6 +1,6 @@
 # Steam 创意工坊发布
 
-更新 `src/StaticSingleAnthony.Mod/StaticSingleAnthony.json` 中的版本号，并把改动合入 `master`。在 GitHub **Releases → Draft a new release** 选择对应提交，把标签设成与版本号一致的 `vX.Y.Z`，然后发布为正式版。预发布和草稿可用于审核。
+核对 `src/StaticSingleAnthony.Mod/StaticSingleAnthony.json` 中的版本号，并把对应提交推送到 GitHub 的 `master`。在 GitHub **Releases → Draft a new release** 为该提交选择或创建与版本一致的标签（本版为 `v0.2.0`），将正式版设为 **Latest** 并发布。本机轮询 GitHub 的最新正式 Release。单独推送标签、保存草稿或发布预览版都不会上传工坊。
 
 GitHub Actions 会校验标签、提交和清单版本，并运行无头测试。通过后，Windows 发布端会在下次轮询时拉取同一个提交，使用机器上安装的游戏引用构建 Release，再调用 Mega Crit 的 ModUploader。工坊内容包含宿主 DLL 和 Mod 清单。Steam 更新说明附带版本、提交和 GitHub Release 链接。常规更新只需操作 GitHub Release 页面。
 
@@ -13,6 +13,8 @@ GitHub Actions 会校验标签、提交和清单版本，并运行无头测试�
 在 PowerShell 7 中从仓库根目录运行一次 `./scripts/install_workshop_publisher.ps1`。游戏路径不同的时候用 `-GameDirectory` 指定。安装器下载固定版本的官方上传器、校验 SHA-256，并注册当前用户的 Windows 计划任务。默认每 10 分钟检查一次，用户登录时也会检查。公开仓库的 GitHub Actions 始终运行在 GitHub 托管机器，Steam 登录保留在 Windows 客户端。
 
 轮询在后台运行。正式版通过 CI 且 Steam 客户端就绪后，才打开控制台显示拉取、构建和上传进度。发布结束后窗口保留 10 秒，完整输出可随时在发布目录的 last-publish.log 中查看。已有安装可重新运行安装器来更新任务的启动方式。
+
+计划任务运行安装时复制的脚本。修改发布脚本后重新运行安装器，并沿用原有参数（例如 `-DirectGitHub`）。安装器优先使用系统安装的 PowerShell 7，可用 `-PowerShellPath` 指定其他长期可用的安装位置。
 
 ## 状态与重试
 

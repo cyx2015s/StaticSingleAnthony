@@ -61,7 +61,7 @@ try {
     if ($commit -cnotmatch '^[0-9a-f]{40}$') { throw 'GitHub did not resolve the release tag to a commit SHA.' }
     $runs = Get-PublicGitHubJson "$api/actions/workflows/ci.yml/runs?event=release&head_sha=$commit&per_page=10"
     $verified = $runs.workflow_runs | Where-Object {
-        $_.head_sha -ceq $commit -and $_.event -eq 'release' -and
+        $_.head_sha -ceq $commit -and $_.head_branch -ceq $tag -and $_.event -eq 'release' -and
         $_.status -eq 'completed' -and $_.conclusion -eq 'success'
     } | Select-Object -First 1
     if ($null -eq $verified) {

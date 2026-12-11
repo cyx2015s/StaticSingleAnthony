@@ -5,7 +5,7 @@ param(
     [string]$PublisherDirectory = (Join-Path $env:LOCALAPPDATA 'StaticSingleAnthonyWorkshop'),
     [ValidateSet('private', 'public', 'unlisted', 'friends_only')][string]$FirstVisibility = 'private',
     [switch]$DirectGitHub,
-    [string]$PowerShellPath = (Join-Path $PSHOME 'pwsh.exe')
+    [string]$PowerShellPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,7 +14,14 @@ if (!(Test-Path -LiteralPath (Join-Path $game 'data_sts2_windows_x86_64/sts2.dll
     throw 'The Windows STS2 installation is missing its reference DLLs.'
 }
 Get-Command git, dotnet -ErrorAction Stop | Out-Null
+if (!$PowerShellPath) {
+    # App-bundled hosts may move or lose their dependencies when their parent app updates.
+    $systemPwsh = Join-Path $env:ProgramFiles 'PowerShell/7/pwsh.exe'
+    $PowerShellPath = if (Test-Path -LiteralPath $systemPwsh -PathType Leaf) { $systemPwsh } else { Join-Path $PSHOME 'pwsh.exe' }
+}
 $pwsh = (Resolve-Path -LiteralPath $PowerShellPath).Path
+& $pwsh -NoLogo -NoProfile -NonInteractive -Command 'if ($PSVersionTable.PSVersion -lt [version]"7.3") { exit 1 }'
+if ($LASTEXITCODE -ne 0) { throw "Scheduled worker requires a working PowerShell 7.3+ at $pwsh." }
 New-Item -ItemType Directory -Path $PublisherDirectory -Force | Out-Null
 $root = (Resolve-Path -LiteralPath $PublisherDirectory).Path
 
